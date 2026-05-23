@@ -1,0 +1,470 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/ProjAnvil/Corpit/internal/memory"
+	"github.com/ProjAnvil/Corpit/internal/provider"
+)
+
+// InboxMessage represents an asynchronous message delivered to an agent.
+type InboxMessage struct {
+	From    string // sender agent ID or "system"
+	Content string
+	Type    string // "direct", "mention", "system"
+}
+
+// Runtime manages the lifecycle and interaction of a single agent.
+type Runtime struct {
+	Profile  Profile
+	status   atomic.Value // stores AgentStatus
+	provider provider.AIProvider
+	memMgr   *memory.Manager
+	logger   *slog.Logger
+
+	// corpLogger is an optional corp-level file logger for persistent agent activity logs.
+	corpLogger *slog.Logger
+
+	// Context fields — injected after construction via With* methods.
+	WorkspaceDir string
+	CurrentRoom  string
+	Inbox        chan InboxMessage
+
+	// toolMsgSent is set to 1 when the agent sends a message via a tool during Chat().
+	// Schedulers should check this to avoid posting a duplicate response.
+	toolMsgSent atomic.Int32
+}
+
+// NewRuntime creates a new agent runtime.
+func NewRuntime(profile Profile, prov provider.AIProvider, memMgr *memory.Manager) *Runtime {
+	rt := &Runtime{
+		Profile:  profile,
+		provider: prov,
+		memMgr:   memMgr,
+		logger:   slog.With("agent", profile.Name, "agent_id", profile.ID),
+		Inbox:    make(chan InboxMessage, 64),
+	}
+	rt.status.Store(StatusIdle)
+	return rt
+}
+
+// WithWorkspace sets the agent's workspace directory.
+func (r *Runtime) WithWorkspace(dir string) *Runtime {
+	r.WorkspaceDir = dir
+	return r
+}
+
+// HasProvider returns true if the runtime has an AI provider configured.
+func (r *Runtime) HasProvider() bool {
+	return r.provider != nil
+}
+
+// WithCurrentRoom sets the agent's current room context.
+func (r *Runtime) WithCurrentRoom(roomID string) *Runtime {
+	r.CurrentRoom = roomID
+	return r
+}
+
+// WithCorpLogger sets a corp-level file logger for persistent agent activity logs.
+func (r *Runtime) WithCorpLogger(l *slog.Logger) *Runtime {
+	r.corpLogger = l.With("agent", r.Profile.Name, "agent_id", r.Profile.ID)
+	return r
+}
+
+// logCorp writes to the corp-level agent log file if available.
+func (r *Runtime) logCorp(level slog.Level, msg string, args ...any) {
+	if r.corpLogger == nil {
+		return
+	}
+	switch level {
+	case slog.LevelDebug:
+		r.corpLogger.Debug(msg, args...)
+	case slog.LevelInfo:
+		r.corpLogger.Info(msg, args...)
+	case slog.LevelWarn:
+		r.corpLogger.Warn(msg, args...)
+	case slog.LevelError:
+		r.corpLogger.Error(msg, args...)
+	}
+}
+
+// DeliverMessage sends a message to the agent's inbox (non-blocking, drops on full).
+func (r *Runtime) DeliverMessage(msg InboxMessage) {
+	select {
+	case r.Inbox <- msg:
+		r.logCorp(slog.LevelDebug, "inbox_received", "from", msg.From, "type", msg.Type)
+	default:
+		r.logger.Warn("inbox full, dropping message", "from", msg.From)
+		r.logCorp(slog.LevelWarn, "inbox_full", "from", msg.From, "type", msg.Type)
+	}
+}
+
+// ChatResult holds the full response from a Chat call, including thinking.
+type ChatResult struct {
+	Response string // final text response
+	Thinking string // thinking/reasoning content (if any)
+}
+
+// Chat sends a message to the agent and returns the text response.
+func (r *Runtime) Chat(ctx context.Context, message string) (string, error) {
+	res, err := r.ChatWithDetails(ctx, message, nil)
+	if err != nil {
+		return "", err
+	}
+	return res.Response, nil
+}
+
+// StatusCallback is called when the agent's status changes during a chat.
+type StatusCallback func(status AgentStatus, detail string)
+
+// ChatWithDetails sends a message to the agent. Returns the full ChatResult
+// including thinking content. The optional callback is invoked on status
+// transitions and when thinking content arrives.
+func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb StatusCallback) (*ChatResult, error) {
+	r.SetStatus(StatusThinking)
+	if cb != nil {
+		cb(StatusThinking, "")
+	}
+	r.logger.Info("processing message", "message_len", len(message))
+	r.logCorp(slog.LevelInfo, "chat_start",
+		"room", r.CurrentRoom,
+		"message_len", len(message),
+		"status", "thinking")
+	start := time.Now()
+
+	msgs, err := r.provider.QuerySync(ctx, message, nil)
+	if err != nil {
+		elapsed := time.Since(start)
+		r.SetStatus(StatusIdle)
+		if cb != nil {
+			cb(StatusIdle, "")
+		}
+		r.logCorp(slog.LevelError, "chat_error",
+			"room", r.CurrentRoom,
+			"elapsed_ms", elapsed.Milliseconds(),
+			"error", err.Error())
+		return nil, fmt.Errorf("agent chat: %w", err)
+	}
+
+	r.SetStatus(StatusSpeaking)
+	if cb != nil {
+		cb(StatusSpeaking, "")
+	}
+
+	// Extract text and thinking from response
+	var response, thinking string
+	for _, msg := range msgs {
+		for _, block := range msg.Content {
+			switch block.Type {
+			case provider.ContentText:
+				if block.Text != "" {
+					if response != "" {
+						response += "\n"
+					}
+					response += block.Text
+				}
+			case provider.ContentThinking:
+				if block.Text != "" {
+					if thinking != "" {
+						thinking += "\n"
+					}
+					thinking += block.Text
+					if cb != nil {
+						cb(StatusThinking, block.Text)
+					}
+				}
+			}
+		}
+	}
+
+	elapsed := time.Since(start)
+	r.SetStatus(StatusIdle)
+	if cb != nil {
+		cb(StatusIdle, "")
+	}
+	r.logger.Info("response generated", "response_len", len(response))
+	r.logCorp(slog.LevelInfo, "chat_done",
+		"room", r.CurrentRoom,
+		"elapsed_ms", elapsed.Milliseconds(),
+		"response_len", len(response),
+		"thinking_len", len(thinking),
+		"tool_msg_sent", r.DidSendToolMessage())
+	return &ChatResult{Response: response, Thinking: thinking}, nil
+}
+
+// StreamDeltaCallback is invoked for each incremental token during streaming.
+// blockType is "text" or "thinking".
+type StreamDeltaCallback func(delta string, blockType string)
+
+// ChatStream sends a message to the agent and streams the response token by token.
+// If the provider supports StreamingProvider it uses streaming; otherwise it
+// falls back to the synchronous QuerySync path and emits the full text as a
+// single delta at the end.
+func (r *Runtime) ChatStream(ctx context.Context, message string, onDelta StreamDeltaCallback, statusCB StatusCallback) (*ChatResult, error) {
+	sp, ok := r.provider.(provider.StreamingProvider)
+	if !ok {
+		// Fallback: provider doesn't support streaming — use sync.
+		result, err := r.ChatWithDetails(ctx, message, statusCB)
+		if err != nil {
+			return nil, err
+		}
+		if onDelta != nil && result.Response != "" {
+			onDelta(result.Response, "text")
+		}
+		return result, nil
+	}
+
+	r.SetStatus(StatusThinking)
+	if statusCB != nil {
+		statusCB(StatusThinking, "")
+	}
+	r.logger.Info("streaming message", "message_len", len(message))
+	r.logCorp(slog.LevelInfo, "chat_stream_start",
+		"room", r.CurrentRoom,
+		"message_len", len(message))
+	start := time.Now()
+
+	msgs, err := sp.QueryStream(ctx, message, nil, func(token string) {
+		if onDelta != nil {
+			onDelta(token, "text")
+		}
+	})
+	if err != nil {
+		elapsed := time.Since(start)
+		r.SetStatus(StatusIdle)
+		if statusCB != nil {
+			statusCB(StatusIdle, "")
+		}
+		r.logCorp(slog.LevelError, "chat_stream_error",
+			"room", r.CurrentRoom,
+			"elapsed_ms", elapsed.Milliseconds(),
+			"error", err.Error())
+		return nil, fmt.Errorf("agent chat stream: %w", err)
+	}
+
+	r.SetStatus(StatusSpeaking)
+	if statusCB != nil {
+		statusCB(StatusSpeaking, "")
+	}
+
+	var response, thinking string
+	for _, msg := range msgs {
+		for _, block := range msg.Content {
+			switch block.Type {
+			case provider.ContentText:
+				if block.Text != "" {
+					if response != "" {
+						response += "\n"
+					}
+					response += block.Text
+				}
+			case provider.ContentThinking:
+				if block.Text != "" {
+					if thinking != "" {
+						thinking += "\n"
+					}
+					thinking += block.Text
+					if statusCB != nil {
+						statusCB(StatusThinking, block.Text)
+					}
+				}
+			}
+		}
+	}
+
+	elapsed := time.Since(start)
+	r.SetStatus(StatusIdle)
+	if statusCB != nil {
+		statusCB(StatusIdle, "")
+	}
+	r.logCorp(slog.LevelInfo, "chat_stream_done",
+		"room", r.CurrentRoom,
+		"elapsed_ms", elapsed.Milliseconds(),
+		"response_len", len(response),
+		"thinking_len", len(thinking))
+	return &ChatResult{Response: response, Thinking: thinking}, nil
+}
+
+// GetStatus returns the current agent status (concurrency-safe).
+func (r *Runtime) GetStatus() AgentStatus {
+	return r.status.Load().(AgentStatus)
+}
+
+// GetProvider returns the agent's AI provider.
+func (r *Runtime) GetProvider() provider.AIProvider {
+	return r.provider
+}
+
+// SetStatus updates the agent status (concurrency-safe).
+func (r *Runtime) SetStatus(s AgentStatus) {
+	r.status.Store(s)
+}
+
+// ResetToolMessageSent clears the tool-message-sent flag. Call before Chat().
+func (r *Runtime) ResetToolMessageSent() { r.toolMsgSent.Store(0) }
+
+// MarkToolMessageSent sets the flag indicating the agent already sent a message via a tool.
+func (r *Runtime) MarkToolMessageSent() { r.toolMsgSent.Store(1) }
+
+// DidSendToolMessage returns true if the agent sent a message via a tool since last reset.
+func (r *Runtime) DidSendToolMessage() bool { return r.toolMsgSent.Load() != 0 }
+
+// CreateMemoryTools returns MCP tool definitions for memory operations.
+func (r *Runtime) CreateMemoryTools() []provider.ToolDefinition {
+	agentID := r.Profile.ID
+
+	return []provider.ToolDefinition{
+		{
+			Name:        "remember",
+			Description: "Store a new memory or learning",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"content":    map[string]any{"type": "string", "description": "The content to remember"},
+					"category":   map[string]any{"type": "string", "description": "Category: fact, experience, preference, or skill"},
+					"importance": map[string]any{"type": "number", "description": "Importance from 0.0 to 1.0"},
+				},
+				"required": []string{"content", "category"},
+			},
+			Handler: func(ctx context.Context, args map[string]any) (map[string]any, error) {
+				content, _ := args["content"].(string)
+				category, _ := args["category"].(string)
+				importance := 0.5
+				if imp, ok := args["importance"].(float64); ok {
+					importance = imp
+				}
+				result, err := r.memMgr.Store(ctx, agentID, memory.ScopeAgent, category, content, importance, nil)
+				if err != nil {
+					return nil, err
+				}
+				// Sync memories to workspace file (best-effort)
+				if r.WorkspaceDir != "" {
+					go r.memMgr.SyncToFile(context.Background(), agentID, memory.ScopeAgent, r.WorkspaceDir+"/memory")
+				}
+				return map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": fmt.Sprintf("Memory stored (id: %s)", result.ID)},
+					},
+				}, nil
+			},
+		},
+		{
+			Name:        "recall",
+			Description: "Search your memories for relevant information",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string", "description": "Search query"},
+					"limit": map[string]any{"type": "number", "description": "Max results to return"},
+				},
+				"required": []string{"query"},
+			},
+			Handler: func(ctx context.Context, args map[string]any) (map[string]any, error) {
+				query, _ := args["query"].(string)
+				limit := 5
+				if l, ok := args["limit"].(float64); ok {
+					limit = int(l)
+				}
+				results, err := r.memMgr.Search(ctx, agentID, memory.ScopeAgent, query, limit)
+				if err != nil {
+					return nil, err
+				}
+				text := fmt.Sprintf("Found %d memories:\n", len(results))
+				for i, r := range results {
+					text += fmt.Sprintf("%d. [%s] %s\n", i+1, r.Category, r.Content)
+				}
+				return map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": text},
+					},
+				}, nil
+			},
+		},
+		{
+			Name:        "forget",
+			Description: "Delete a memory entry by ID",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"memory_id": map[string]any{"type": "string", "description": "The memory ID to delete"},
+				},
+				"required": []string{"memory_id"},
+			},
+			Handler: func(ctx context.Context, args map[string]any) (map[string]any, error) {
+				memID, _ := args["memory_id"].(string)
+				if err := r.memMgr.Delete(ctx, memID); err != nil {
+					return nil, err
+				}
+				// Sync memories to workspace file (best-effort)
+				if r.WorkspaceDir != "" {
+					go r.memMgr.SyncToFile(context.Background(), agentID, memory.ScopeAgent, r.WorkspaceDir+"/memory")
+				}
+				return map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": "Memory deleted successfully."},
+					},
+				}, nil
+			},
+		},
+		{
+			Name:        "reflect",
+			Description: "Summarize your memories on a specific topic",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"topic": map[string]any{"type": "string", "description": "The topic to reflect on"},
+				},
+				"required": []string{"topic"},
+			},
+			Handler: func(ctx context.Context, args map[string]any) (map[string]any, error) {
+				topic, _ := args["topic"].(string)
+				text, err := r.memMgr.Reflect(ctx, agentID, memory.ScopeAgent, topic)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": text},
+					},
+				}, nil
+			},
+		},
+	}
+}
+
+// WorkOnTask executes an independent work loop for a given task.
+// The agent reads the task description, uses tools to do the work,
+// and returns a summary of what was accomplished.
+func (r *Runtime) WorkOnTask(ctx context.Context, taskID, taskTitle, taskDescription string) (string, error) {
+	r.SetStatus(StatusWorking)
+	r.logger.Info("starting work on task", "task", taskTitle, "task_id", taskID)
+
+	prompt := fmt.Sprintf(
+		"You have been assigned a task. Work on it independently using your available tools.\n\n"+
+			"Task ID: %s\n"+
+			"Task: %s\n"+
+			"Description: %s\n\n"+
+			"## Task Lifecycle Instructions\n"+
+			"1. First, use `list_my_tasks` or `corpit_list_my_tasks` to review your current task board.\n"+
+			"2. Update this task's status to `in_progress` using `update_task_status` or `corpit_update_task_status` with task_id \"%s\".\n"+
+			"3. Complete the task to the best of your ability.\n"+
+			"4. When you are done, update this task's status to `completed` using `update_task_status` or `corpit_update_task_status` with task_id \"%s\".\n"+
+			"5. Provide a summary of what you accomplished.",
+		taskID, taskTitle, taskDescription, taskID, taskID,
+	)
+
+	result, err := r.ChatWithDetails(ctx, prompt, nil)
+	if err != nil {
+		r.SetStatus(StatusIdle)
+		return "", fmt.Errorf("work on task: %w", err)
+	}
+
+	r.SetStatus(StatusReporting)
+	r.logger.Info("task work completed", "task", taskTitle, "response_len", len(result.Response))
+
+	return result.Response, nil
+}

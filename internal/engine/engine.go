@@ -1,0 +1,1205 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/ProjAnvil/Corpit/internal/agent"
+	"github.com/ProjAnvil/Corpit/internal/config"
+	"github.com/ProjAnvil/Corpit/internal/crypto"
+	"github.com/ProjAnvil/Corpit/internal/memory"
+	"github.com/ProjAnvil/Corpit/internal/provider"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/rs/zerolog"
+	slogzerolog "github.com/samber/slog-zerolog/v2"
+)
+
+// EngineStatus represents the overall corp engine state.
+type EngineStatus string
+
+const (
+	EngineStatusStopped EngineStatus = "stopped"
+	EngineStatusRunning EngineStatus = "running"
+)
+
+// MCPToolBridge provides MCP tools as provider-compatible tool definitions.
+// This interface decouples the engine from the MCP package to avoid circular imports.
+type MCPToolBridge interface {
+	AsProviderTools(agentID, agentName, corpID string) []provider.ToolDefinition
+}
+
+// Engine is the central corp orchestrator.
+type Engine struct {
+	Config           *config.Config
+	DB               *sql.DB // Corp-level DB (agents, memories, tasks, etc.)
+	GlobalDB         *sql.DB // Global DB (corps index, templates, provider configs)
+	MemoryManager    *memory.Manager
+	DecayManager     *memory.DecayManager
+	WorkspaceManager *WorkspaceManager
+	AgentRegistry    *AgentRegistry
+	ProviderRegistry *provider.Registry
+	ChatRoomManager  *ChatRoomManager
+	EventBus         *EventBus
+
+	// Organization & task managers
+	OrgManager        *OrgManager
+	TaskManager       *TaskManager
+	PermissionManager *PermissionManager
+	SandboxManager    *SandboxManager
+	AuditLogger       *AuditLogger
+
+	// Artifact & strategy managers
+	ArtifactManager  *ArtifactManager
+	CorpManager      *CorpManager
+	StrategyRegistry *StrategyRegistry
+
+	// Tool approval manager for supervised permission mode
+	ToolApproval *ToolApprovalManager
+
+	// Repos (private — converged into Manager methods)
+	agentRepo      *repository.AgentRepo
+	deptRepo       *repository.DeptRepo
+	taskRepo       *repository.TaskRepo
+	roomRepo       *repository.RoomRepo
+	messageRepo    *repository.MessageRepo
+	artifactRepo   *repository.ArtifactRepo
+	auditLogRepo   *repository.AuditLogRepo
+	permPolicyRepo *repository.PermissionPolicyRepo
+	sandboxRepo    *repository.SandboxPolicyRepo
+
+	// Scheduler config repo (private)
+	schedulerConfigRepo *repository.SchedulerConfigRepo
+
+	// Encryption key repo (global DB)
+	EncryptionKeyRepo *repository.EncryptionKeyRepo
+
+	// Auto group-chat repos (private)
+	socialEdgeRepo     *repository.SocialEdgeRepo
+	topicSnapshotRepo  *repository.TopicSnapshotRepo
+	decisionRecordRepo *repository.DecisionRecordRepo
+
+	// Auto group-chat infrastructure
+	SocialGraph  *SocialGraph
+	TopicTracker *TopicTracker
+	Onboarder    *AgentOnboarder
+
+	// PhaseEvaluator handles automatic room phase transitions.
+	PhaseEvaluator *PhaseEvaluator
+
+	// TaskOrchestrator manages complex task decomposition, team assembly, and execution.
+	TaskOrchestrator *TaskOrchestrator
+
+	schedMu          sync.RWMutex
+	schedulers       map[string]*RoomScheduler
+	edSchedulers     map[string]*EventDrivenScheduler // event-driven schedulers
+	acSchedulers     map[string]*AutoChatScheduler    // auto group-chat schedulers
+	corpID           string
+	corpName         string
+	corpMission      string
+	status           EngineStatus
+	logger           *slog.Logger
+	providerLogger   *slog.Logger
+	agentLogger      *slog.Logger // corp-level agent activity log
+	schedulerLogger  *slog.Logger // corp-level scheduler activity log
+	logFile          io.Closer
+	agentLogFile     io.Closer
+	schedulerLogFile io.Closer
+	decayCancel      context.CancelFunc // cancels the background decay goroutine
+	mcpBridge        MCPToolBridge      // optional MCP tool bridge for agent tool provisioning
+
+	// ExternalSkillScanner discovers skills from external coding CLIs (e.g. Claude Code).
+	ExternalSkillScanner *config.ExternalSkillScanner
+
+	// MetricsCollector aggregates provider and agent performance metrics.
+	MetricsCollector *provider.MetricsCollector
+}
+
+// NewEngine creates a new Corp Engine, initializing all sub-modules.
+// globalDB is the shared database for corps registry, templates, and provider configs.
+// corpDB is the per-corp database for agents, memories, tasks, etc.
+// For backward compatibility (tests), pass the same *sql.DB for both.
+func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
+	eventBus := NewEventBus()
+	roomRepo := repository.NewRoomRepo(corpDB)
+	messageRepo := repository.NewMessageRepo(corpDB)
+	agentRepo := repository.NewAgentRepo(corpDB)
+	deptRepo := repository.NewDeptRepo(corpDB)
+	taskRepo := repository.NewTaskRepo(corpDB)
+	artifactRepo := repository.NewArtifactRepo(corpDB)
+	auditLogRepo := repository.NewAuditLogRepo(corpDB)
+	permPolicyRepo := repository.NewPermissionPolicyRepo(corpDB)
+	sandboxRepo := repository.NewSandboxPolicyRepo(corpDB)
+
+	return &Engine{
+		Config:               cfg,
+		DB:                   corpDB,
+		GlobalDB:             globalDB,
+		MemoryManager:        memory.NewManager(corpDB),
+		DecayManager:         memory.NewDecayManager(corpDB, memory.DefaultDecayConfig()),
+		WorkspaceManager:     NewWorkspaceManager(config.CorpsDir()),
+		AgentRegistry:        NewAgentRegistry(),
+		ProviderRegistry:     provider.NewRegistry(repository.NewProviderConfigRepo(globalDB)),
+		EventBus:             eventBus,
+		OrgManager:           NewOrgManager(agentRepo, deptRepo, "", eventBus),
+		CorpManager:          NewCorpManager(globalDB),
+		agentRepo:            agentRepo,
+		deptRepo:             deptRepo,
+		roomRepo:             roomRepo,
+		messageRepo:          messageRepo,
+		taskRepo:             taskRepo,
+		artifactRepo:         artifactRepo,
+		auditLogRepo:         auditLogRepo,
+		permPolicyRepo:       permPolicyRepo,
+		sandboxRepo:          sandboxRepo,
+		schedulerConfigRepo:  repository.NewSchedulerConfigRepo(corpDB),
+		EncryptionKeyRepo:    repository.NewEncryptionKeyRepo(globalDB),
+		socialEdgeRepo:       repository.NewSocialEdgeRepo(corpDB),
+		topicSnapshotRepo:    repository.NewTopicSnapshotRepo(corpDB),
+		decisionRecordRepo:   repository.NewDecisionRecordRepo(corpDB),
+		schedulers:           make(map[string]*RoomScheduler),
+		edSchedulers:         make(map[string]*EventDrivenScheduler),
+		acSchedulers:         make(map[string]*AutoChatScheduler),
+		status:               EngineStatusStopped,
+		logger:               slog.With("component", "engine"),
+		ExternalSkillScanner: config.NewExternalSkillScanner(""),
+		ToolApproval:         NewToolApprovalManager(eventBus),
+	}
+}
+
+// Init seeds the default corp if the database is empty.
+// For custom initialization, call SeedDefaultCorp or SeedCorpFromWizard directly.
+func (e *Engine) Init(ctx context.Context) error {
+	return e.SeedDefaultCorp(ctx)
+}
+
+// createAgentFromConfig is a helper to create an agent record from a config.AgentConfig.
+// Retained for backward compatibility with HireAndBoot and org operations.
+func (e *Engine) createAgentFromConfig(ctx context.Context, corpID, deptID, deptName string, cfg *config.AgentConfig) error {
+	profileJSON, _ := json.Marshal(cfg)
+
+	agentRec := &repository.Agent{
+		CorpID:   corpID,
+		DeptID:   deptID,
+		Name:     cfg.Name,
+		Role:     cfg.Role,
+		Level:    cfg.Level,
+		Provider: cfg.Provider,
+		Model:    cfg.Model,
+		Config:   string(profileJSON),
+		Status:   "idle",
+	}
+
+	if err := e.OrgManager.CreateAgent(ctx, agentRec); err != nil {
+		return err
+	}
+
+	ws, err := e.WorkspaceManager.CreateWorkspace(
+		e.corpName, cfg.Name, cfg.Role, deptName, cfg.Provider, cfg.Model,
+	)
+	if err != nil {
+		return fmt.Errorf("create workspace: %w", err)
+	}
+
+	agentRec.WorkspaceDir = ws.Path
+	e.OrgManager.UpdateAgentStatus(ctx, agentRec.ID, "idle")
+
+	e.logger.Info("agent created", "name", cfg.Name, "role", cfg.Role, "id", agentRec.ID)
+	return nil
+}
+
+// Start boots up the engine: loads agents from DB, creates runtimes.
+func (e *Engine) Start(ctx context.Context) error {
+	// Load corp from DB
+	corps, err := e.CorpManager.ListCorps(ctx)
+	if err != nil || len(corps) == 0 {
+		return fmt.Errorf("no corp found, run 'corpit init' first")
+	}
+	return e.StartWithCorpID(ctx, corps[0].ID)
+}
+
+// StartWithCorpID boots up the engine for a specific corp.
+func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
+	e.logger.Info("starting corp engine", "corp_id", corpID)
+
+	corp, err := e.CorpManager.GetCorp(ctx, corpID)
+	if err != nil {
+		return fmt.Errorf("get corp %s: %w", corpID, err)
+	}
+	e.corpID = corp.ID
+	e.corpName = corp.Name
+	e.corpMission = corp.Mission
+
+	// Setup provider interaction log file under corp logs dir
+	if err := config.EnsureCorpLogDir(e.corpName); err != nil {
+		e.logger.Warn("failed to create corp log dir", "error", err)
+	} else {
+		logPath := filepath.Join(config.CorpLogDir(e.corpName), "provider.log")
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			e.logger.Warn("failed to open provider log file", "path", logPath, "error", err)
+		} else {
+			e.logFile = f
+			zl := zerolog.New(f).With().Timestamp().Logger()
+			e.providerLogger = slog.New(slogzerolog.Option{
+				Level:  slog.LevelDebug,
+				Logger: &zl,
+			}.NewZerologHandler())
+			e.logger.Info("provider logging enabled", "path", logPath)
+		}
+
+		// Agent activity log
+		agentLogPath := filepath.Join(config.CorpLogDir(e.corpName), "agent.log")
+		if af, err := os.OpenFile(agentLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
+			e.logger.Warn("failed to open agent log file", "path", agentLogPath, "error", err)
+		} else {
+			e.agentLogFile = af
+			zla := zerolog.New(af).With().Timestamp().Logger()
+			e.agentLogger = slog.New(slogzerolog.Option{
+				Level:  slog.LevelDebug,
+				Logger: &zla,
+			}.NewZerologHandler())
+			e.logger.Info("agent logging enabled", "path", agentLogPath)
+		}
+
+		// Scheduler activity log
+		schedLogPath := filepath.Join(config.CorpLogDir(e.corpName), "scheduler.log")
+		if sf, err := os.OpenFile(schedLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
+			e.logger.Warn("failed to open scheduler log file", "path", schedLogPath, "error", err)
+		} else {
+			e.schedulerLogFile = sf
+			zls := zerolog.New(sf).With().Timestamp().Logger()
+			e.schedulerLogger = slog.New(slogzerolog.Option{
+				Level:  slog.LevelDebug,
+				Logger: &zls,
+			}.NewZerologHandler())
+			e.logger.Info("scheduler logging enabled", "path", schedLogPath)
+		}
+	}
+
+	// Initialize ChatRoomManager
+	e.ChatRoomManager = NewChatRoomManager(
+		e.roomRepo, e.messageRepo, e.agentRepo, e.EventBus, e.corpID,
+	)
+
+	// Initialize auto group-chat infrastructure
+	e.SocialGraph = NewSocialGraph(e.socialEdgeRepo, 0.02)
+	// TopicTracker initialized after agent boot to obtain a real AI provider
+
+	// Initialize organization & task managers
+	e.OrgManager.SetCorpID(e.corpID)
+	e.PermissionManager = NewPermissionManager(e.permPolicyRepo, e.agentRepo, e.EventBus)
+	e.SandboxManager = NewSandboxManager(e.sandboxRepo, e.EventBus)
+	e.TaskManager = NewTaskManager(e.taskRepo, e.artifactRepo, e.ChatRoomManager, e.EventBus, e.corpID)
+	e.AuditLogger = NewAuditLogger(e.auditLogRepo, e.corpID, e.EventBus)
+
+	// Initialize Phase Evaluator for automatic phase transitions
+	e.PhaseEvaluator = NewPhaseEvaluator(
+		e.ChatRoomManager, e.TaskManager, e.roomRepo, e.EventBus, DefaultPhaseRules(),
+	)
+	e.PhaseEvaluator.Start(ctx)
+
+	// Initialize Task Orchestrator for complex task management
+	e.TaskOrchestrator = NewTaskOrchestrator(e, e.EventBus, DefaultOrchestrationConfig())
+	e.TaskOrchestrator.Start(ctx)
+
+	// Initialize artifact & strategy managers
+	e.ArtifactManager = NewArtifactManager(e.DB, e.TaskManager, e.EventBus)
+	e.StrategyRegistry = NewStrategyRegistry()
+
+	// Initialize metrics collector
+	e.MetricsCollector = provider.NewMetricsCollector()
+
+	// Load and register agents
+	agents, err := e.OrgManager.ListAgents(ctx)
+	if err != nil {
+		return fmt.Errorf("load agents: %w", err)
+	}
+
+	// Patch empty persona / allowed_tools for agents created before these defaults existed
+	if err := e.PatchAgentDefaults(ctx); err != nil {
+		e.logger.Warn("patch agent defaults failed", "error", err)
+	}
+
+	// Sync role templates — ensures new templates are added and existing ones updated
+	if err := e.SyncRoleTemplates(ctx); err != nil {
+		e.logger.Warn("sync role templates failed", "error", err)
+	}
+
+	for _, agentRec := range agents {
+		if err := e.bootAgent(ctx, agentRec); err != nil {
+			e.logger.Error("failed to boot agent", "name", agentRec.Name, "error", err)
+			continue
+		}
+	}
+
+	// Initialize TopicTracker with a real provider from booted agents
+	var topicProv provider.AIProvider
+	if rts := e.AgentRegistry.List(); len(rts) > 0 {
+		topicProv = rts[0].GetProvider()
+	}
+	e.TopicTracker = NewTopicTracker(5, topicProv, e.topicSnapshotRepo, e.EventBus)
+
+	// Initialize the agent onboarder
+	e.Onboarder = NewAgentOnboarder(
+		e.ChatRoomManager,
+		e.SocialGraph,
+		e.TopicTracker,
+		e.AgentRegistry,
+		e.MemoryManager,
+		e.EventBus,
+	)
+
+	e.status = EngineStatusRunning
+	e.logger.Info("corp engine started", "agents", e.AgentRegistry.Count())
+
+	// Start background memory decay goroutine
+	e.startMemoryDecay()
+
+	return nil
+}
+
+func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) error {
+	// Parse personality from config JSON
+	var agentCfg config.AgentConfig
+	json.Unmarshal([]byte(agentRec.Config), &agentCfg)
+
+	profile := agent.Profile{
+		ID:         agentRec.ID,
+		Name:       agentRec.Name,
+		Role:       agentRec.Role,
+		Department: agentRec.DeptID,
+		Level:      agent.OrgLevel(agentRec.Level),
+		ReportsTo:  agentRec.ReportsTo,
+		Provider:   agentRec.Provider,
+		Model:      agentRec.Model,
+		Personality: agent.PersonalityConfig{
+			Persona:     agentCfg.Personality.Persona,
+			Temperament: agent.Temperament(agentCfg.Personality.Temperament),
+		},
+		AllowedTools: agentCfg.AllowedTools,
+		MaxTurns:     agentCfg.MaxTurns,
+	}
+
+	// Build system prompt
+	builder := agent.NewPromptBuilder(profile).
+		WithCorp(e.corpName, e.corpMission).
+		WithToolPrefix(fmt.Sprintf("mcp__%s__", provider.MCPServerKey))
+
+	// Inject colleagues list into system prompt (Layer 2)
+	allAgents, err := e.OrgManager.ListAgents(ctx)
+	if err == nil {
+		var colleagues []agent.ColleagueInfo
+		for _, a := range allAgents {
+			if a.ID == agentRec.ID {
+				continue // exclude self
+			}
+			colleagues = append(colleagues, agent.ColleagueInfo{
+				Name:       a.Name,
+				Role:       a.Role,
+				Department: a.DeptID,
+				Level:      agent.OrgLevel(a.Level),
+			})
+		}
+		builder.WithColleagues(colleagues)
+	}
+
+	// Load skills from workspace
+	var sc []agent.SkillContent
+	if agentRec.WorkspaceDir != "" {
+		skillFiles, err := e.WorkspaceManager.LoadSkills(agentRec.WorkspaceDir)
+		if err == nil {
+			for _, sf := range skillFiles {
+				sc = append(sc, agent.SkillContent{Name: sf.Name, Content: sf.Content})
+			}
+		}
+	}
+
+	// Load external skills (e.g. Claude Code skills) selected for this agent.
+	if len(agentCfg.ExternalSkills) > 0 && e.ExternalSkillScanner != nil {
+		for _, skillName := range agentCfg.ExternalSkills {
+			content, err := e.ExternalSkillScanner.GetSkillContent(skillName, config.SourceClaude)
+			if err == nil && content != "" {
+				sc = append(sc, agent.SkillContent{Name: skillName, Content: content})
+			}
+		}
+	}
+	if len(sc) > 0 {
+		builder.WithSkills(sc)
+	}
+
+	// Inject top-N high-importance memories into system prompt
+	topMemories, err := e.MemoryManager.Search(ctx, agentRec.ID, memory.ScopeAgent, "", 5)
+	if err == nil && len(topMemories) > 0 {
+		var memContents []agent.MemorySnippet
+		for _, m := range topMemories {
+			memContents = append(memContents, agent.MemorySnippet{
+				Category:   m.Category,
+				Content:    m.Content,
+				Importance: m.Importance,
+			})
+		}
+		builder.WithMemories(memContents)
+	}
+
+	systemPrompt := builder.Build()
+
+	// Initialize sandbox policy for this agent (creates defaults if missing)
+	if e.SandboxManager != nil {
+		corpWorkspaceDir := e.WorkspaceManager.GetCorpWorkspacePath(e.corpName)
+		if err := e.SandboxManager.InitAgentPolicy(ctx, agentRec.ID, agent.OrgLevel(agentRec.Level), agentRec.WorkspaceDir, corpWorkspaceDir); err != nil {
+			e.logger.Warn("failed to init sandbox policy", "agent", agentRec.Name, "error", err)
+		}
+	}
+
+	// Build tool set — MCP bridge is the superset (includes memory tools with auditing & rate limiting)
+	var tools []provider.ToolDefinition
+	if e.mcpBridge != nil {
+		// MCP tools include memory operations; skip built-in memTools to avoid duplication
+		tools = append(tools, e.mcpBridge.AsProviderTools(agentRec.ID, agentRec.Name, e.corpID)...)
+	} else {
+		// Fallback: use built-in memory tools + legacy tools directly
+		tempRT := agent.NewRuntime(profile, nil, e.MemoryManager)
+		memTools := tempRT.CreateMemoryTools()
+		tools = append(tools, memTools...)
+
+		if e.ChatRoomManager != nil {
+			tools = append(tools, CreateChatRoomTools(agentRec.ID, e.ChatRoomManager, e.AgentRegistry)...)
+		}
+		if e.TaskManager != nil && e.PermissionManager != nil {
+			tools = append(tools, CreateTaskTools(agentRec.ID, e.TaskManager, e.PermissionManager)...)
+		}
+	}
+
+	maxTurns := profile.MaxTurns
+	if maxTurns <= 0 {
+		maxTurns = 10
+	}
+
+	// Use corp workspace as the agent's working directory (sandbox)
+	workingDir := e.WorkspaceManager.GetCorpWorkspacePath(e.corpName)
+	if workingDir == "" {
+		workingDir = agentRec.WorkspaceDir
+	}
+
+	// Merge permission-derived disabled built-in tools with explicit config.
+	disabledBuiltins := e.computeDisabledBuiltins(agentRec.ID, agentCfg.DisabledBuiltinTools)
+
+	opts := &provider.QueryOptions{
+		SystemPrompt:         systemPrompt,
+		Model:                agentRec.Model,
+		MaxTurns:             maxTurns,
+		Tools:                tools,
+		WorkingDir:           workingDir,
+		AllowedTools:         profile.AllowedTools,
+		Temperature:          profile.Personality.Temperament.Temperature(),
+		ToolMode:             agentCfg.ToolMode,
+		DisabledBuiltinTools: disabledBuiltins,
+	}
+
+	// Supervised permission mode: inject CanUseTool callback so the Claude
+	// CLI pauses for human approval before running dangerous tools.
+	if agentCfg.PermissionMode == config.PermissionModeSupervised && e.ToolApproval != nil {
+		agentID := agentRec.ID
+		agentName := agentRec.Name
+		opts.PermissionMode = config.PermissionModeSupervised
+		opts.ToolApprovalCallback = func(toolName string, input map[string]any) (bool, error) {
+			resp := e.ToolApproval.RequestApproval(agentID, agentName, toolName, input)
+			switch resp.Decision {
+			case DecisionAllow, DecisionAlwaysAllow:
+				return true, nil
+			default:
+				return false, nil
+			}
+		}
+	}
+
+	// Derive additional allowed directories from SandboxManager TrustedZones.
+	// The CWD (corp workspace) is always accessible; AddDirs extends scope to
+	// other trusted zones (e.g. agent's own workspace).
+	if e.SandboxManager != nil {
+		zones, _ := e.SandboxManager.ListTrustedZones(context.Background(), agentRec.ID)
+		for _, z := range zones {
+			if z.ZonePath != workingDir {
+				opts.AddDirs = append(opts.AddDirs, z.ZonePath)
+			}
+		}
+	}
+
+	// Inject decrypted API key from provider_configs (global DB).
+	if apiKey, err := e.resolveProviderAPIKey(context.Background(), agentRec.Provider); err == nil && apiKey != "" {
+		opts.APIKey = apiKey
+	}
+
+	prov, err := e.ProviderRegistry.Create(agentRec.Provider, tools, opts)
+	if err != nil {
+		return fmt.Errorf("create provider: %w", err)
+	}
+
+	// Wrap provider with logging if provider logger is available
+	var aiProv provider.AIProvider = prov
+	if e.providerLogger != nil {
+		aiProv = provider.NewLoggingProvider(prov, e.providerLogger.With("agent", agentRec.Name))
+	}
+
+	rt := agent.NewRuntime(profile, aiProv, e.MemoryManager)
+	rt.WithWorkspace(agentRec.WorkspaceDir)
+	if e.agentLogger != nil {
+		rt.WithCorpLogger(e.agentLogger)
+	}
+	return e.AgentRegistry.Register(rt)
+}
+
+// resolveProviderAPIKey looks up the first enabled provider config matching
+// the given type, decrypts its stored API key, and returns it.
+// Returns ("", nil) if no config or no key is stored — callers fall back to env vars.
+func (e *Engine) resolveProviderAPIKey(ctx context.Context, providerType string) (string, error) {
+	if e.EncryptionKeyRepo == nil {
+		return "", nil
+	}
+	configs, err := e.ProviderRegistry.ListConfigs(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, pc := range configs {
+		if pc.Type != providerType || !pc.Enabled {
+			continue
+		}
+		var configData map[string]string
+		if err := json.Unmarshal([]byte(pc.Config), &configData); err != nil {
+			continue
+		}
+		encrypted, ok := configData["api_key_encrypted"]
+		if !ok || encrypted == "" {
+			continue
+		}
+		encKey, err := e.EncryptionKeyRepo.Get(ctx)
+		if err != nil {
+			return "", err
+		}
+		return crypto.Decrypt(encKey.PrivateKey, encrypted)
+	}
+	return "", nil
+}
+
+// computeDisabledBuiltins merges explicit config-level disabled tools with
+// permission-derived restrictions. The PermissionManager's ResourceFile
+// permissions are mapped to Claude CLI built-in tool names:
+//
+//	File.Create/Update denied → Write, Edit disabled
+//	File.Execute denied       → Bash disabled
+//	File.Read denied          → Read disabled
+//
+// Explicit config always wins (union of both sets).
+func (e *Engine) computeDisabledBuiltins(agentID string, configDisabled []string) []string {
+	seen := make(map[string]bool, len(configDisabled))
+	for _, t := range configDisabled {
+		seen[t] = true
+	}
+
+	if e.PermissionManager == nil {
+		return configDisabled
+	}
+
+	ctx := context.Background()
+
+	// Map ResourceFile permission checks → Claude CLI built-in tool names.
+	type mapping struct {
+		action ActionType
+		tools  []string
+	}
+	checks := []mapping{
+		{ActionCreate, []string{"Write"}},
+		{ActionUpdate, []string{"Edit"}},
+		{ActionExecute, []string{"Bash"}},
+		{ActionRead, []string{"Read"}},
+	}
+
+	for _, m := range checks {
+		result := e.PermissionManager.Check(ctx, agentID, ResourceFile, m.action)
+		if !result.Allowed {
+			for _, t := range m.tools {
+				seen[t] = true
+			}
+		}
+	}
+
+	out := make([]string, 0, len(seen))
+	for t := range seen {
+		out = append(out, t)
+	}
+	return out
+}
+
+// startMemoryDecay launches a background goroutine that periodically
+// decays memory importance, evicts excess memories, and cleans up expired entries.
+func (e *Engine) startMemoryDecay() {
+	ctx, cancel := context.WithCancel(context.Background())
+	e.decayCancel = cancel
+
+	go func() {
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if n, err := e.DecayManager.DecayAll(ctx); err != nil {
+					e.logger.Error("memory decay failed", "error", err)
+				} else if n > 0 {
+					e.logger.Info("memory decay completed", "decayed", n)
+				}
+
+				if n, err := e.DecayManager.CleanExpired(ctx); err != nil {
+					e.logger.Error("expired memory cleanup failed", "error", err)
+				} else if n > 0 {
+					e.logger.Info("expired memories cleaned", "count", n)
+				}
+			}
+		}
+	}()
+}
+
+// Stop shuts down the engine.
+func (e *Engine) Stop() error {
+	e.logger.Info("stopping corp engine")
+	// Stop memory decay
+	if e.decayCancel != nil {
+		e.decayCancel()
+		e.decayCancel = nil
+	}
+	// Stop audit logger
+	if e.AuditLogger != nil {
+		e.AuditLogger.Stop()
+	}
+	// Stop phase evaluator
+	if e.PhaseEvaluator != nil {
+		e.PhaseEvaluator.Stop()
+	}
+	// Stop task orchestrator
+	if e.TaskOrchestrator != nil {
+		e.TaskOrchestrator.Stop()
+	}
+	// Stop all schedulers
+	for roomID, sched := range e.schedulers {
+		sched.Stop()
+		delete(e.schedulers, roomID)
+	}
+	for roomID, sched := range e.edSchedulers {
+		sched.Stop()
+		delete(e.edSchedulers, roomID)
+	}
+	for roomID, sched := range e.acSchedulers {
+		sched.Stop()
+		delete(e.acSchedulers, roomID)
+	}
+	for _, rt := range e.AgentRegistry.List() {
+		rt.SetStatus(agent.StatusOffline)
+	}
+	e.status = EngineStatusStopped
+	// Close corp log files
+	if e.logFile != nil {
+		e.logFile.Close()
+		e.logFile = nil
+	}
+	if e.agentLogFile != nil {
+		e.agentLogFile.Close()
+		e.agentLogFile = nil
+	}
+	if e.schedulerLogFile != nil {
+		e.schedulerLogFile.Close()
+		e.schedulerLogFile = nil
+	}
+	return nil
+}
+
+// StartConversation creates and starts a room scheduler for the given room.
+func (e *Engine) StartConversation(ctx context.Context, roomID string, cfg RoomConversationConfig) *RoomScheduler {
+	sched := NewRoomScheduler(roomID, cfg, e.ChatRoomManager, e.AgentRegistry, e.EventBus)
+	if e.schedulerLogger != nil {
+		sched.WithCorpLogger(e.schedulerLogger)
+	}
+	e.schedMu.Lock()
+	e.schedulers[roomID] = sched
+	e.schedMu.Unlock()
+	sched.Start(ctx)
+	return sched
+}
+
+// ConversationConfigFromSettings builds a RoomConversationConfig from the database scheduler config.
+func (e *Engine) ConversationConfigFromSettings() RoomConversationConfig {
+	cfg := DefaultConversationConfig()
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return cfg
+	}
+	sc, err := e.schedulerConfigRepo.GetByCorpID(context.Background(), e.corpID)
+	if err != nil {
+		return cfg
+	}
+	if sc.MaxTurnsPerRoom > 0 {
+		cfg.MaxTurns = sc.MaxTurnsPerRoom
+	}
+	if sc.AgentThinkTimeout != "" {
+		if d, err := time.ParseDuration(sc.AgentThinkTimeout); err == nil {
+			cfg.ThinkTimeout = d
+		}
+	}
+	if sc.IdleRoomTimeout != "" {
+		if d, err := time.ParseDuration(sc.IdleRoomTimeout); err == nil {
+			cfg.IdleTimeout = d
+		}
+	}
+	return cfg
+}
+
+// StopConversation stops a room scheduler.
+func (e *Engine) StopConversation(roomID string) {
+	e.schedMu.Lock()
+	defer e.schedMu.Unlock()
+	if sched, ok := e.schedulers[roomID]; ok {
+		sched.Stop()
+		delete(e.schedulers, roomID)
+	}
+	if sched, ok := e.edSchedulers[roomID]; ok {
+		sched.Stop()
+		delete(e.edSchedulers, roomID)
+	}
+	if sched, ok := e.acSchedulers[roomID]; ok {
+		sched.Stop()
+		delete(e.acSchedulers, roomID)
+	}
+}
+
+// CancelRoom cancels all ongoing agent work in a room by stopping and
+// restarting the scheduler. All thinking agents are reset to idle. The
+// frontend receives a room.cancelled event to clear UI indicators.
+func (e *Engine) CancelRoom(ctx context.Context, roomID string) {
+	// Reset all agents in the room to idle
+	members, err := e.ChatRoomManager.ListMembers(ctx, roomID)
+	if err == nil {
+		for _, m := range members {
+			if rt, ok := e.AgentRegistry.Get(m.AgentID); ok {
+				rt.SetStatus(agent.StatusIdle)
+				e.EventBus.Publish(Event{
+					Type:    EventAgentStatusChange,
+					RoomID:  roomID,
+					AgentID: m.AgentID,
+					Data:    agent.StatusIdle,
+				})
+			}
+		}
+	}
+
+	// Stop the scheduler — this cancels the context and kills all in-flight goroutines
+	e.StopConversation(roomID)
+
+	// Broadcast cancel event to frontend
+	e.EventBus.Publish(Event{
+		Type:   EventRoomCancelled,
+		RoomID: roomID,
+		Data:   map[string]string{"room_id": roomID},
+	})
+
+	// Restart the scheduler so the room remains interactive
+	e.restartScheduler(ctx, roomID)
+}
+
+// restartScheduler re-creates the appropriate scheduler for a room based on room type.
+func (e *Engine) restartScheduler(ctx context.Context, roomID string) {
+	isDirect := e.ChatRoomManager.IsDirectRoom(ctx, roomID)
+	if isDirect {
+		cfg := e.AutoChatConfigFromSettings()
+		e.StartAutoConversation(ctx, roomID, cfg)
+	} else {
+		// Default to auto-chat for group rooms
+		cfg := e.AutoChatConfigFromSettings()
+		e.StartAutoConversation(ctx, roomID, cfg)
+	}
+}
+
+// StartEventDrivenConversation creates and starts an event-driven scheduler for a room.
+func (e *Engine) StartEventDrivenConversation(ctx context.Context, roomID string, cfg EventDrivenConfig) *EventDrivenScheduler {
+	sched := NewEventDrivenScheduler(roomID, cfg, e.ChatRoomManager, e.TaskManager, e.AgentRegistry, e.EventBus)
+	if e.schedulerLogger != nil {
+		sched.WithCorpLogger(e.schedulerLogger)
+	}
+	e.schedMu.Lock()
+	e.edSchedulers[roomID] = sched
+	e.schedMu.Unlock()
+	sched.Start(ctx)
+	return sched
+}
+
+// EventDrivenConfigFromSettings builds an EventDrivenConfig from the database scheduler config.
+func (e *Engine) EventDrivenConfigFromSettings() EventDrivenConfig {
+	cfg := DefaultEventDrivenConfig()
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return cfg
+	}
+	sc, err := e.schedulerConfigRepo.GetByCorpID(context.Background(), e.corpID)
+	if err != nil {
+		return cfg
+	}
+	if sc.MaxTurnsPerRoom > 0 {
+		cfg.MaxTurns = sc.MaxTurnsPerRoom
+	}
+	if sc.AgentThinkTimeout != "" {
+		if d, err := time.ParseDuration(sc.AgentThinkTimeout); err == nil {
+			cfg.ThinkTimeout = d
+		}
+	}
+	if sc.IdleRoomTimeout != "" {
+		if d, err := time.ParseDuration(sc.IdleRoomTimeout); err == nil {
+			cfg.IdleTimeout = d
+		}
+	}
+	return cfg
+}
+
+// Schedulers returns all active room schedulers.
+func (e *Engine) Schedulers() map[string]*RoomScheduler {
+	return e.schedulers
+}
+
+// Status returns the current engine status.
+func (e *Engine) Status() EngineStatus {
+	return e.status
+}
+
+// CorpID returns the current corp ID.
+func (e *Engine) CorpID() string {
+	return e.corpID
+}
+
+// SetCorpID switches the active corp. Use with caution: agents won't reload automatically.
+func (e *Engine) SetCorpID(id string) {
+	e.corpID = id
+}
+
+// InitManagers initializes ChatRoomManager, TaskManager, and other managers
+// using the current corpID. Useful for test setup without a full Start.
+func (e *Engine) InitManagers() {
+	e.OrgManager.SetCorpID(e.corpID)
+	e.ChatRoomManager = NewChatRoomManager(
+		e.roomRepo, e.messageRepo, e.agentRepo, e.EventBus, e.corpID,
+	)
+	e.TaskManager = NewTaskManager(e.taskRepo, e.artifactRepo, e.ChatRoomManager, e.EventBus, e.corpID)
+	e.SocialGraph = NewSocialGraph(e.socialEdgeRepo, 0.02)
+}
+
+// CorpName returns the cached corp name.
+func (e *Engine) CorpName() string {
+	return e.corpName
+}
+
+// CorpMission returns the cached corp mission.
+func (e *Engine) CorpMission() string {
+	return e.corpMission
+}
+
+// SetCorpInfo updates the cached corp name and mission.
+
+// SetMCPBridge sets the MCP tool bridge for agent tool provisioning.
+// Must be called before Start() so bootAgent can use MCP tools.
+func (e *Engine) SetMCPBridge(bridge MCPToolBridge) {
+	e.mcpBridge = bridge
+}
+
+// SetCorpInfo updates the cached corp name and mission.
+func (e *Engine) SetCorpInfo(name, mission string) {
+	e.corpName = name
+	e.corpMission = mission
+}
+
+// HireAndBoot creates a new agent via OrgManager, sets up workspace, and boots the runtime.
+func (e *Engine) HireAndBoot(ctx context.Context, req HireRequest) (*repository.Agent, error) {
+	if e.OrgManager == nil {
+		return nil, fmt.Errorf("org manager not initialized")
+	}
+
+	agentRec, err := e.OrgManager.HireAgent(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("hire agent: %w", err)
+	}
+
+	// Create workspace
+	deptName := ""
+	if agentRec.DeptID != "" {
+		if dept, err := e.OrgManager.GetDept(ctx, agentRec.DeptID); err == nil {
+			deptName = dept.Name
+		}
+	}
+
+	var agentCfg config.AgentConfig
+	json.Unmarshal([]byte(agentRec.Config), &agentCfg)
+
+	ws, err := e.WorkspaceManager.CreateWorkspace(
+		e.corpName, agentRec.Name, agentRec.Role, deptName,
+		agentRec.Provider, agentRec.Model,
+	)
+	if err != nil {
+		return agentRec, fmt.Errorf("create workspace: %w", err)
+	}
+	agentRec.WorkspaceDir = ws.Path
+
+	// Boot the runtime
+	if err := e.bootAgent(ctx, agentRec); err != nil {
+		return agentRec, fmt.Errorf("boot agent: %w", err)
+	}
+
+	return agentRec, nil
+}
+
+// FireAndShutdown fires an agent via OrgManager and removes runtime.
+func (e *Engine) FireAndShutdown(ctx context.Context, agentID string) error {
+	if e.OrgManager == nil {
+		return fmt.Errorf("org manager not initialized")
+	}
+
+	if err := e.OrgManager.FireAgent(ctx, agentID); err != nil {
+		return fmt.Errorf("fire agent: %w", err)
+	}
+
+	// Remove from registry
+	e.AgentRegistry.Unregister(agentID)
+	return nil
+}
+
+// RebootAgent tears down and re-boots an agent runtime so that config changes
+// (external skills, personality, tools, etc.) take effect without restarting
+// the whole engine.
+func (e *Engine) RebootAgent(ctx context.Context, agentID string) error {
+	a, err := e.OrgManager.GetAgent(ctx, agentID)
+	if err != nil {
+		return fmt.Errorf("get agent for reboot: %w", err)
+	}
+	if err := e.AgentRegistry.Unregister(agentID); err != nil {
+		e.logger.Warn("unregister before reboot", "agent", agentID, "error", err)
+	}
+	return e.bootAgent(ctx, a)
+}
+
+// StartGroupChat creates a group chat room, adds the specified agents, sends a
+// welcome system message and starts an EventDrivenScheduler for the room.
+// It returns the created room. The human user is NOT added as a member since
+// the human observes via the TUI, not as a room member.
+func (e *Engine) StartGroupChat(ctx context.Context, name, purpose string, agentIDs []string) (*repository.ChatRoom, error) {
+	if e.ChatRoomManager == nil {
+		return nil, fmt.Errorf("chat room manager not initialized")
+	}
+	if len(agentIDs) == 0 {
+		return nil, fmt.Errorf("at least one agent must be specified")
+	}
+
+	// Create the room
+	room, err := e.ChatRoomManager.CreateRoom(ctx, name, purpose, "human")
+	if err != nil {
+		return nil, fmt.Errorf("create group chat room: %w", err)
+	}
+
+	// Add all specified agents and run onboarding
+	for _, agentID := range agentIDs {
+		if err := e.ChatRoomManager.JoinRoom(ctx, room.ID, agentID); err != nil {
+			e.logger.Error("failed to add agent to group chat", "agent", agentID, "room", room.ID, "error", err)
+			continue
+		}
+		if e.Onboarder != nil {
+			if _, err := e.Onboarder.Onboard(ctx, room.ID, agentID, "human"); err != nil {
+				e.logger.Warn("onboarding failed", "agent", agentID, "error", err)
+			}
+		}
+	}
+
+	// Send a welcome system message
+	welcomeMsg := fmt.Sprintf("Group chat '%s' started. Purpose: %s", name, purpose)
+	e.ChatRoomManager.SendMessage(ctx, room.ID, "system", welcomeMsg, repository.MessageTypeSystem)
+
+	// Start event-driven scheduler
+	cfg := e.EventDrivenConfigFromSettings()
+	e.StartEventDrivenConversation(ctx, room.ID, cfg)
+
+	e.logger.Info("group chat started", "room", room.ID, "name", name, "agents", len(agentIDs))
+	return room, nil
+}
+
+// StartAutoGroupChat creates a group chat room with auto-scheduling (perception-based).
+// Unlike StartGroupChat (event-driven), this uses the AutoChatScheduler with social graph,
+// topic tracking, and inner monologue for natural agent participation.
+func (e *Engine) StartAutoGroupChat(ctx context.Context, name, purpose string, agentIDs []string) (*repository.ChatRoom, error) {
+	if e.ChatRoomManager == nil {
+		return nil, fmt.Errorf("chat room manager not initialized")
+	}
+	if len(agentIDs) == 0 {
+		return nil, fmt.Errorf("at least one agent must be specified")
+	}
+
+	// Create the room
+	room, err := e.ChatRoomManager.CreateRoom(ctx, name, purpose, "human")
+	if err != nil {
+		return nil, fmt.Errorf("create auto group chat room: %w", err)
+	}
+
+	// Add all specified agents and run onboarding
+	for _, agentID := range agentIDs {
+		if err := e.ChatRoomManager.JoinRoom(ctx, room.ID, agentID); err != nil {
+			e.logger.Error("failed to add agent to auto group chat", "agent", agentID, "room", room.ID, "error", err)
+			continue
+		}
+		if e.Onboarder != nil {
+			if _, err := e.Onboarder.Onboard(ctx, room.ID, agentID, "human"); err != nil {
+				e.logger.Warn("onboarding failed", "agent", agentID, "error", err)
+			}
+		}
+	}
+
+	// Send a welcome system message
+	welcomeMsg := fmt.Sprintf("Auto group chat '%s' started. Purpose: %s", name, purpose)
+	e.ChatRoomManager.SendMessage(ctx, room.ID, "system", welcomeMsg, repository.MessageTypeSystem)
+
+	// Start auto-chat scheduler
+	cfg := e.AutoChatConfigFromSettings()
+	e.StartAutoConversation(ctx, room.ID, cfg)
+
+	e.logger.Info("auto group chat started", "room", room.ID, "name", name, "agents", len(agentIDs))
+	return room, nil
+}
+
+// StartAutoConversation creates and starts an auto-chat scheduler for a room.
+func (e *Engine) StartAutoConversation(ctx context.Context, roomID string, cfg AutoChatConfig) *AutoChatScheduler {
+	coordCfg := SpeakingCoordinatorConfig{
+		BatchWindow:   cfg.BatchWindow,
+		MaxPerTrigger: cfg.MaxRepliesPerTrigger,
+		BufferSize:    10,
+	}
+	coordinator := NewSpeakingCoordinator(coordCfg, e.ChatRoomManager)
+	coordinator.Start(ctx)
+
+	sched := NewAutoChatScheduler(
+		roomID, cfg,
+		e.ChatRoomManager,
+		e.AgentRegistry,
+		e.EventBus,
+		e.SocialGraph,
+		e.TopicTracker,
+		coordinator,
+		e.MemoryManager,
+		e.decisionRecordRepo,
+	)
+	if e.schedulerLogger != nil {
+		sched.WithCorpLogger(e.schedulerLogger)
+	}
+	e.schedMu.Lock()
+	e.acSchedulers[roomID] = sched
+	e.schedMu.Unlock()
+
+	// Inject distiller if we have a provider and memory manager
+	if e.MemoryManager != nil {
+		agents := e.AgentRegistry.List()
+		if len(agents) > 0 {
+			if prov := agents[0].GetProvider(); prov != nil {
+				sched.SetDistiller(memory.NewDistiller(e.MemoryManager, prov))
+			}
+		}
+	}
+
+	sched.Start(ctx)
+	return sched
+}
+
+// AutoChatConfigFromSettings builds an AutoChatConfig from the database scheduler config.
+func (e *Engine) AutoChatConfigFromSettings() AutoChatConfig {
+	cfg := DefaultAutoChatConfig()
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return cfg
+	}
+	sc, err := e.schedulerConfigRepo.GetByCorpID(context.Background(), e.corpID)
+	if err != nil {
+		return cfg
+	}
+	if sc.MaxTurnsPerRoom > 0 {
+		cfg.MaxTurns = sc.MaxTurnsPerRoom
+	}
+	if sc.AgentThinkTimeout != "" {
+		if d, err := time.ParseDuration(sc.AgentThinkTimeout); err == nil {
+			cfg.ThinkTimeout = d
+		}
+	}
+	if sc.IdleRoomTimeout != "" {
+		if d, err := time.ParseDuration(sc.IdleRoomTimeout); err == nil {
+			cfg.IdleTimeout = d
+		}
+	}
+	cfg.StreamOutput = sc.StreamOutput
+	return cfg
+}
+
+// IsSchedulerRunning checks whether a scheduler is active for the given room.
+func (e *Engine) IsSchedulerRunning(roomID string) bool {
+	e.schedMu.RLock()
+	defer e.schedMu.RUnlock()
+	if _, ok := e.schedulers[roomID]; ok {
+		return true
+	}
+	if _, ok := e.edSchedulers[roomID]; ok {
+		return true
+	}
+	if _, ok := e.acSchedulers[roomID]; ok {
+		return true
+	}
+	return false
+}
+
+// PauseConversation pauses the RoomScheduler for a room if one is running.
+func (e *Engine) PauseConversation(roomID string) {
+	e.schedMu.RLock()
+	sched, ok := e.schedulers[roomID]
+	e.schedMu.RUnlock()
+	if ok {
+		sched.Pause()
+	}
+}
+
+// ResumeConversation resumes the RoomScheduler for a room if one is paused.
+func (e *Engine) ResumeConversation(roomID string) {
+	e.schedMu.RLock()
+	sched, ok := e.schedulers[roomID]
+	e.schedMu.RUnlock()
+	if ok {
+		sched.Resume()
+	}
+}
+
+// ---------------------------------------------------------------------------
+// AI Settings (corp-level)
+// ---------------------------------------------------------------------------
+
+// AISettings holds global AI behaviour preferences for the corp.
+type AISettings struct {
+	StreamOutput bool `json:"stream_output"`
+}
+
+// GetAISettings returns the corp-level AI settings.
+func (e *Engine) GetAISettings(ctx context.Context) AISettings {
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return AISettings{StreamOutput: true}
+	}
+	v, _ := e.schedulerConfigRepo.GetStreamOutput(ctx, e.corpID)
+	return AISettings{StreamOutput: v}
+}
+
+// UpdateAISettings persists the corp-level AI settings.
+func (e *Engine) UpdateAISettings(ctx context.Context, s AISettings) error {
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return fmt.Errorf("scheduler config repo not initialised")
+	}
+	return e.schedulerConfigRepo.UpdateStreamOutput(ctx, e.corpID, s.StreamOutput)
+}

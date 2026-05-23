@@ -1,0 +1,333 @@
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// ApprovalDecision represents the human user's decision for a tool use request.
+type ApprovalDecision string
+
+const (
+	// DecisionAllow permits this single tool invocation.
+	DecisionAllow ApprovalDecision = "allow"
+	// DecisionDeny rejects this single tool invocation.
+	DecisionDeny ApprovalDecision = "deny"
+	// DecisionAlwaysAllow permits this tool for the rest of the session.
+	DecisionAlwaysAllow ApprovalDecision = "always_allow"
+	// DecisionAlwaysDeny rejects this tool for the rest of the session.
+	DecisionAlwaysDeny ApprovalDecision = "always_deny"
+)
+
+// ValidApprovalDecisions is the set of valid decisions.
+var ValidApprovalDecisions = map[ApprovalDecision]bool{
+	DecisionAllow:       true,
+	DecisionDeny:        true,
+	DecisionAlwaysAllow: true,
+	DecisionAlwaysDeny:  true,
+}
+
+// PendingApproval represents a tool-use request awaiting human decision.
+type PendingApproval struct {
+	ID        string         `json:"id"`
+	AgentID   string         `json:"agent_id"`
+	AgentName string         `json:"agent_name"`
+	ToolName  string         `json:"tool_name"`
+	Input     map[string]any `json:"input"`
+	CreatedAt time.Time      `json:"created_at"`
+
+	decision chan ApprovalResponse // internal, never serialized
+}
+
+// ApprovalResponse is the human's response to a pending approval.
+type ApprovalResponse struct {
+	Decision ApprovalDecision `json:"decision"`
+	Message  string           `json:"message,omitempty"`
+}
+
+// SessionRule is a session-scoped rule that auto-resolves future requests.
+type SessionRule struct {
+	ID       string           `json:"id"`
+	ToolName string           `json:"tool_name"` // exact tool name
+	Decision ApprovalDecision `json:"decision"`  // always_allow or always_deny
+	AgentID  string           `json:"agent_id"`  // empty = applies to all agents
+}
+
+// Errors returned by ToolApprovalManager.
+var (
+	ErrApprovalNotFound = errors.New("approval not found")
+	ErrRuleNotFound     = errors.New("session rule not found")
+	ErrInvalidDecision  = errors.New("invalid approval decision")
+)
+
+// DefaultApprovalTimeout is the default time to wait for a human decision.
+const DefaultApprovalTimeout = 5 * time.Minute
+
+// ToolApprovalManager handles human-in-the-loop tool authorization.
+// When an agent operates in "supervised" permission mode, every tool-use
+// request from the Claude CLI is routed through this manager.
+type ToolApprovalManager struct {
+	mu           sync.RWMutex
+	pending      map[string]*PendingApproval
+	sessionRules []SessionRule
+	eventBus     *EventBus
+	timeout      time.Duration
+	logger       *slog.Logger
+}
+
+// NewToolApprovalManager creates a new manager with the given event bus.
+func NewToolApprovalManager(eventBus *EventBus) *ToolApprovalManager {
+	return &ToolApprovalManager{
+		pending:  make(map[string]*PendingApproval),
+		eventBus: eventBus,
+		timeout:  DefaultApprovalTimeout,
+		logger:   slog.With("component", "tool_approval"),
+	}
+}
+
+// SetTimeout overrides the default approval timeout. Used for testing.
+func (m *ToolApprovalManager) SetTimeout(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.timeout = d
+}
+
+// RequestApproval creates a pending approval and blocks until the human
+// responds or the timeout expires. Returns the decision.
+//
+// This method is intended to be called from within a CanUseTool callback,
+// which runs in the SDK's goroutine. Blocking here pauses the single
+// agent's conversation but does not affect other agents.
+func (m *ToolApprovalManager) RequestApproval(agentID, agentName, toolName string, input map[string]any) ApprovalResponse {
+	// 1. Check session rules first (fast path, no blocking).
+	if rule := m.matchRule(agentID, toolName); rule != nil {
+		m.logger.Info("session rule matched",
+			"agent", agentID, "tool", toolName, "decision", rule.Decision)
+		return ApprovalResponse{Decision: rule.Decision}
+	}
+
+	// 2. Create pending approval.
+	approval := &PendingApproval{
+		ID:        uuid.New().String(),
+		AgentID:   agentID,
+		AgentName: agentName,
+		ToolName:  toolName,
+		Input:     sanitizeInput(input),
+		CreatedAt: time.Now(),
+		decision:  make(chan ApprovalResponse, 1),
+	}
+
+	m.mu.Lock()
+	m.pending[approval.ID] = approval
+	timeout := m.timeout
+	m.mu.Unlock()
+
+	// 3. Publish event so SSE clients see the request.
+	m.eventBus.Publish(Event{
+		Type:    EventToolApprovalNeeded,
+		AgentID: agentID,
+		Data: map[string]any{
+			"approval_id": approval.ID,
+			"agent_name":  agentName,
+			"tool_name":   toolName,
+			"input":       approval.Input,
+			"created_at":  approval.CreatedAt.Format(time.RFC3339),
+		},
+	})
+
+	m.logger.Info("awaiting human approval",
+		"approval_id", approval.ID, "agent", agentID, "tool", toolName)
+
+	// 4. Block until resolved or timed out.
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case resp := <-approval.decision:
+		return resp
+	case <-timer.C:
+		m.removePending(approval.ID)
+		m.logger.Warn("approval timed out",
+			"approval_id", approval.ID, "agent", agentID, "tool", toolName)
+		return ApprovalResponse{
+			Decision: DecisionDeny,
+			Message:  "approval timed out",
+		}
+	}
+}
+
+// Resolve delivers the human's decision for a pending approval.
+func (m *ToolApprovalManager) Resolve(approvalID string, resp ApprovalResponse) error {
+	if !ValidApprovalDecisions[resp.Decision] {
+		return fmt.Errorf("%w: %q", ErrInvalidDecision, resp.Decision)
+	}
+
+	m.mu.Lock()
+	approval, ok := m.pending[approvalID]
+	if ok {
+		delete(m.pending, approvalID)
+	}
+	m.mu.Unlock()
+
+	if !ok {
+		return ErrApprovalNotFound
+	}
+
+	// If this is an "always" decision, record a session rule.
+	if resp.Decision == DecisionAlwaysAllow || resp.Decision == DecisionAlwaysDeny {
+		m.addSessionRule(approval.AgentID, approval.ToolName, resp.Decision)
+	}
+
+	// Unblock the waiting goroutine.
+	approval.decision <- resp
+
+	// Publish resolved event.
+	m.eventBus.Publish(Event{
+		Type:    EventToolApprovalResolved,
+		AgentID: approval.AgentID,
+		Data: map[string]any{
+			"approval_id": approvalID,
+			"tool_name":   approval.ToolName,
+			"decision":    string(resp.Decision),
+			"message":     resp.Message,
+		},
+	})
+
+	m.logger.Info("approval resolved",
+		"approval_id", approvalID, "decision", resp.Decision)
+
+	return nil
+}
+
+// ListPending returns all currently pending approval requests.
+func (m *ToolApprovalManager) ListPending() []PendingApproval {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	result := make([]PendingApproval, 0, len(m.pending))
+	for _, p := range m.pending {
+		result = append(result, PendingApproval{
+			ID:        p.ID,
+			AgentID:   p.AgentID,
+			AgentName: p.AgentName,
+			ToolName:  p.ToolName,
+			Input:     p.Input,
+			CreatedAt: p.CreatedAt,
+		})
+	}
+	return result
+}
+
+// ListSessionRules returns all active session rules.
+func (m *ToolApprovalManager) ListSessionRules() []SessionRule {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]SessionRule, len(m.sessionRules))
+	copy(out, m.sessionRules)
+	return out
+}
+
+// RemoveSessionRule deletes a session rule by ID.
+func (m *ToolApprovalManager) RemoveSessionRule(ruleID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, r := range m.sessionRules {
+		if r.ID == ruleID {
+			m.sessionRules = append(m.sessionRules[:i], m.sessionRules[i+1:]...)
+			return nil
+		}
+	}
+	return ErrRuleNotFound
+}
+
+// ClearSessionRules removes all session rules. Useful when resetting.
+func (m *ToolApprovalManager) ClearSessionRules() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessionRules = nil
+}
+
+// matchRule returns the first matching session rule for the given agent and tool.
+func (m *ToolApprovalManager) matchRule(agentID, toolName string) *SessionRule {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for i := range m.sessionRules {
+		r := &m.sessionRules[i]
+		// Agent scope: empty = global, otherwise must match.
+		if r.AgentID != "" && r.AgentID != agentID {
+			continue
+		}
+		if matchToolName(r.ToolName, toolName) {
+			return r
+		}
+	}
+	return nil
+}
+
+// addSessionRule appends a new session rule.
+func (m *ToolApprovalManager) addSessionRule(agentID, toolName string, decision ApprovalDecision) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Deduplicate: remove any existing rule for the same agent+tool.
+	filtered := m.sessionRules[:0]
+	for _, r := range m.sessionRules {
+		if r.AgentID == agentID && r.ToolName == toolName {
+			continue
+		}
+		filtered = append(filtered, r)
+	}
+	m.sessionRules = append(filtered, SessionRule{
+		ID:       uuid.New().String(),
+		ToolName: toolName,
+		Decision: decision,
+		AgentID:  agentID,
+	})
+}
+
+// removePending removes a pending approval by ID without resolving it.
+func (m *ToolApprovalManager) removePending(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.pending, id)
+}
+
+// matchToolName checks if a rule's tool pattern matches the given tool name.
+// Supports exact match and basic glob patterns (e.g. "mcp__corp__*").
+func matchToolName(pattern, name string) bool {
+	if pattern == name {
+		return true
+	}
+	matched, err := filepath.Match(pattern, name)
+	if err != nil {
+		return false
+	}
+	return matched
+}
+
+// sanitizeInput creates a safe copy of tool input for display,
+// redacting potentially sensitive fields.
+var sensitiveKeys = map[string]bool{
+	"password": true, "secret": true, "token": true,
+	"api_key": true, "apikey": true, "credential": true,
+}
+
+func sanitizeInput(input map[string]any) map[string]any {
+	if input == nil {
+		return nil
+	}
+	safe := make(map[string]any, len(input))
+	for k, v := range input {
+		if sensitiveKeys[strings.ToLower(k)] {
+			safe[k] = "[REDACTED]"
+		} else {
+			safe[k] = v
+		}
+	}
+	return safe
+}

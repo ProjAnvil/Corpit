@@ -1,0 +1,448 @@
+import type {
+  Corp,
+  Agent,
+  Room,
+  Message,
+  RoomMember,
+  Task,
+  Department,
+  Memory,
+  AuditLog,
+  Artifact,
+  AgentSettings,
+  AISettings,
+  ExternalSkill,
+  ToolInfo,
+  RoleTemplate,
+  ProviderConfig,
+  PaginatedResponse,
+  ToolApproval,
+  ApprovalDecision,
+  SessionRule,
+  SSEEvent,
+  DecisionListResponse,
+  DecisionRecordDetail,
+} from '@/types'
+
+const BASE = '/api/v1'
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(body?.error?.message ?? `HTTP ${res.status}`)
+  }
+  return res.json()
+}
+
+// --- Corp ---
+
+export function getCorp(): Promise<Corp> {
+  return request<Corp>('/corp')
+}
+
+export function listCorps(): Promise<{ corps: Corp[] }> {
+  return request<{ corps: Corp[] }>('/corps')
+}
+
+export function pauseCorp(): Promise<void> {
+  return request('/corp/pause', { method: 'POST' })
+}
+
+export function resumeCorp(): Promise<void> {
+  return request('/corp/resume', { method: 'POST' })
+}
+
+// --- Departments ---
+
+export function listDepartments(): Promise<{ departments: Department[] }> {
+  return request<{ departments: Department[] }>('/departments')
+}
+
+// --- Agents ---
+
+export function listAgents(cursor?: string, limit?: number): Promise<PaginatedResponse<Agent>> {
+  const params = new URLSearchParams()
+  if (cursor) params.set('cursor', cursor)
+  if (limit) params.set('limit', String(limit))
+  const qs = params.toString()
+  return request<PaginatedResponse<Agent>>(`/agents${qs ? `?${qs}` : ''}`)
+}
+
+export function getAgent(id: string): Promise<Agent> {
+  return request<Agent>(`/agents/${encodeURIComponent(id)}`)
+}
+
+export function getAgentStatus(id: string): Promise<{ id: string; name: string; status: string }> {
+  return request(`/agents/${encodeURIComponent(id)}/status`)
+}
+
+export function createAgent(data: {
+  name: string
+  role: string
+  level: string
+  dept_id: string
+  provider: string
+  model: string
+  persona?: string
+  temperament?: string
+  tool_mode?: string
+  disabled_builtin_tools?: string[]
+}): Promise<Agent> {
+  return request<Agent>('/agents', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+}
+
+export function deleteAgent(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/agents/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function batchDeleteAgents(ids: string[]): Promise<{ ok: boolean; deleted: number; errors: string[] }> {
+  return request<{ ok: boolean; deleted: number; errors: string[] }>('/agents/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  })
+}
+
+export function listRoleTemplates(): Promise<{ templates: RoleTemplate[] }> {
+  return request<{ templates: RoleTemplate[] }>('/role-templates')
+}
+
+export function listAgentMemories(
+  id: string,
+  limit?: number,
+): Promise<{ memories: Memory[] }> {
+  const qs = limit ? `?limit=${limit}` : ''
+  return request<{ memories: Memory[] }>(`/agents/${encodeURIComponent(id)}/memories${qs}`)
+}
+
+// --- Rooms ---
+
+export function listRooms(): Promise<{ rooms: Room[] }> {
+  return request<{ rooms: Room[] }>('/rooms')
+}
+
+export function getRoom(id: string): Promise<Room> {
+  return request<Room>(`/rooms/${encodeURIComponent(id)}`)
+}
+
+export function listMessages(
+  roomId: string,
+  cursor?: string,
+  limit?: number,
+): Promise<PaginatedResponse<Message>> {
+  const params = new URLSearchParams()
+  if (cursor) params.set('cursor', cursor)
+  if (limit) params.set('limit', String(limit))
+  const qs = params.toString()
+  return request<PaginatedResponse<Message>>(
+    `/rooms/${encodeURIComponent(roomId)}/messages${qs ? `?${qs}` : ''}`,
+  )
+}
+
+export function listRoomMembers(roomId: string): Promise<{ members: RoomMember[] }> {
+  return request<{ members: RoomMember[] }>(`/rooms/${encodeURIComponent(roomId)}/members`)
+}
+
+export function createRoom(name: string, purpose: string, agentIds: string[], schedulerType: string = 'event_driven'): Promise<Room> {
+  return request<Room>('/rooms', {
+    method: 'POST',
+    body: JSON.stringify({ name, purpose, agent_ids: agentIds, scheduler_type: schedulerType }),
+  })
+}
+
+export function sendMessage(
+  roomId: string,
+  senderId: string,
+  content: string,
+  type = 'text',
+): Promise<Message> {
+  return request<Message>(`/rooms/${encodeURIComponent(roomId)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ sender_id: senderId, content, type }),
+  })
+}
+
+export function addRoomMember(roomId: string, agentId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/rooms/${encodeURIComponent(roomId)}/members`, {
+    method: 'POST',
+    body: JSON.stringify({ agent_id: agentId }),
+  })
+}
+
+export function archiveRoom(roomId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/rooms/${encodeURIComponent(roomId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function markRoomRead(roomId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/rooms/${encodeURIComponent(roomId)}/read`, {
+    method: 'POST',
+  })
+}
+
+export function cancelRoom(roomId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/rooms/${encodeURIComponent(roomId)}/cancel`, {
+    method: 'POST',
+  })
+}
+
+export function searchMessages(
+  roomId: string,
+  query: string,
+  limit?: number,
+): Promise<{ messages: Message[] }> {
+  const params = new URLSearchParams({ q: query })
+  if (limit) params.set('limit', String(limit))
+  return request<{ messages: Message[] }>(
+    `/rooms/${encodeURIComponent(roomId)}/messages/search?${params}`,
+  )
+}
+
+export function searchAllMessages(
+  query: string,
+  limit?: number,
+): Promise<{ messages: Message[] }> {
+  const params = new URLSearchParams({ q: query })
+  if (limit) params.set('limit', String(limit))
+  return request<{ messages: Message[] }>(`/messages/search?${params}`)
+}
+
+// --- Agent settings ---
+
+export function getAgentSettings(id: string): Promise<AgentSettings> {
+  return request<AgentSettings>(`/agents/${encodeURIComponent(id)}/settings`)
+}
+
+export function updateAgentSettings(
+  id: string,
+  settings: Partial<AgentSettings>,
+): Promise<AgentSettings> {
+  return request<AgentSettings>(`/agents/${encodeURIComponent(id)}/settings`, {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  })
+}
+
+// --- External Skills ---
+
+export function listExternalSkills(): Promise<{ skills: ExternalSkill[] }> {
+  return request<{ skills: ExternalSkill[] }>('/settings/skills')
+}
+
+// --- Available Tools ---
+
+export function listTools(): Promise<{ tools: ToolInfo[] }> {
+  return request<{ tools: ToolInfo[] }>('/tools')
+}
+
+export function scanExternalSkills(path?: string): Promise<{ skills: ExternalSkill[] }> {
+  return request<{ skills: ExternalSkill[] }>('/settings/skills/scan', {
+    method: 'POST',
+    body: JSON.stringify(path ? { path } : {}),
+  })
+}
+
+// --- AI Settings ---
+
+export function getAISettings(): Promise<AISettings> {
+  return request<AISettings>('/settings/ai')
+}
+
+export function updateAISettings(settings: Partial<AISettings>): Promise<AISettings> {
+  return request<AISettings>('/settings/ai', {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  })
+}
+
+// --- Providers ---
+
+export function listProviders(): Promise<{ providers: ProviderConfig[]; available_types: string[] }> {
+  return request<{ providers: ProviderConfig[]; available_types: string[] }>('/providers')
+}
+
+export function getProvider(id: string): Promise<ProviderConfig> {
+  return request<ProviderConfig>(`/providers/${encodeURIComponent(id)}`)
+}
+
+export function createProvider(data: {
+  name: string
+  type: string
+  api_key?: string
+  model?: string
+  base_url?: string
+  enabled?: boolean
+}): Promise<ProviderConfig> {
+  return request<ProviderConfig>('/providers', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+}
+
+export function updateProvider(
+  id: string,
+  data: { api_key?: string; model?: string; base_url?: string; enabled?: boolean },
+): Promise<ProviderConfig> {
+  return request<ProviderConfig>(`/providers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  })
+}
+
+export function deleteProvider(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/providers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function getProviderAPIKey(
+  id: string,
+  reveal = false,
+): Promise<{ api_key: string; masked: boolean }> {
+  return request<{ api_key: string; masked: boolean }>(
+    `/providers/${encodeURIComponent(id)}/api-key?reveal=${reveal}`,
+  )
+}
+
+export function pingProvider(id: string): Promise<{ ok: boolean; error?: string }> {
+  return request<{ ok: boolean; error?: string }>(
+    `/providers/${encodeURIComponent(id)}/ping`,
+    { method: 'POST' },
+  )
+}
+
+export function pingTestProvider(data: {
+  type: string
+  api_key?: string
+  model?: string
+  base_url?: string
+}): Promise<{ ok: boolean; error?: string }> {
+  return request<{ ok: boolean; error?: string }>('/providers/ping-test', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+}
+
+// --- Tasks ---
+
+export function listTasks(status?: string): Promise<PaginatedResponse<Task>> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+  return request<PaginatedResponse<Task>>(`/tasks${qs}`)
+}
+
+export function getTask(id: string): Promise<Task> {
+  return request<Task>(`/tasks/${encodeURIComponent(id)}`)
+}
+
+export function listArtifacts(taskId: string): Promise<{ artifacts: Artifact[] }> {
+  return request<{ artifacts: Artifact[] }>(`/tasks/${encodeURIComponent(taskId)}/artifacts`)
+}
+
+// --- Decisions ---
+
+export function listDecisions(params: {
+  agent_id?: string
+  room_id?: string
+  decision?: string
+  date_from?: string
+  date_to?: string
+  cursor?: string
+  limit?: number
+} = {}): Promise<DecisionListResponse> {
+  const qs = new URLSearchParams()
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') qs.set(key, String(value))
+  })
+  const query = qs.toString()
+  return request<DecisionListResponse>(`/decisions${query ? `?${query}` : ''}`)
+}
+
+export function getDecision(id: string): Promise<DecisionRecordDetail> {
+  return request<DecisionRecordDetail>(`/decisions/${encodeURIComponent(id)}`)
+}
+
+// --- Audit ---
+
+export function listLogs(limit?: number): Promise<{ logs: AuditLog[] }> {
+  const qs = limit ? `?limit=${limit}` : ''
+  return request<{ logs: AuditLog[] }>(`/logs${qs}`)
+}
+
+// --- Tool Approvals (supervised permission mode) ---
+
+export function listPendingApprovals(): Promise<{ approvals: ToolApproval[] }> {
+  return request<{ approvals: ToolApproval[] }>('/tool-approvals')
+}
+
+export function resolveToolApproval(
+  id: string,
+  decision: ApprovalDecision,
+  message?: string,
+): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/tool-approvals/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify({ decision, message: message ?? '' }),
+  })
+}
+
+export function listApprovalRules(): Promise<{ rules: SessionRule[] }> {
+  return request<{ rules: SessionRule[] }>('/tool-approvals/rules')
+}
+
+export function removeApprovalRule(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/tool-approvals/rules/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+// --- SSE ---
+
+export interface SSECallbacks {
+  onEvent: (event: SSEEvent) => void
+  onReconnect?: () => void
+  onDisconnect?: () => void
+  onConnect?: () => void
+}
+
+export function connectSSE(
+  callbacks: SSECallbacks,
+  types?: string[],
+): EventSource {
+  const qs = types?.length ? `?types=${types.join(',')}` : ''
+  const es = new EventSource(`${BASE}/ws${qs}`)
+  let wasConnected = false
+
+  es.onopen = () => {
+    callbacks.onConnect?.()
+    if (wasConnected && callbacks.onReconnect) {
+      callbacks.onReconnect()
+    }
+    wasConnected = true
+  }
+
+  es.onerror = () => {
+    if (wasConnected) {
+      callbacks.onDisconnect?.()
+    }
+  }
+
+  es.onmessage = (e) => {
+    try {
+      const parsed = JSON.parse(e.data)
+      callbacks.onEvent(parsed)
+    } catch {
+      // ignore parse errors
+    }
+  }
+
+  return es
+}

@@ -1,0 +1,245 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+
+	"github.com/ProjAnvil/Corpit/internal/config"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"gopkg.in/yaml.v3"
+)
+
+// CorpManager handles multi-corp operations on the same database.
+type CorpManager struct {
+	db               *sql.DB
+	repo             *repository.CorpRepo
+	roleTemplateRepo *repository.RoleTemplateRepo
+	logger           *slog.Logger
+}
+
+// NewCorpManager creates a multi-corp manager.
+func NewCorpManager(db *sql.DB) *CorpManager {
+	return &CorpManager{
+		db:               db,
+		repo:             repository.NewCorpRepo(db),
+		roleTemplateRepo: repository.NewRoleTemplateRepo(db),
+		logger:           slog.With("component", "corp_manager"),
+	}
+}
+
+// CreateCorp creates a new corp in the database and sets up its directory structure.
+func (cm *CorpManager) CreateCorp(ctx context.Context, name, mission string) (*repository.Corp, error) {
+	corp := &repository.Corp{
+		Name:    name,
+		Mission: mission,
+	}
+	if err := cm.repo.Create(ctx, corp); err != nil {
+		return nil, fmt.Errorf("create corp: %w", err)
+	}
+	// Ensure corp directories (agents/, workspace/, logs/)
+	if err := config.EnsureCorpDirs(name); err != nil {
+		cm.logger.Warn("failed to create corp directories", "name", name, "error", err)
+	}
+	cm.logger.Info("corp created", "id", corp.ID, "name", name)
+	return corp, nil
+}
+
+// CreateCorpRecord persists a pre-built Corp record and sets up its directory structure.
+func (cm *CorpManager) CreateCorpRecord(ctx context.Context, corp *repository.Corp) error {
+	if err := cm.repo.Create(ctx, corp); err != nil {
+		return err
+	}
+	// Ensure corp directories (agents/, workspace/, logs/)
+	if err := config.EnsureCorpDirs(corp.Name); err != nil {
+		cm.logger.Warn("failed to create corp directories", "name", corp.Name, "error", err)
+	}
+	return nil
+}
+
+// SeedRoleTemplates upserts role templates for a corp.
+// New templates are inserted; existing ones (matched by name) are updated.
+func (cm *CorpManager) SeedRoleTemplates(ctx context.Context, templates []repository.RoleTemplate) error {
+	for i := range templates {
+		if err := cm.roleTemplateRepo.Upsert(ctx, &templates[i]); err != nil {
+			return fmt.Errorf("upsert role template %s: %w", templates[i].Name, err)
+		}
+	}
+	return nil
+}
+
+// ListRoleTemplates returns all role templates for a given corp.
+func (cm *CorpManager) ListRoleTemplates(ctx context.Context, corpID string) ([]*repository.RoleTemplate, error) {
+	return cm.roleTemplateRepo.ListByCorpID(ctx, corpID)
+}
+
+// ListCorps returns all corps.
+func (cm *CorpManager) ListCorps(ctx context.Context) ([]*repository.Corp, error) {
+	return cm.repo.List(ctx)
+}
+
+// GetCorp returns a single corp.
+func (cm *CorpManager) GetCorp(ctx context.Context, id string) (*repository.Corp, error) {
+	return cm.repo.GetByID(ctx, id)
+}
+
+// DeleteCorp removes a corp and all associated data.
+func (cm *CorpManager) DeleteCorp(ctx context.Context, corpID string) error {
+	tx, err := cm.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Delete in dependency order (children before parents).
+	// permission_policies → via agent_id
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM permission_policies WHERE agent_id IN (
+			SELECT id FROM agents WHERE corp_id = ?)`, corpID); err != nil {
+		return fmt.Errorf("delete permission_policies: %w", err)
+	}
+	// artifact_reviews → via artifact_id → artifacts → tasks → corp_id
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM artifact_reviews WHERE artifact_id IN (
+			SELECT a.id FROM artifacts a JOIN tasks t ON a.task_id = t.id WHERE t.corp_id = ?)`, corpID); err != nil {
+		// Table may not exist if migration v2 hasn't run — ignore.
+		_ = err
+	}
+	// artifact_versions → similar
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM artifact_versions WHERE artifact_id IN (
+			SELECT a.id FROM artifacts a JOIN tasks t ON a.task_id = t.id WHERE t.corp_id = ?)`, corpID); err != nil {
+		_ = err
+	}
+	// room_members → via room_id → chatrooms → corp_id
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM room_members WHERE room_id IN (
+			SELECT id FROM chatrooms WHERE corp_id = ?)`, corpID); err != nil {
+		return fmt.Errorf("delete room_members: %w", err)
+	}
+	// messages → via room_id → chatrooms → corp_id
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM messages WHERE room_id IN (
+			SELECT id FROM chatrooms WHERE corp_id = ?)`, corpID); err != nil {
+		return fmt.Errorf("delete messages: %w", err)
+	}
+	// artifacts → via task_id → tasks → corp_id
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM artifacts WHERE task_id IN (
+			SELECT id FROM tasks WHERE corp_id = ?)`, corpID); err != nil {
+		return fmt.Errorf("delete artifacts: %w", err)
+	}
+
+	// Tables with direct corp_id.
+	directTables := []string{"audit_logs", "chatrooms", "tasks", "agents", "departments"}
+	for _, table := range directTables {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM %s WHERE corp_id = ?", table), corpID); err != nil {
+			return fmt.Errorf("delete %s: %w", table, err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM corps WHERE id = ?", corpID); err != nil {
+		return fmt.Errorf("delete corp: %w", err)
+	}
+
+	cm.logger.Info("corp deleted", "id", corpID)
+	return tx.Commit()
+}
+
+// CorpExport holds all data needed to reconstruct a corp.
+type CorpExport struct {
+	Name        string                    `yaml:"name"`
+	Mission     string                    `yaml:"mission"`
+	Departments []config.DepartmentConfig `yaml:"departments"`
+}
+
+// ExportCorp serializes a corp's configuration to YAML.
+func (cm *CorpManager) ExportCorp(ctx context.Context, corpID string) ([]byte, error) {
+	corp, err := cm.repo.GetByID(ctx, corpID)
+	if err != nil {
+		return nil, fmt.Errorf("get corp: %w", err)
+	}
+
+	deptRepo := repository.NewDeptRepo(cm.db)
+	agentRepo := repository.NewAgentRepo(cm.db)
+
+	depts, err := deptRepo.ListByCorpID(ctx, corpID)
+	if err != nil {
+		return nil, fmt.Errorf("list departments: %w", err)
+	}
+
+	export := CorpExport{
+		Name:    corp.Name,
+		Mission: corp.Mission,
+	}
+
+	for _, d := range depts {
+		deptCfg := config.DepartmentConfig{
+			Name:        d.Name,
+			Description: d.Description,
+		}
+
+		agents, err := agentRepo.FindByDepartment(ctx, d.ID)
+		if err == nil {
+			for _, a := range agents {
+				deptCfg.Agents = append(deptCfg.Agents, config.AgentConfig{
+					Name:     a.Name,
+					Role:     a.Role,
+					Level:    a.Level,
+					Provider: a.Provider,
+					Model:    a.Model,
+				})
+			}
+		}
+		export.Departments = append(export.Departments, deptCfg)
+	}
+
+	return yaml.Marshal(export)
+}
+
+// ImportCorp creates a corp from a YAML export.
+func (cm *CorpManager) ImportCorp(ctx context.Context, data []byte) (*repository.Corp, error) {
+	var export CorpExport
+	if err := yaml.Unmarshal(data, &export); err != nil {
+		return nil, fmt.Errorf("parse export: %w", err)
+	}
+
+	corp, err := cm.CreateCorp(ctx, export.Name, export.Mission)
+	if err != nil {
+		return nil, err
+	}
+
+	deptRepo := repository.NewDeptRepo(cm.db)
+	agentRepo := repository.NewAgentRepo(cm.db)
+
+	for _, dc := range export.Departments {
+		dept := &repository.Department{
+			CorpID:      corp.ID,
+			Name:        dc.Name,
+			Description: dc.Description,
+		}
+		if err := deptRepo.Create(ctx, dept); err != nil {
+			return corp, fmt.Errorf("create department %s: %w", dc.Name, err)
+		}
+
+		for _, ac := range dc.Agents {
+			a := &repository.Agent{
+				CorpID:   corp.ID,
+				DeptID:   dept.ID,
+				Name:     ac.Name,
+				Role:     ac.Role,
+				Level:    ac.Level,
+				Provider: ac.Provider,
+				Model:    ac.Model,
+				Status:   "idle",
+			}
+			if err := agentRepo.Create(ctx, a); err != nil {
+				return corp, fmt.Errorf("create agent %s: %w", ac.Name, err)
+			}
+		}
+	}
+
+	cm.logger.Info("corp imported", "id", corp.ID, "name", export.Name)
+	return corp, nil
+}

@@ -1,0 +1,55 @@
+# Corpit - AI 公司框架设计方案
+
+> **项目名称**：Corpit (Corp It Up)
+> **理念**：用上帝视角创建一个完全由 AI Agents 主导运营的虚拟公司
+> **日期**：2026-04-03
+> **版本**：v0.6.0 (synced with implementation as of 2026-05-23)
+
+---
+
+## 目录
+
+### 核心设计（章节 1-13）
+
+| 章节 | 文件 | 内容概要 |
+|------|------|---------|
+| 1 | [DSN_1_project_vision.md](DSN_1_project_vision.md) | 项目愿景、核心概念、关键特性、用户场景 |
+| 2 | [DSN_2_memory_research.md](DSN_2_memory_research.md) | 外置 Memory 调研（Mem0、Letta、CAMEL-AI、AutoGen） |
+| 3 | [DSN_3_system_architecture.md](DSN_3_system_architecture.md) | 系统架构设计、高层架构图、核心组件职责、消息流转、调度模型 |
+| 4 | [DSN_4_core_modules.md](DSN_4_core_modules.md) | 核心模块详细设计（Agent、Memory、ChatRoom、Task、EventBus） |
+| 4a | [DSN_4a_memory_system.md](DSN_4a_memory_system.md) | Memory 系统详细设计（多层记忆、衰减、蒸馏、FTS5 检索） |
+| 5 | [DSN_5_cli_and_web_ui.md](DSN_5_cli_and_web_ui.md) | CLI 命令与 Web UI（Cobra 命令、Vue SPA 前端） |
+| 6 | [DSN_6_agent_workspace.md](DSN_6_agent_workspace.md) | Agent Workspace 与技能系统（目录结构、技能文件、外部技能扫描） |
+| 7 | [DSN_7_permission_system.md](DSN_7_permission_system.md) | 权限系统设计（RBAC + ABAC 混合模型、角色权限矩阵） |
+| 8 | [DSN_8_sandbox_permission.md](DSN_8_sandbox_permission.md) | 沙箱权限系统（Trusted Zone、命令分级、网络策略） |
+| 9 | [DSN_9_provider_abstraction.md](DSN_9_provider_abstraction.md) | Provider 抽象层设计（AIProvider 接口、Claude/Claude-API/OpenAI/Gemini/Ollama） |
+| 10 | [DSN_10_data_model.md](DSN_10_data_model.md) | 数据模型设计（SQLite ER 图、DDL） |
+| 11 | [DSN_11_api_design.md](DSN_11_api_design.md) | API 接口设计（REST API、SSE 实时推送、MCP 端点） |
+| 12 | [DSN_12_implementation_roadmap.md](DSN_12_implementation_roadmap.md) | 实施路线图（Phase 1-6） |
+| 13 | [DSN_13_tech_stack.md](DSN_13_tech_stack.md) | 技术选型（Go/Fiber/SQLite/Vue Vapor、目录结构、配置示例） |
+
+### 扩展设计（章节 14-20）
+
+| 章节 | 文件 | 内容概要 |
+|------|------|---------|
+| 14 | [DSN_14_config_simplification.md](DSN_14_config_simplification.md) | 配置极简化与可拓展性重构 |
+| 15 | [DSN_15_corp_isolation.md](DSN_15_corp_isolation.md) | 公司文件夹隔离、Claude 配置自动发现、Per-Corp 数据库与 Memory 增强 |
+| 16 | [DSN_16_web_chat_panel.md](DSN_16_web_chat_panel.md) | Web 聊天面板与公司选择 |
+| 17 | [DSN_17_group_chat_orchestration.md](DSN_17_group_chat_orchestration.md) | 群聊编排与 Agent 互动（房间类型、调度器行为） |
+| 18 | [DSN_18_auto_group_chat.md](DSN_18_auto_group_chat.md) | 多 Agent 自动群聊系统（社交图谱、多层记忆、内心独白、分层过滤） |
+| 19 | [DSN_19_web_frontend.md](DSN_19_web_frontend.md) | Web 前端与后台服务模式（Vue 3 Vapor、SSE、页面结构） |
+| 20 | [DSN_20_agent_mcp_server.md](DSN_20_agent_mcp_server.md) | Agent MCP Server — Agent 自主操控聊天能力 |
+| 21 | [DSN_21_relationship_graph_page.md](DSN_21_relationship_graph_page.md) | 员工关系图谱页面设计（force-graph 可视化、社交图谱 API） |
+| 22 | [DSN_22_thinking_process_page.md](DSN_22_thinking_process_page.md) | 员工思考过程查看页面设计（决策记录时间线、实时思考流） |
+
+### 附录
+
+| 文件 | 内容概要 |
+|------|---------|
+| [DSN_appendix_a_claude_sdk.md](DSN_appendix_a_claude_sdk.md) | 与 Claude Agent SDK 的集成方式 |
+| [DSN_appendix_b_adr.md](DSN_appendix_b_adr.md) | 架构决策记录（ADR-001 ~ ADR-003） |
+
+### 相关文档
+
+- 详细实施计划：[../plan/](../plan/) 目录
+- 研究文档：[../research/](../research/) 目录

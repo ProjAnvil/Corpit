@@ -1,0 +1,632 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ProjAnvil/Corpit/internal/api"
+	"github.com/ProjAnvil/Corpit/internal/config"
+	"github.com/ProjAnvil/Corpit/internal/crypto"
+	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/mcp"
+	"github.com/ProjAnvil/Corpit/internal/storage"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/rs/zerolog"
+	slogzerolog "github.com/samber/slog-zerolog/v2"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+)
+
+var (
+	initName     string
+	initMission  string
+	initProvider string
+)
+
+var initCmd = &cobra.Command{
+	Use:   "init",
+	Short: "Initialize a new corp",
+	Long:  "Create a new AI company. Example: corpit init --name \"Acme AI\" --mission \"Build great products\"",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		setupLogger("info", "text")
+
+		if initName == "" {
+			return fmt.Errorf("--name is required")
+		}
+
+		if err := config.EnsureHomeDir(); err != nil {
+			return fmt.Errorf("create home dir: %w", err)
+		}
+
+		if err := config.EnsureCorpsDir(); err != nil {
+			return fmt.Errorf("create corps dir: %w", err)
+		}
+
+		cfg, err := config.Load(cfgFile)
+		if err != nil {
+			cfg = config.DefaultConfig()
+		}
+
+		// Open global DB
+		globalDB, err := storage.Open(cfg.Storage.DBPath)
+		if err != nil {
+			return fmt.Errorf("open global database: %w", err)
+		}
+		defer globalDB.Close()
+
+		if err := storage.MigrateGlobal(globalDB.DB); err != nil {
+			return fmt.Errorf("migrate global db: %w", err)
+		}
+
+		// Check if corp already exists
+		corpRepo := repository.NewCorpRepo(globalDB.DB)
+		ctx := context.Background()
+		corps, _ := corpRepo.List(ctx)
+		if len(corps) > 0 {
+			fmt.Printf("⚠️  Corp '%s' already exists (ID: %s)\n", corps[0].Name, corps[0].ID)
+			return nil
+		}
+
+		mission := initMission
+		if mission == "" {
+			mission = "以 AI 驱动的精英团队，高效交付卓越的软件产品"
+		}
+
+		// Auto-discover Claude config
+		var claudeCfg *config.ClaudeConfig
+		if discovered := config.DiscoverClaudeConfig(); discovered != nil {
+			claudeCfg = discovered
+			fmt.Printf("🔍 Auto-discovered Claude config (API key: %s…)\n", discovered.APIKey[:8])
+		}
+
+		// Generate encryption keypair for API key storage
+		encKeyRepo := repository.NewEncryptionKeyRepo(globalDB.DB)
+		if _, err := encKeyRepo.Get(ctx); err != nil {
+			kp, err := crypto.GenerateKeyPair()
+			if err != nil {
+				return fmt.Errorf("generate encryption keypair: %w", err)
+			}
+			if err := encKeyRepo.Create(ctx, &repository.EncryptionKey{
+				PublicKey:  kp.PublicKeyPEM,
+				PrivateKey: kp.PrivateKeyPEM,
+			}); err != nil {
+				return fmt.Errorf("save encryption keypair: %w", err)
+			}
+			fmt.Println("🔑 Encryption keypair generated for API key storage")
+		}
+
+		// Interactive provider setup (if --provider specified or interactive)
+		if initProvider != "" {
+			if err := setupProvider(ctx, globalDB.DB, encKeyRepo, initProvider); err != nil {
+				return fmt.Errorf("setup provider: %w", err)
+			}
+		}
+
+		// Open per-corp DB
+		corpDBPath := config.CorpDBPath(initName)
+		corpDB, err := storage.Open(corpDBPath)
+		if err != nil {
+			return fmt.Errorf("open corp database: %w", err)
+		}
+		defer corpDB.Close()
+
+		if err := storage.MigrateCorp(corpDB.DB); err != nil {
+			return fmt.Errorf("migrate corp db: %w", err)
+		}
+
+		eng := engine.NewEngine(cfg, globalDB.DB, corpDB.DB)
+		if err := eng.SeedCorpFromWizard(ctx, initName, mission, claudeCfg); err != nil {
+			return fmt.Errorf("seed corp: %w", err)
+		}
+
+		fmt.Printf("\n✅ Corp '%s' initialized successfully!\n", initName)
+		fmt.Printf("   Run 'corpit start' to start the web server.\n")
+		return nil
+	},
+}
+
+var statusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Show corp and agent status",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cfg, err := config.Load(cfgFile)
+		if err != nil {
+			cfg = config.DefaultConfig()
+		}
+
+		globalDB, err := storage.Open(cfg.Storage.DBPath)
+		if err != nil {
+			return fmt.Errorf("open global database: %w", err)
+		}
+		defer globalDB.Close()
+
+		ctx := context.Background()
+
+		// Load corp info
+		corpRepo := repository.NewCorpRepo(globalDB.DB)
+		corps, err := corpRepo.List(ctx)
+		if err != nil || len(corps) == 0 {
+			fmt.Println("No corp found. Run 'corpit init' first.")
+			return nil
+		}
+		corp := corps[0]
+
+		// Open per-corp DB for agent info
+		corpDB, err := storage.Open(config.CorpDBPath(corp.Name))
+		if err != nil {
+			return fmt.Errorf("open corp database: %w", err)
+		}
+		defer corpDB.Close()
+
+		fmt.Printf("🏢 Corp: %s\n", corp.Name)
+		fmt.Printf("   Mission: %s\n", corp.Mission)
+		fmt.Printf("   Created: %s\n\n", corp.CreatedAt.Format("2006-01-02 15:04:05"))
+
+		// List agents
+		agentRepo := repository.NewAgentRepo(corpDB.DB)
+		agents, err := agentRepo.ListByCorpID(ctx, corp.ID)
+		if err != nil {
+			return fmt.Errorf("list agents: %w", err)
+		}
+
+		fmt.Printf("👥 Agents (%d):\n", len(agents))
+		for _, a := range agents {
+			statusIcon := statusEmoji(a.Status)
+			fmt.Printf("   %s %s — %s [%s] (%s)\n", statusIcon, a.Name, a.Role, a.Level, a.Status)
+		}
+
+		return nil
+	},
+}
+
+func statusEmoji(status string) string {
+	switch status {
+	case "idle":
+		return "🟢"
+	case "thinking":
+		return "🟡"
+	case "speaking":
+		return "🔵"
+	case "offline":
+		return "⚫"
+	default:
+		return "⚪"
+	}
+}
+
+var (
+	startAddr       string
+	startForeground bool
+)
+
+var startCmd = &cobra.Command{
+	Use:   "start",
+	Short: "Start the corp engine with the HTTP/WebSocket API server (background daemon)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		// If not --foreground, daemonize: re-exec ourselves with --foreground in the background.
+		if !startForeground {
+			return daemonize()
+		}
+
+		// --- foreground mode: actually run the server ---
+		cfg, err := config.Load(cfgFile)
+		if err != nil {
+			cfg = config.DefaultConfig()
+		}
+
+		setupLogger(cfg.Logging.Level, cfg.Logging.Format)
+
+		// Write PID file
+		if err := writePIDFile(); err != nil {
+			slog.Warn("failed to write PID file", "error", err)
+		}
+		defer removePIDFile()
+
+		// Open global DB
+		globalDB, err := storage.Open(cfg.Storage.DBPath)
+		if err != nil {
+			return fmt.Errorf("open global database: %w", err)
+		}
+		defer globalDB.Close()
+
+		if err := storage.MigrateGlobal(globalDB.DB); err != nil {
+			return fmt.Errorf("migrate global db: %w", err)
+		}
+
+		// Get corp name for per-corp DB
+		corpRepo := repository.NewCorpRepo(globalDB.DB)
+		ctx := context.Background()
+		corps, err := corpRepo.List(ctx)
+		if err != nil || len(corps) == 0 {
+			fmt.Println("No corp found. Run 'corpit init' first.")
+			return nil
+		}
+
+		corpDBPath := config.CorpDBPath(corps[0].Name)
+		corpDB, err := storage.Open(corpDBPath)
+		if err != nil {
+			return fmt.Errorf("open corp database: %w", err)
+		}
+		defer corpDB.Close()
+
+		if err := storage.MigrateCorp(corpDB.DB); err != nil {
+			return fmt.Errorf("migrate corp db: %w", err)
+		}
+
+		eng := engine.NewEngine(cfg, globalDB.DB, corpDB.DB)
+
+		// Create MCP server early so agents get MCP tools during boot
+		mcpSrv := mcp.NewServer(eng)
+		eng.SetMCPBridge(mcpSrv)
+
+		if err := eng.Start(ctx); err != nil {
+			return fmt.Errorf("start engine: %w", err)
+		}
+		defer eng.Stop()
+
+		srv := api.NewServer(eng, startAddr, mcpSrv)
+
+		// Initialize MCP logging under corp log dir
+		srv.MCPServer().InitLogging(eng.CorpName())
+
+		// Graceful shutdown on SIGINT / SIGTERM
+		quit := make(chan os.Signal, 1)
+		signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+		go func() {
+			sig := <-quit
+			slog.Info("received signal, shutting down gracefully…", "signal", sig)
+			if err := srv.Stop(); err != nil {
+				slog.Error("server stop error", "error", err)
+			}
+			// Second signal forces immediate exit
+			go func() {
+				<-quit
+				slog.Warn("forced shutdown")
+				os.Exit(1)
+			}()
+		}()
+
+		slog.Info("corp engine running", "agents", eng.AgentRegistry.Count(), "addr", startAddr)
+		return srv.Start()
+	},
+}
+
+var stopCmd = &cobra.Command{
+	Use:   "stop",
+	Short: "Stop the running background server",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return stopServer()
+	},
+}
+
+var restartCmd = &cobra.Command{
+	Use:   "restart",
+	Short: "Restart the background server (stop then start)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := stopServer(); err != nil {
+			return err
+		}
+		return daemonize()
+	},
+}
+
+// stopServer sends SIGTERM to the running daemon and waits for it to exit.
+func stopServer() error {
+	pid, err := findServerPID()
+	if err != nil {
+		fmt.Println("No running server found.")
+		return nil
+	}
+
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return fmt.Errorf("find process %d: %w", pid, err)
+	}
+
+	// Verify the process is alive
+	if err := proc.Signal(syscall.Signal(0)); err != nil {
+		removePIDFile()
+		fmt.Printf("Process %d already exited (cleaned up).\n", pid)
+		return nil
+	}
+
+	fmt.Printf("Stopping server (PID %d)…\n", pid)
+	if err := proc.Signal(syscall.SIGTERM); err != nil {
+		removePIDFile()
+		fmt.Printf("Failed to signal process %d: %v\n", pid, err)
+		return nil
+	}
+
+	// Poll for exit — proc.Wait() only works for child processes
+	if waitForExit(proc, 10*time.Second) {
+		removePIDFile()
+		fmt.Printf("✅ Server (PID %d) stopped.\n", pid)
+		return nil
+	}
+
+	fmt.Println("Process did not exit in 10s, sending SIGKILL…")
+	_ = proc.Signal(syscall.SIGKILL)
+	waitForExit(proc, 3*time.Second)
+	removePIDFile()
+	fmt.Printf("✅ Server (PID %d) killed.\n", pid)
+	return nil
+}
+
+// waitForExit polls until the process exits or the timeout expires.
+func waitForExit(proc *os.Process, timeout time.Duration) bool {
+	deadline := time.After(timeout)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if proc.Signal(syscall.Signal(0)) != nil {
+				return true
+			}
+		case <-deadline:
+			return false
+		}
+	}
+}
+
+// findServerPID tries PID file first, then falls back to port-based detection.
+func findServerPID() (int, error) {
+	// 1) PID file
+	pidPath := config.PIDFilePath()
+	if data, err := os.ReadFile(pidPath); err == nil {
+		var pid int
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err == nil {
+			if p, _ := os.FindProcess(pid); p != nil {
+				if p.Signal(syscall.Signal(0)) == nil {
+					return pid, nil
+				}
+			}
+		}
+		os.Remove(pidPath) // stale PID file
+	}
+
+	// 2) Fallback: find process listening on the port via lsof
+	port := extractPort(startAddr)
+	if port != "" {
+		if pid, err := findPIDByPort(port); err == nil {
+			return pid, nil
+		}
+	}
+
+	return 0, fmt.Errorf("no running server")
+}
+
+// extractPort extracts the port number from an address like ":8080" or "0.0.0.0:8080".
+func extractPort(addr string) string {
+	if idx := strings.LastIndex(addr, ":"); idx >= 0 {
+		return addr[idx+1:]
+	}
+	return addr
+}
+
+// findPIDByPort uses lsof to find a process listening on the given port.
+func findPIDByPort(port string) (int, error) {
+	out, err := exec.Command("lsof", "-ti", ":"+port, "-sTCP:LISTEN").Output()
+	if err != nil {
+		return 0, err
+	}
+	lines := strings.Fields(strings.TrimSpace(string(out)))
+	if len(lines) == 0 {
+		return 0, fmt.Errorf("no process on port %s", port)
+	}
+	var pid int
+	if _, err := fmt.Sscanf(lines[0], "%d", &pid); err != nil {
+		return 0, err
+	}
+	return pid, nil
+}
+
+// daemonize re-execs the current binary with --foreground in the background.
+func daemonize() error {
+	// Check if already running (PID file + port fallback)
+	if pid, err := findServerPID(); err == nil {
+		fmt.Printf("Server already running (PID %d). Use 'corpit stop' first.\n", pid)
+		return nil
+	}
+
+	if err := config.EnsureHomeDir(); err != nil {
+		return fmt.Errorf("ensure home dir: %w", err)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable: %w", err)
+	}
+
+	// Build args: include --foreground and forward relevant flags
+	childArgs := []string{exe, "start", "--foreground", "--addr", startAddr}
+	if cfgFile != config.DefaultConfigPath() {
+		childArgs = append(childArgs, "--config", cfgFile)
+	}
+
+	// Redirect stdout/stderr to log file
+	logPath := filepath.Join(config.HomeDir(), "serve.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("open log file: %w", err)
+	}
+
+	attr := &os.ProcAttr{
+		Dir:   "",
+		Env:   os.Environ(),
+		Files: []*os.File{os.Stdin, logFile, logFile},
+		Sys:   &syscall.SysProcAttr{Setsid: true},
+	}
+
+	proc, err := os.StartProcess(exe, childArgs, attr)
+	if err != nil {
+		logFile.Close()
+		return fmt.Errorf("start background process: %w", err)
+	}
+	logFile.Close()
+
+	// Detach from child
+	proc.Release()
+
+	// Resolve display address
+	displayAddr := startAddr
+	if strings.HasPrefix(displayAddr, ":") {
+		displayAddr = "127.0.0.1" + displayAddr
+	}
+
+	fmt.Printf("🚀 Corpit server starting in background…\n")
+	fmt.Printf("🌐 Open http://%s in your browser\n", displayAddr)
+	fmt.Printf("📋 Logs: %s\n", logPath)
+	fmt.Printf("🛑 Stop with: corpit stop\n")
+	return nil
+}
+
+func writePIDFile() error {
+	if err := config.EnsureHomeDir(); err != nil {
+		return err
+	}
+	return os.WriteFile(config.PIDFilePath(), []byte(fmt.Sprintf("%d", os.Getpid())), 0o600)
+}
+
+func removePIDFile() {
+	os.Remove(config.PIDFilePath())
+}
+
+// setupProvider interactively configures a provider with an encrypted API key.
+func setupProvider(ctx context.Context, db *sql.DB, encKeyRepo *repository.EncryptionKeyRepo, providerType string) error {
+	validProviders := map[string]string{
+		"openai":     "OpenAI",
+		"claude-api": "Claude API",
+		"gemini":     "Google Gemini",
+	}
+
+	displayName, ok := validProviders[providerType]
+	if !ok {
+		return fmt.Errorf("unsupported provider: %s (supported: openai, claude-api, gemini)", providerType)
+	}
+
+	fmt.Printf("\n🔧 Configuring %s provider...\n", displayName)
+
+	// Read API key with masking
+	apiKey, err := readMaskedInput(fmt.Sprintf("   Enter %s API Key: ", displayName))
+	if err != nil {
+		return fmt.Errorf("read API key: %w", err)
+	}
+	if apiKey == "" {
+		fmt.Println("   ⏭  Skipped (no API key provided)")
+		return nil
+	}
+
+	// Read model (optional)
+	reader := bufio.NewReader(os.Stdin)
+	fmt.Printf("   Enter model name (press Enter for default): ")
+	model, _ := reader.ReadString('\n')
+	model = strings.TrimSpace(model)
+
+	// Encrypt API key
+	encKey, err := encKeyRepo.Get(ctx)
+	if err != nil {
+		return fmt.Errorf("get encryption key: %w", err)
+	}
+
+	encryptedKey, err := crypto.Encrypt(encKey.PublicKey, apiKey)
+	if err != nil {
+		return fmt.Errorf("encrypt API key: %w", err)
+	}
+
+	// Build config JSON
+	configData := map[string]string{
+		"api_key_encrypted": encryptedKey,
+	}
+	if model != "" {
+		configData["model"] = model
+	}
+	configJSON, _ := json.Marshal(configData)
+
+	// Save to DB
+	pcRepo := repository.NewProviderConfigRepo(db)
+	pc := &repository.ProviderConfig{
+		Name:    providerType,
+		Type:    providerType,
+		Config:  string(configJSON),
+		Enabled: true,
+	}
+	if err := pcRepo.Create(ctx, pc); err != nil {
+		return fmt.Errorf("save provider config: %w", err)
+	}
+
+	fmt.Printf("   ✅ %s provider configured (key: %s)\n", displayName, crypto.MaskAPIKey(apiKey))
+	return nil
+}
+
+// readMaskedInput reads a line of input from the terminal with masking (no echo).
+func readMaskedInput(prompt string) (string, error) {
+	fmt.Print(prompt)
+	fd := int(os.Stdin.Fd())
+	if term.IsTerminal(fd) {
+		password, err := term.ReadPassword(fd)
+		fmt.Println() // newline after masked input
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(password)), nil
+	}
+	// Fallback for non-terminal (e.g. piped input)
+	reader := bufio.NewReader(os.Stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func init() {
+	initCmd.Flags().StringVar(&initName, "name", "", "corp name (required)")
+	initCmd.Flags().StringVar(&initMission, "mission", "", "corp mission statement")
+	initCmd.Flags().StringVar(&initProvider, "provider", "", "AI provider to configure (openai, claude-api, gemini)")
+
+	startCmd.Flags().StringVar(&startAddr, "addr", ":8080", "listen address for the API server")
+	startCmd.Flags().BoolVar(&startForeground, "foreground", false, "run in foreground (used internally)")
+	startCmd.Flags().MarkHidden("foreground") //nolint:errcheck
+
+	restartCmd.Flags().StringVar(&startAddr, "addr", ":8080", "listen address for the API server")
+}
+
+func setupLogger(level, format string) {
+	var lvl slog.Level
+	switch level {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelInfo
+	}
+
+	var zl zerolog.Logger
+	if format == "json" {
+		zl = zerolog.New(os.Stderr).With().Timestamp().Logger()
+	} else {
+		zl = zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: time.RFC3339}).
+			With().Timestamp().Logger()
+	}
+
+	handler := slogzerolog.Option{
+		Level:  lvl,
+		Logger: &zl,
+	}.NewZerologHandler()
+	slog.SetDefault(slog.New(handler))
+}

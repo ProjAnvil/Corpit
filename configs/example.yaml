@@ -1,0 +1,18 @@
+# corpit.yaml — Infrastructure Configuration
+# All business configuration (corp, agents, providers, permissions, scheduler)
+# is stored in the database. Use `corpit init` to set up.
+
+server:
+  host: "0.0.0.0"
+  port: 8080
+
+storage:
+  # db_path: ~/.corpit/corpit.db
+  # workspace_dir: ~/.corpit/workspaces
+
+logging:
+  level: "info"
+  format: "text"
+
+frontend:
+  api_url: "http://localhost:5173"

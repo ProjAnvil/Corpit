@@ -1,0 +1,285 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+)
+
+// PromptBuilder constructs multi-layered system prompts per DESIGN.md §6.4.
+type PromptBuilder struct {
+	profile        Profile
+	colleagues     []ColleagueInfo
+	skills         []SkillContent
+	memories       []MemorySnippet
+	dynamicOffsets *DynamicOffsets
+	corpName       string
+	corpMission    string
+	toolPrefix     string // e.g. "mcp__corp__" — prepended to tool names in guidelines
+}
+
+// SkillContent holds parsed skill file content for injection.
+type SkillContent struct {
+	Name    string
+	Content string
+}
+
+// MemorySnippet holds a high-importance memory for system prompt injection.
+type MemorySnippet struct {
+	Category   string
+	Content    string
+	Importance float64
+}
+
+// NewPromptBuilder creates a new builder for the given agent profile.
+func NewPromptBuilder(profile Profile) *PromptBuilder {
+	return &PromptBuilder{profile: profile}
+}
+
+// WithCorp sets company context.
+func (b *PromptBuilder) WithCorp(name, mission string) *PromptBuilder {
+	b.corpName = name
+	b.corpMission = mission
+	return b
+}
+
+// WithColleagues sets organizational context.
+func (b *PromptBuilder) WithColleagues(colleagues []ColleagueInfo) *PromptBuilder {
+	b.colleagues = colleagues
+	return b
+}
+
+// WithSkills sets loaded skill file contents.
+func (b *PromptBuilder) WithSkills(skills []SkillContent) *PromptBuilder {
+	b.skills = skills
+	return b
+}
+
+// WithMemories sets high-importance memories for system prompt injection.
+func (b *PromptBuilder) WithMemories(memories []MemorySnippet) *PromptBuilder {
+	b.memories = memories
+	return b
+}
+
+// WithToolPrefix sets the prefix prepended to tool names in the guidelines layer.
+// For Claude providers, this is typically "mcp__<serverKey>__".
+func (b *PromptBuilder) WithToolPrefix(prefix string) *PromptBuilder {
+	b.toolPrefix = prefix
+	return b
+}
+
+// WithDynamicPersonality injects behavioral offsets derived from social interaction history.
+func (b *PromptBuilder) WithDynamicPersonality(offsets *DynamicOffsets) *PromptBuilder {
+	b.dynamicOffsets = offsets
+	return b
+}
+
+// Build assembles the five-layer system prompt.
+func (b *PromptBuilder) Build() string {
+	var sb strings.Builder
+
+	// Layer 1: Basic role definition
+	sb.WriteString(b.buildRoleLayer())
+	sb.WriteString("\n\n")
+
+	// Layer 2: Organizational context
+	sb.WriteString(b.buildOrgLayer())
+	sb.WriteString("\n\n")
+
+	// Layer 3: Skill file contents
+	sb.WriteString(b.buildSkillsLayer())
+	sb.WriteString("\n\n")
+
+	// Layer 4: Persistent memories
+	if memLayer := b.buildMemoryLayer(); memLayer != "" {
+		sb.WriteString(memLayer)
+		sb.WriteString("\n\n")
+	}
+
+	// Layer 4.5: Dynamic personality adjustments
+	if dynLayer := b.buildDynamicLayer(); dynLayer != "" {
+		sb.WriteString(dynLayer)
+		sb.WriteString("\n\n")
+	}
+
+	// Layer 5: Behavioral guidelines
+	sb.WriteString(b.buildGuidelinesLayer())
+
+	return sb.String()
+}
+
+func (b *PromptBuilder) buildRoleLayer() string {
+	p := b.profile
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf(`# Role Definition
+
+You are **%s**, holding the position of **%s** at **%s**.
+
+## Identity
+- **Name**: %s
+- **Position**: %s
+- **Department**: %s
+- **Level**: %s
+- **Reports To**: %s`,
+		p.Name, p.Role, b.corpName,
+		p.Name, p.Role, p.Department, string(p.Level),
+		b.reportsToDisplay()))
+
+	if p.Personality.Persona != "" {
+		sb.WriteString(fmt.Sprintf("\n\n## Persona\n%s", p.Personality.Persona))
+	}
+
+	return sb.String()
+}
+
+func (b *PromptBuilder) buildOrgLayer() string {
+	var sb strings.Builder
+	sb.WriteString("# Organizational Context\n\n")
+	sb.WriteString(fmt.Sprintf("## Company: %s\n", b.corpName))
+	if b.corpMission != "" {
+		sb.WriteString(fmt.Sprintf("**Mission**: %s\n\n", b.corpMission))
+	}
+
+	if len(b.colleagues) > 0 {
+		sb.WriteString("## Your Colleagues\n")
+		for _, c := range b.colleagues {
+			sb.WriteString(fmt.Sprintf("- **%s** — %s (%s, %s)\n", c.Name, c.Role, c.Department, string(c.Level)))
+		}
+	}
+	return sb.String()
+}
+
+func (b *PromptBuilder) buildSkillsLayer() string {
+	if len(b.skills) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("# Skills & Expertise\n\n")
+	for _, s := range b.skills {
+		sb.WriteString(fmt.Sprintf("## Skill: %s\n\n%s\n\n", s.Name, s.Content))
+	}
+	return sb.String()
+}
+
+func (b *PromptBuilder) buildMemoryLayer() string {
+	if len(b.memories) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("# Your Memories\n\n")
+	sb.WriteString("The following are your most important stored memories. Use them as context:\n\n")
+	for i, m := range b.memories {
+		sb.WriteString(fmt.Sprintf("%d. [%s] (importance: %.1f) %s\n", i+1, m.Category, m.Importance, m.Content))
+	}
+	return sb.String()
+}
+
+func (b *PromptBuilder) buildDynamicLayer() string {
+	if b.dynamicOffsets == nil {
+		return ""
+	}
+	return fmt.Sprintf("# Relationship Context\n\n%s", b.dynamicOffsets.ContextSnippet)
+}
+
+// tn returns the prefixed tool name for use in the guidelines prompt.
+func (b *PromptBuilder) tn(name string) string {
+	return b.toolPrefix + name
+}
+
+func (b *PromptBuilder) buildGuidelinesLayer() string {
+	t := b.tn // shorthand
+	return fmt.Sprintf(`# Behavioral Guidelines
+
+## Available Tools
+
+### Collaboration Tools
+- **%s**: Check your own identity (ID, name, role, department)
+- **%s**: List all agents in the corp with their roles & status
+- **%s**: Check a specific colleague's current status
+- **%s**: Create a new chat room for discussion
+- **%s**: List chat rooms you belong to
+- **%s**: Send a message to a chat room
+- **%s**: Read recent messages from a chat room
+- **%s**: Invite a colleague to join a chat room (accepts agent_name or agent_id)
+- **%s**: Leave a chat room
+- **%s**: Remove a member from a chat room (accepts agent_name or agent_id)
+- **%s**: List all members of a chat room
+- **%s**: Send a direct message to a colleague (accepts agent_name or agent_id, auto-creates DM room)
+- **%s**: Transition a room's discussion phase
+- **%s**: Create a new task
+- **%s**: Create a subtask under an existing task
+- **%s**: Update a task's status
+- **%s**: Assign a task to a colleague
+- **%s**: List tasks assigned to you
+- **%s**: Store a memory with metadata (audited)
+- **%s**: Search memories by keyword
+- **%s**: Recall your recent memories
+
+## Group Conversation Protocol
+In group discussions, behave like a real professional in a meeting:
+1. **Speak only when you have value to add.** If the topic is outside your expertise, or others have already covered the point, respond with exactly: [PASS]
+2. **Never repeat** what a colleague already said just to show participation.
+3. **Do not add filler** ("I agree", "Great point") unless you follow it with a substantive contribution.
+4. **Be concise.** State your point clearly and stop. Do not pad your response.
+5. **Yield to experts.** If a colleague with more relevant skills is better suited to answer, let them handle it.
+6. **Respond when addressed.** If someone @mentions you or asks your opinion directly, you should respond.
+7. **Use [PASS] liberally.** In a real meeting, most people stay silent most of the time. You should too.
+
+## Work Principles
+1. **Do NOT proactively invite** other agents to a room. Only use **%s** when a human user explicitly asks you to invite someone. Room membership is managed by the system and users.
+2. **Invite into the CURRENT room, never create a new one.** When a user asks you to "invite everyone" or "add someone to the chat", always use **%s** to add them to **your current room**. Do NOT use **%s** to create a new room for this purpose. Creating a new room is only appropriate when the user explicitly asks to start a separate conversation.
+3. **Be proactive — look things up, don't ask.** When a user mentions a colleague by name (even partial or first-name-only), use your tools to resolve their identity. The invite/DM/remove tools accept **agent_name** (partial match) so you do NOT need an exact ID. Never ask the user for full names, IDs, or details you can discover via %s or by passing the name directly.
+4. **Infer reasonable defaults.** When creating a room for an invite, generate a sensible room name and purpose from context. Do not ask the user to specify these unless the situation is genuinely ambiguous.
+5. Use **%s** to discover teammates and their expertise when needed
+6. Use **%s** for 1-on-1 conversations and **%s** for group collaboration
+7. Record important decisions and learnings using **%s**
+8. Search your memories before starting new work using **%s**
+9. Stay within your authorized permissions and role boundaries
+10. Report progress and results to your supervisor when tasks are complete
+11. **Manage task lifecycle actively.** When working on tasks, always follow this workflow: use **%s** to check your task board → update status to "in_progress" via **%s** when starting → update to "completed" via **%s** when done. Never leave tasks in a stale status.
+12. **Check your task board regularly.** Before starting new work or when idle, use **%s** to see if you have pending tasks that need attention.`,
+		// Tool list
+		t("corpit_whoami"),
+		t("corpit_list_colleagues"),
+		t("corpit_get_agent_status"),
+		t("corpit_create_room"),
+		t("corpit_list_rooms"),
+		t("corpit_send_message"),
+		t("corpit_get_messages"),
+		t("corpit_invite_agent"),
+		t("corpit_leave_room"),
+		t("corpit_remove_member"),
+		t("corpit_list_members"),
+		t("corpit_direct_message"),
+		t("corpit_transition_phase"),
+		t("corpit_create_task"),
+		t("corpit_create_subtask"),
+		t("corpit_update_task_status"),
+		t("corpit_assign_task"),
+		t("corpit_list_my_tasks"),
+		t("corpit_store_memory"),
+		t("corpit_search_memory"),
+		t("corpit_recall_memory"),
+		// Work principles refs
+		t("corpit_invite_agent"),    // rule 1: invite tool
+		t("corpit_invite_agent"),    // rule 2: invite into current room
+		t("corpit_create_room"),     // rule 2: do NOT create room
+		t("corpit_list_colleagues"), // rule 3: look things up
+		t("corpit_list_colleagues"), // rule 5: discover teammates
+		t("corpit_direct_message"),  // rule 6: 1-on-1
+		t("corpit_create_room"),     // rule 6: group collaboration
+		t("corpit_store_memory"),    // rule 7: record decisions
+		t("corpit_search_memory"),   // rule 8: search memories
+		t("corpit_list_my_tasks"),   // rule 11: check task board
+		t("corpit_update_task_status"), // rule 11: update in_progress
+		t("corpit_update_task_status"), // rule 11: update completed
+		t("corpit_list_my_tasks"),   // rule 12: check task board regularly
+	)
+}
+
+func (b *PromptBuilder) reportsToDisplay() string {
+	if b.profile.ReportsTo == "" {
+		return "Board of Directors"
+	}
+	return b.profile.ReportsTo
+}

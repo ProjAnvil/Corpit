@@ -1,0 +1,60 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/ProjAnvil/Corpit/internal/engine"
+)
+
+// toolPermission maps a tool name to the required resource and action.
+type toolPermission struct {
+	Resource engine.ResourceType
+	Action   engine.ActionType
+}
+
+// toolPermissionMap defines resource-action requirements for each MCP tool.
+// Tools not in this map are exempt from permission checks (e.g. identity queries).
+var toolPermissionMap = map[string]toolPermission{
+	// Chat tools
+	"corpit_create_room":      {Resource: engine.ResourceRoom, Action: engine.ActionCreate},
+	"corpit_send_message":     {Resource: engine.ResourceRoom, Action: engine.ActionUpdate},
+	"corpit_get_messages":     {Resource: engine.ResourceRoom, Action: engine.ActionRead},
+	"corpit_invite_agent":     {Resource: engine.ResourceRoom, Action: engine.ActionUpdate},
+	"corpit_leave_room":       {Resource: engine.ResourceRoom, Action: engine.ActionRead},
+	"corpit_remove_member":    {Resource: engine.ResourceAgent, Action: engine.ActionDelete},
+	"corpit_list_members":     {Resource: engine.ResourceRoom, Action: engine.ActionRead},
+	"corpit_list_rooms":       {Resource: engine.ResourceRoom, Action: engine.ActionRead},
+	"corpit_direct_message":   {Resource: engine.ResourceRoom, Action: engine.ActionUpdate},
+	"corpit_transition_phase": {Resource: engine.ResourceRoom, Action: engine.ActionUpdate},
+
+	// Task tools
+	"corpit_create_task":        {Resource: engine.ResourceTask, Action: engine.ActionCreate},
+	"corpit_create_subtask":     {Resource: engine.ResourceTask, Action: engine.ActionCreate},
+	"corpit_update_task_status": {Resource: engine.ResourceTask, Action: engine.ActionUpdate},
+	"corpit_assign_task":        {Resource: engine.ResourceTask, Action: engine.ActionAssign},
+	"corpit_list_my_tasks":      {Resource: engine.ResourceTask, Action: engine.ActionRead},
+
+	// Memory tools
+	"corpit_store_memory":  {Resource: engine.ResourceMemory, Action: engine.ActionCreate},
+	"corpit_search_memory": {Resource: engine.ResourceMemory, Action: engine.ActionRead},
+	"corpit_recall_memory": {Resource: engine.ResourceMemory, Action: engine.ActionRead},
+}
+
+// checkToolPermission checks whether the agent is allowed to call the given tool.
+// Returns nil if allowed or if the tool has no permission requirement.
+func checkToolPermission(ctx context.Context, permMgr *engine.PermissionManager, agentID, toolName string) error {
+	perm, ok := toolPermissionMap[toolName]
+	if !ok {
+		// Tool has no permission requirement (e.g. corpit_whoami, corpit_list_colleagues)
+		return nil
+	}
+	if permMgr == nil {
+		return nil
+	}
+	result := permMgr.Check(ctx, agentID, perm.Resource, perm.Action)
+	if !result.Allowed {
+		return fmt.Errorf("permission denied for %s: %s", toolName, result.Reason)
+	}
+	return nil
+}

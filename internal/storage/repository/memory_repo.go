@@ -1,0 +1,130 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// Memory represents a row in the memories table.
+type Memory struct {
+	ID         string
+	Scope      string
+	OwnerID    string
+	Category   string
+	Content    string
+	Importance float64
+	Tags       []string
+	CreatedAt  time.Time
+	AccessedAt time.Time
+	ExpiresAt  *time.Time
+}
+
+// MemoryRepo provides CRUD + FTS5 search for memories.
+type MemoryRepo struct {
+	db *sql.DB
+}
+
+func NewMemoryRepo(db *sql.DB) *MemoryRepo {
+	return &MemoryRepo{db: db}
+}
+
+func (r *MemoryRepo) Create(ctx context.Context, m *Memory) error {
+	if m.ID == "" {
+		m.ID = NewID()
+	}
+	tagsJSON, _ := json.Marshal(m.Tags)
+	_, err := r.db.ExecContext(ctx,
+		`INSERT INTO memories (id, scope, owner_id, category, content, importance, tags, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.Scope, m.OwnerID, m.Category, m.Content, m.Importance, string(tagsJSON), m.ExpiresAt)
+	if err != nil {
+		return fmt.Errorf("insert memory: %w", err)
+	}
+	return nil
+}
+
+func (r *MemoryRepo) GetByID(ctx context.Context, id string) (*Memory, error) {
+	m := &Memory{}
+	var tagsStr string
+	var expiresAt sql.NullTime
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id, scope, owner_id, category, content, importance, COALESCE(tags,'[]'), created_at, accessed_at, expires_at
+		 FROM memories WHERE id = ?`, id).
+		Scan(&m.ID, &m.Scope, &m.OwnerID, &m.Category, &m.Content, &m.Importance, &tagsStr, &m.CreatedAt, &m.AccessedAt, &expiresAt)
+	if err != nil {
+		return nil, fmt.Errorf("get memory: %w", err)
+	}
+	json.Unmarshal([]byte(tagsStr), &m.Tags)
+	if expiresAt.Valid {
+		m.ExpiresAt = &expiresAt.Time
+	}
+	// Update accessed_at
+	r.db.ExecContext(ctx, `UPDATE memories SET accessed_at=CURRENT_TIMESTAMP WHERE id=?`, id)
+	return m, nil
+}
+
+func (r *MemoryRepo) ListByOwner(ctx context.Context, ownerID, scope string, limit int) ([]*Memory, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, scope, owner_id, category, content, importance, COALESCE(tags,'[]'), created_at, accessed_at, expires_at
+		 FROM memories WHERE owner_id = ? AND scope = ? ORDER BY importance DESC, created_at DESC LIMIT ?`,
+		ownerID, scope, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list memories: %w", err)
+	}
+	defer rows.Close()
+	return scanMemories(rows)
+}
+
+// Search uses FTS5 full-text search against the memories table.
+func (r *MemoryRepo) Search(ctx context.Context, query, ownerID, scope string, limit int) ([]*Memory, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT m.id, m.scope, m.owner_id, m.category, m.content, m.importance, COALESCE(m.tags,'[]'), m.created_at, m.accessed_at, m.expires_at
+		 FROM memories m
+		 JOIN memories_fts f ON m.rowid = f.rowid
+		 WHERE memories_fts MATCH ? AND m.owner_id = ? AND m.scope = ?
+		 ORDER BY m.importance DESC, rank
+		 LIMIT ?`,
+		query, ownerID, scope, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search memories: %w", err)
+	}
+	defer rows.Close()
+	return scanMemories(rows)
+}
+
+func (r *MemoryRepo) Delete(ctx context.Context, id string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM memories WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete memory: %w", err)
+	}
+	return nil
+}
+
+func (r *MemoryRepo) DeleteByOwner(ctx context.Context, ownerID, scope string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM memories WHERE owner_id = ? AND scope = ?`, ownerID, scope)
+	if err != nil {
+		return fmt.Errorf("delete memories by owner: %w", err)
+	}
+	return nil
+}
+
+func scanMemories(rows *sql.Rows) ([]*Memory, error) {
+	var memories []*Memory
+	for rows.Next() {
+		m := &Memory{}
+		var tagsStr string
+		var expiresAt sql.NullTime
+		if err := rows.Scan(&m.ID, &m.Scope, &m.OwnerID, &m.Category, &m.Content, &m.Importance, &tagsStr, &m.CreatedAt, &m.AccessedAt, &expiresAt); err != nil {
+			return nil, fmt.Errorf("scan memory: %w", err)
+		}
+		json.Unmarshal([]byte(tagsStr), &m.Tags)
+		if expiresAt.Valid {
+			m.ExpiresAt = &expiresAt.Time
+		}
+		memories = append(memories, m)
+	}
+	return memories, rows.Err()
+}

@@ -1,0 +1,1316 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+
+	"github.com/ProjAnvil/Corpit/internal/agent"
+	"github.com/ProjAnvil/Corpit/internal/config"
+	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+)
+
+// Handler groups all HTTP handler methods.
+type Handler struct {
+	eng    *engine.Engine
+	logger *slog.Logger
+}
+
+// New creates a Handler backed by the given engine.
+func New(eng *engine.Engine) *Handler {
+	return &Handler{eng: eng, logger: slog.With("component", "handler")}
+}
+
+// ---------------------------------------------------------------------------
+// DTOs — thin wrappers so the repo structs get proper JSON tags
+// ---------------------------------------------------------------------------
+
+type corpDTO struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Mission   string `json:"mission"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"created_at"`
+}
+
+type agentDTO struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Role      string `json:"role"`
+	Level     string `json:"level"`
+	DeptID    string `json:"dept_id"`
+	ReportsTo string `json:"reports_to,omitempty"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"created_at"`
+}
+
+type deptDTO struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	HeadAgentID string `json:"head_agent_id,omitempty"`
+	CreatedAt   string `json:"created_at"`
+}
+
+type roleTemplateDTO struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	DisplayName     string `json:"display_name"`
+	Level           string `json:"level"`
+	Category        string `json:"category"`
+	MaxCount        int    `json:"max_count"`
+	CurrentCount    int    `json:"current_count"` // how many agents of this role already exist
+	DefaultProvider string `json:"default_provider"`
+	DefaultModel    string `json:"default_model"`
+	Personality     string `json:"personality"` // JSON string
+}
+
+type roomDTO struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Purpose   string `json:"purpose,omitempty"`
+	TaskID    string `json:"task_id,omitempty"`
+	RoomType  string `json:"room_type"`
+	Phase     string `json:"phase"`
+	Status    string `json:"status"`
+	CreatedBy string `json:"created_by"`
+	CreatedAt string `json:"created_at"`
+}
+
+type messageDTO struct {
+	ID        string `json:"id"`
+	RoomID    string `json:"room_id"`
+	SenderID  string `json:"sender_id"`
+	Type      string `json:"type"`
+	Content   string `json:"content"`
+	Metadata  string `json:"metadata,omitempty"`
+	ReplyTo   string `json:"reply_to,omitempty"`
+	CreatedAt string `json:"created_at"`
+}
+
+type taskDTO struct {
+	ID          string  `json:"id"`
+	ParentID    string  `json:"parent_id,omitempty"`
+	Title       string  `json:"title"`
+	Description string  `json:"description,omitempty"`
+	AssignedTo  string  `json:"assigned_to,omitempty"`
+	CreatedBy   string  `json:"created_by"`
+	Status      string  `json:"status"`
+	Priority    int     `json:"priority"`
+	RoomID      string  `json:"room_id,omitempty"`
+	CreatedAt   string  `json:"created_at"`
+	UpdatedAt   string  `json:"updated_at"`
+	CompletedAt *string `json:"completed_at,omitempty"`
+}
+
+type artifactDTO struct {
+	ID        string `json:"id"`
+	TaskID    string `json:"task_id"`
+	Type      string `json:"type"`
+	Name      string `json:"name"`
+	Content   string `json:"content"`
+	Version   int    `json:"version"`
+	AgentID   string `json:"agent_id"`
+	CreatedAt string `json:"created_at"`
+}
+
+type auditLogDTO struct {
+	ID        string          `json:"id"`
+	AgentID   string          `json:"agent_id"`
+	Action    string          `json:"action"`
+	Detail    json.RawMessage `json:"detail"`
+	CreatedAt string          `json:"created_at"`
+}
+
+type memoryDTO struct {
+	ID        string `json:"id"`
+	AgentID   string `json:"agent_id,omitempty"`
+	Type      string `json:"type"`
+	Content   string `json:"content"`
+	CreatedAt string `json:"created_at"`
+}
+
+type memberDTO struct {
+	AgentID  string `json:"agent_id"`
+	JoinedAt string `json:"joined_at"`
+}
+
+// ---------------------------------------------------------------------------
+// Converter helpers
+// ---------------------------------------------------------------------------
+
+func fmtTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format(time.RFC3339)
+}
+
+func toAgentDTO(a *repository.Agent) agentDTO {
+	return agentDTO{
+		ID: a.ID, Name: a.Name, Role: a.Role, Level: a.Level,
+		DeptID: a.DeptID, ReportsTo: a.ReportsTo,
+		Provider: a.Provider, Model: a.Model, Status: a.Status,
+		CreatedAt: fmtTime(a.CreatedAt),
+	}
+}
+
+func toTaskDTO(t *repository.Task) taskDTO {
+	dto := taskDTO{
+		ID: t.ID, ParentID: t.ParentID, Title: t.Title,
+		Description: t.Description, AssignedTo: t.AssignedTo,
+		CreatedBy: t.CreatedBy, Status: string(t.Status),
+		Priority: t.Priority, RoomID: t.RoomID,
+		CreatedAt: fmtTime(t.CreatedAt), UpdatedAt: fmtTime(t.UpdatedAt),
+	}
+	if t.CompletedAt != nil {
+		s := fmtTime(*t.CompletedAt)
+		dto.CompletedAt = &s
+	}
+	return dto
+}
+
+func toRoomDTO(r *repository.ChatRoom) roomDTO {
+	roomType := string(r.RoomType)
+	if roomType == "" {
+		roomType = "group"
+	}
+	return roomDTO{
+		ID: r.ID, Name: r.Name, Purpose: r.Purpose,
+		TaskID: r.TaskID, RoomType: roomType, Phase: string(r.Phase), Status: r.Status,
+		CreatedBy: r.CreatedBy, CreatedAt: fmtTime(r.CreatedAt),
+	}
+}
+
+func toMessageDTO(m *repository.Message) messageDTO {
+	return messageDTO{
+		ID: m.ID, RoomID: m.RoomID, SenderID: m.SenderID,
+		Type: string(m.Type), Content: m.Content,
+		Metadata: m.Metadata, ReplyTo: m.ReplyTo,
+		CreatedAt: fmtTime(m.CreatedAt),
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Corp
+// ---------------------------------------------------------------------------
+
+// GetCorp returns the current corp info + engine status.
+func (h *Handler) GetCorp(c fiber.Ctx) error {
+	ctx := c.Context()
+	corps, err := h.eng.CorpManager.ListCorps(ctx)
+	if err != nil || len(corps) == 0 {
+		return fiber.NewError(fiber.StatusNotFound, "no corp found")
+	}
+	corp := corps[0]
+	return c.JSON(corpDTO{
+		ID: corp.ID, Name: corp.Name, Mission: corp.Mission,
+		Status: string(h.eng.Status()), CreatedAt: fmtTime(corp.CreatedAt),
+	})
+}
+
+// GetOrgChart returns a tree view of the org.
+func (h *Handler) GetOrgChart(c fiber.Ctx) error {
+	ctx := c.Context()
+	if h.eng.OrgManager == nil {
+		return fiber.NewError(fiber.StatusServiceUnavailable, "org manager not ready")
+	}
+	tree, err := h.eng.OrgManager.BuildOrgTree(ctx)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"tree": tree})
+}
+
+// ListCorps returns all corps from the global database.
+func (h *Handler) ListCorps(c fiber.Ctx) error {
+	ctx := c.Context()
+	corps, err := h.eng.CorpManager.ListCorps(ctx)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]corpDTO, 0, len(corps))
+	for _, corp := range corps {
+		out = append(out, corpDTO{
+			ID: corp.ID, Name: corp.Name, Mission: corp.Mission,
+			Status: "active", CreatedAt: fmtTime(corp.CreatedAt),
+		})
+	}
+	return c.JSON(fiber.Map{"corps": out})
+}
+
+// ---------------------------------------------------------------------------
+// Departments
+// ---------------------------------------------------------------------------
+
+// ListDepartments returns all departments.
+func (h *Handler) ListDepartments(c fiber.Ctx) error {
+	ctx := c.Context()
+	depts, err := h.eng.OrgManager.ListDepts(ctx)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]deptDTO, 0, len(depts))
+	for _, d := range depts {
+		out = append(out, deptDTO{
+			ID: d.ID, Name: d.Name, Description: d.Description,
+			HeadAgentID: d.HeadAgentID, CreatedAt: fmtTime(d.CreatedAt),
+		})
+	}
+	return c.JSON(fiber.Map{"departments": out})
+}
+
+// ---------------------------------------------------------------------------
+// Agents
+// ---------------------------------------------------------------------------
+
+// ListAgents lists all agents in the corp, with optional cursor pagination.
+func (h *Handler) ListAgents(c fiber.Ctx) error {
+	ctx := c.Context()
+	agents, err := h.eng.OrgManager.ListAgents(ctx)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	page := ParsePage(c)
+	dtos := make([]agentDTO, 0, len(agents))
+	for _, a := range agents {
+		dto := toAgentDTO(a)
+		// Enrich with runtime status if available
+		if rt, ok := h.eng.AgentRegistry.Get(a.ID); ok {
+			dto.Status = string(rt.GetStatus())
+		}
+		dtos = append(dtos, dto)
+	}
+	result := Paginate(dtos, page.Cursor, page.Limit, func(d agentDTO) string { return d.ID })
+	return c.JSON(result)
+}
+
+// GetAgent returns a single agent.
+func (h *Handler) GetAgent(c fiber.Ctx) error {
+	ctx := c.Context()
+	a, err := h.eng.OrgManager.GetAgent(ctx, c.Params("id"))
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "agent not found")
+	}
+	dto := toAgentDTO(a)
+	if rt, ok := h.eng.AgentRegistry.Get(a.ID); ok {
+		dto.Status = string(rt.GetStatus())
+	}
+	return c.JSON(dto)
+}
+
+// GetAgentStatus returns runtime status for the agent (idle / busy / offline).
+func (h *Handler) GetAgentStatus(c fiber.Ctx) error {
+	rt, ok := h.eng.AgentRegistry.Get(c.Params("id"))
+	if !ok {
+		return fiber.NewError(fiber.StatusNotFound, "agent runtime not found")
+	}
+	return c.JSON(fiber.Map{
+		"id":     rt.Profile.ID,
+		"name":   rt.Profile.Name,
+		"status": rt.GetStatus(),
+	})
+}
+
+type createAgentReq struct {
+	Name                 string   `json:"name"`
+	Role                 string   `json:"role"`
+	Level                string   `json:"level"`
+	DeptID               string   `json:"dept_id"`
+	Provider             string   `json:"provider"`
+	Model                string   `json:"model"`
+	Persona              string   `json:"persona"`
+	Temperament          string   `json:"temperament"`
+	ToolMode             string   `json:"tool_mode"`
+	DisabledBuiltinTools []string `json:"disabled_builtin_tools"`
+}
+
+// CreateAgent hires a new agent and boots its runtime.
+func (h *Handler) CreateAgent(c fiber.Ctx) error {
+	var req createAgentReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+
+	ctx := c.Context()
+
+	// Enforce max_count: check if a template with max_count > 0 matches this role
+	templates, _ := h.eng.CorpManager.ListRoleTemplates(ctx, h.eng.CorpID())
+	for _, tmpl := range templates {
+		if tmpl.DisplayName == req.Role && tmpl.MaxCount > 0 {
+			agents, _ := h.eng.OrgManager.ListAgents(ctx)
+			count := 0
+			for _, a := range agents {
+				if a.Role == req.Role {
+					count++
+				}
+			}
+			if count >= tmpl.MaxCount {
+				return fiber.NewError(fiber.StatusConflict,
+					fmt.Sprintf("角色「%s」最多允许 %d 人，当前已有 %d 人", req.Role, tmpl.MaxCount, count))
+			}
+			break
+		}
+	}
+
+	agentRec, err := h.eng.HireAndBoot(ctx, engine.HireRequest{
+		Name:                 req.Name,
+		Role:                 req.Role,
+		Level:                req.Level,
+		DeptID:               req.DeptID,
+		Provider:             req.Provider,
+		Model:                req.Model,
+		Persona:              req.Persona,
+		Temperament:          req.Temperament,
+		ToolMode:             req.ToolMode,
+		DisabledBuiltinTools: req.DisabledBuiltinTools,
+	})
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.Status(fiber.StatusCreated).JSON(toAgentDTO(agentRec))
+}
+
+// DeleteAgent fires an agent and removes its runtime.
+func (h *Handler) DeleteAgent(c fiber.Ctx) error {
+	ctx := c.Context()
+	agentID := c.Params("id")
+	if err := h.eng.FireAndShutdown(ctx, agentID); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"ok": true})
+}
+
+// BatchDeleteAgents deletes multiple agents in one request.
+func (h *Handler) BatchDeleteAgents(c fiber.Ctx) error {
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if len(req.IDs) == 0 {
+		return fiber.NewError(fiber.StatusBadRequest, "ids is required")
+	}
+
+	ctx := c.Context()
+	var errors []string
+	deleted := 0
+	for _, id := range req.IDs {
+		if err := h.eng.FireAndShutdown(ctx, id); err != nil {
+			errors = append(errors, fmt.Sprintf("%s: %v", id, err))
+		} else {
+			deleted++
+		}
+	}
+	return c.JSON(fiber.Map{"ok": len(errors) == 0, "deleted": deleted, "errors": errors})
+}
+
+// ListRoleTemplates returns available agent templates for the current corp.
+func (h *Handler) ListRoleTemplates(c fiber.Ctx) error {
+	ctx := c.Context()
+	templates, err := h.eng.CorpManager.ListRoleTemplates(ctx, h.eng.CorpID())
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+
+	// Count existing agents by role for max_count enforcement
+	agents, _ := h.eng.OrgManager.ListAgents(ctx)
+	roleCounts := make(map[string]int)
+	for _, a := range agents {
+		roleCounts[a.Role]++
+	}
+
+	out := make([]roleTemplateDTO, 0, len(templates))
+	for _, t := range templates {
+		out = append(out, roleTemplateDTO{
+			ID:              t.ID,
+			Name:            t.Name,
+			DisplayName:     t.DisplayName,
+			Level:           t.Level,
+			Category:        t.Category,
+			MaxCount:        t.MaxCount,
+			CurrentCount:    roleCounts[t.DisplayName],
+			DefaultProvider: t.DefaultProvider,
+			DefaultModel:    t.DefaultModel,
+			Personality:     t.Personality,
+		})
+	}
+	return c.JSON(fiber.Map{"templates": out})
+}
+
+type updateAgentReq struct {
+	Role   string `json:"role,omitempty"`
+	Level  string `json:"level,omitempty"`
+	DeptID string `json:"dept_id,omitempty"`
+}
+
+// UpdateAgent patches mutable agent fields (role, level, dept reassignment).
+func (h *Handler) UpdateAgent(c fiber.Ctx) error {
+	var req updateAgentReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+
+	ctx := c.Context()
+	id := c.Params("id")
+
+	if req.Level != "" && h.eng.OrgManager != nil {
+		if err := h.eng.OrgManager.PromoteAgent(ctx, id, agent.OrgLevel(req.Level), req.Role); err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+		}
+	}
+	if req.DeptID != "" && h.eng.OrgManager != nil {
+		if err := h.eng.OrgManager.ReassignAgent(ctx, id, req.DeptID, ""); err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+		}
+	}
+
+	a, err := h.eng.OrgManager.GetAgent(ctx, id)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "agent not found")
+	}
+	return c.JSON(toAgentDTO(a))
+}
+
+// ---------------------------------------------------------------------------
+// Rooms
+// ---------------------------------------------------------------------------
+
+// ListRooms lists active rooms.
+func (h *Handler) ListRooms(c fiber.Ctx) error {
+	ctx := c.Context()
+	if h.eng.ChatRoomManager == nil {
+		return c.JSON(fiber.Map{"rooms": []any{}})
+	}
+	rooms, err := h.eng.ChatRoomManager.ListActiveRooms(ctx)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]roomDTO, 0, len(rooms))
+	for _, r := range rooms {
+		out = append(out, toRoomDTO(r))
+	}
+	return c.JSON(fiber.Map{"rooms": out})
+}
+
+// GetRoom returns a single room.
+func (h *Handler) GetRoom(c fiber.Ctx) error {
+	ctx := c.Context()
+	r, err := h.eng.ChatRoomManager.GetRoom(ctx, c.Params("id"))
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "room not found")
+	}
+	return c.JSON(toRoomDTO(r))
+}
+
+// ListMessages returns messages in a room with cursor pagination.
+func (h *Handler) ListMessages(c fiber.Ctx) error {
+	ctx := c.Context()
+	page := ParsePage(c)
+	msgs, err := h.eng.ChatRoomManager.GetMessages(ctx, c.Params("id"), page.Limit+1)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	dtos := make([]messageDTO, 0, len(msgs))
+	for _, m := range msgs {
+		dtos = append(dtos, toMessageDTO(m))
+	}
+	result := Paginate(dtos, page.Cursor, page.Limit, func(d messageDTO) string { return d.ID })
+	return c.JSON(result)
+}
+
+// ListRoomMembers returns current room membership.
+func (h *Handler) ListRoomMembers(c fiber.Ctx) error {
+	ctx := c.Context()
+	members, err := h.eng.ChatRoomManager.ListMembers(ctx, c.Params("id"))
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]memberDTO, 0, len(members))
+	for _, m := range members {
+		out = append(out, memberDTO{AgentID: m.AgentID, JoinedAt: fmtTime(m.JoinedAt)})
+	}
+	return c.JSON(fiber.Map{"members": out})
+}
+
+type createRoomReq struct {
+	Name          string   `json:"name"`
+	Purpose       string   `json:"purpose"`
+	AgentIDs      []string `json:"agent_ids"`
+	SchedulerType string   `json:"scheduler_type"` // "event_driven" (default) or "auto"
+}
+
+// CreateRoom creates a new chatroom and optionally adds members.
+func (h *Handler) CreateRoom(c fiber.Ctx) error {
+	var req createRoomReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	// Direct-message rooms (purpose starts with "direct:") may omit name.
+	if req.Name == "" && !strings.HasPrefix(req.Purpose, "direct:") {
+		return fiber.NewError(fiber.StatusBadRequest, "name is required")
+	}
+
+	ctx := c.Context()
+	if h.eng.ChatRoomManager == nil {
+		return fiber.NewError(fiber.StatusServiceUnavailable, "chatroom manager not ready")
+	}
+
+	room, err := h.eng.ChatRoomManager.CreateRoom(ctx, req.Name, req.Purpose, "user")
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	// Mark as direct room if purpose indicates a 1-on-1 chat.
+	if strings.HasPrefix(req.Purpose, "direct:") {
+		_ = h.eng.ChatRoomManager.SetRoomType(ctx, room.ID, repository.RoomTypeDirect)
+		room.RoomType = repository.RoomTypeDirect
+	}
+
+	// Add requested agents as members
+	for _, agentID := range req.AgentIDs {
+		_ = h.eng.ChatRoomManager.JoinRoom(ctx, room.ID, agentID)
+	}
+
+	// Start the appropriate scheduler based on room type and scheduler_type.
+	// Direct-message rooms always use AutoChatScheduler (which supports streaming).
+	if !h.eng.IsSchedulerRunning(room.ID) {
+		if room.RoomType == repository.RoomTypeDirect || req.SchedulerType == "auto" {
+			cfg := h.eng.AutoChatConfigFromSettings()
+			h.eng.StartAutoConversation(ctx, room.ID, cfg)
+		} else {
+			cfg := h.eng.EventDrivenConfigFromSettings()
+			h.eng.StartEventDrivenConversation(ctx, room.ID, cfg)
+		}
+	}
+
+	return c.Status(fiber.StatusCreated).JSON(toRoomDTO(room))
+}
+
+type addRoomMemberReq struct {
+	AgentID string `json:"agent_id"`
+}
+
+// AddRoomMember adds an agent to an existing room.
+func (h *Handler) AddRoomMember(c fiber.Ctx) error {
+	var req addRoomMemberReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if req.AgentID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "agent_id is required")
+	}
+	ctx := c.Context()
+	if h.eng.ChatRoomManager == nil {
+		return fiber.NewError(fiber.StatusServiceUnavailable, "chatroom manager not ready")
+	}
+	if err := h.eng.ChatRoomManager.JoinRoom(ctx, c.Params("id"), req.AgentID); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"ok": true})
+}
+
+type sendMessageReq struct {
+	SenderID string `json:"sender_id"`
+	Content  string `json:"content"`
+	Type     string `json:"type"`
+}
+
+// SendMessage posts a message to a room.
+func (h *Handler) SendMessage(c fiber.Ctx) error {
+	var req sendMessageReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if req.Type == "" {
+		req.Type = "text"
+	}
+	ctx := c.Context()
+	roomID := c.Params("id")
+
+	// Ensure a scheduler is running so agents can respond.
+	// The CreateRoom handler starts the correct scheduler type; this is a
+	// fallback for rooms that lost their scheduler (e.g. after restart).
+	if !h.eng.IsSchedulerRunning(roomID) {
+		isDirect := h.eng.ChatRoomManager.IsDirectRoom(ctx, roomID)
+		if isDirect {
+			cfg := h.eng.AutoChatConfigFromSettings()
+			h.eng.StartAutoConversation(ctx, roomID, cfg)
+		} else {
+			cfg := h.eng.EventDrivenConfigFromSettings()
+			h.eng.StartEventDrivenConversation(ctx, roomID, cfg)
+		}
+	}
+
+	msg, err := h.eng.ChatRoomManager.SendMessage(ctx, roomID, req.SenderID, req.Content, repository.MessageType(req.Type))
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.Status(fiber.StatusCreated).JSON(toMessageDTO(msg))
+}
+
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
+
+type createTaskReq struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	CreatedBy   string `json:"created_by"`
+	Priority    int    `json:"priority"`
+	AutoRoom    bool   `json:"auto_room"`
+}
+
+// CreateTask creates a new task.
+func (h *Handler) CreateTask(c fiber.Ctx) error {
+	var req createTaskReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	ctx := c.Context()
+	t, err := h.eng.TaskManager.CreateTask(ctx, req.Title, req.Description, req.CreatedBy, req.Priority, req.AutoRoom)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.Status(fiber.StatusCreated).JSON(toTaskDTO(t))
+}
+
+// ListTasks lists tasks with optional status filter and pagination.
+func (h *Handler) ListTasks(c fiber.Ctx) error {
+	ctx := c.Context()
+	page := ParsePage(c)
+
+	var statusPtr *repository.TaskStatus
+	if s := c.Query("status"); s != "" {
+		ts := repository.TaskStatus(s)
+		statusPtr = &ts
+	}
+
+	tasks, err := h.eng.TaskManager.ListTasks(ctx, statusPtr)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	dtos := make([]taskDTO, 0, len(tasks))
+	for _, t := range tasks {
+		dtos = append(dtos, toTaskDTO(t))
+	}
+	result := Paginate(dtos, page.Cursor, page.Limit, func(d taskDTO) string { return d.ID })
+	return c.JSON(result)
+}
+
+// GetTask returns a single task.
+func (h *Handler) GetTask(c fiber.Ctx) error {
+	ctx := c.Context()
+	t, err := h.eng.TaskManager.GetTask(ctx, c.Params("id"))
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	return c.JSON(toTaskDTO(t))
+}
+
+// ---------------------------------------------------------------------------
+// Artifacts
+// ---------------------------------------------------------------------------
+
+// ListArtifacts returns artifacts for a given task.
+func (h *Handler) ListArtifacts(c fiber.Ctx) error {
+	ctx := c.Context()
+	arts, err := h.eng.TaskManager.ListArtifacts(ctx, c.Params("id"))
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]artifactDTO, 0, len(arts))
+	for _, a := range arts {
+		out = append(out, artifactDTO{
+			ID: a.ID, TaskID: a.TaskID, Type: a.Type, Name: a.Name,
+			Content: a.Content, Version: a.Version, AgentID: a.AgentID,
+			CreatedAt: fmtTime(a.CreatedAt),
+		})
+	}
+	return c.JSON(fiber.Map{"artifacts": out})
+}
+
+// ---------------------------------------------------------------------------
+// Memory
+// ---------------------------------------------------------------------------
+
+// ListAgentMemories returns memories belonging to the specified agent.
+func (h *Handler) ListAgentMemories(c fiber.Ctx) error {
+	ctx := c.Context()
+	agentID := c.Params("id")
+	limit := 50
+	if v := c.Query("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	mems, err := h.eng.MemoryManager.ListByOwner(ctx, agentID, "agent", limit)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]memoryDTO, 0, len(mems))
+	for _, m := range mems {
+		out = append(out, memoryDTO{
+			ID: m.ID, AgentID: m.OwnerID, Type: m.Category,
+			Content: m.Content, CreatedAt: fmtTime(m.CreatedAt),
+		})
+	}
+	return c.JSON(fiber.Map{"memories": out})
+}
+
+// ListCorpMemories returns corp-level shared memories.
+func (h *Handler) ListCorpMemories(c fiber.Ctx) error {
+	ctx := c.Context()
+	limit := 50
+	if v := c.Query("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	mems, err := h.eng.MemoryManager.ListByOwner(ctx, h.eng.CorpID(), "corp", limit)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]memoryDTO, 0, len(mems))
+	for _, m := range mems {
+		out = append(out, memoryDTO{
+			ID: m.ID, Type: m.Category, Content: m.Content,
+			CreatedAt: fmtTime(m.CreatedAt),
+		})
+	}
+	return c.JSON(fiber.Map{"memories": out})
+}
+
+// ---------------------------------------------------------------------------
+// Audit Logs
+// ---------------------------------------------------------------------------
+
+// ListLogs returns audit log entries with optional filters.
+func (h *Handler) ListLogs(c fiber.Ctx) error {
+	ctx := c.Context()
+	limit := 50
+	if v := c.Query("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+
+	var agentPtr *string
+	if a := c.Query("agent_id"); a != "" {
+		agentPtr = &a
+	}
+	var actionPtr *string
+	if a := c.Query("action"); a != "" {
+		actionPtr = &a
+	}
+	var sincePtr *time.Time
+	if s := c.Query("since"); s != "" {
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			sincePtr = &t
+		}
+	}
+
+	logs, err := h.eng.AuditLogger.ListLogs(ctx, agentPtr, sincePtr, actionPtr, limit)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]auditLogDTO, 0, len(logs))
+	for _, l := range logs {
+		out = append(out, auditLogDTO{
+			ID: l.ID, AgentID: l.AgentID, Action: l.Action,
+			Detail: json.RawMessage(l.Detail), CreatedAt: fmtTime(l.CreatedAt),
+		})
+	}
+	return c.JSON(fiber.Map{"logs": out})
+}
+
+// ---------------------------------------------------------------------------
+// Corp & Department creation
+// ---------------------------------------------------------------------------
+
+type createCorpReq struct {
+	Name    string `json:"name"`
+	Mission string `json:"mission"`
+}
+
+// CreateCorp creates a new corp.
+func (h *Handler) CreateCorp(c fiber.Ctx) error {
+	var req createCorpReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if req.Name == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "name is required")
+	}
+	ctx := c.Context()
+	corp := &repository.Corp{
+		Name:    req.Name,
+		Mission: req.Mission,
+	}
+	if err := h.eng.CorpManager.CreateCorpRecord(ctx, corp); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.Status(fiber.StatusCreated).JSON(corpDTO{
+		ID: corp.ID, Name: corp.Name, Mission: corp.Mission,
+		CreatedAt: fmtTime(corp.CreatedAt),
+	})
+}
+
+type createDeptReq struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// CreateDepartment creates a new department in the current corp.
+func (h *Handler) CreateDepartment(c fiber.Ctx) error {
+	var req createDeptReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if req.Name == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "name is required")
+	}
+	ctx := c.Context()
+	dept := &repository.Department{
+		CorpID:      h.eng.CorpID(),
+		Name:        req.Name,
+		Description: req.Description,
+	}
+	if err := h.eng.OrgManager.CreateDept(ctx, dept); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.Status(fiber.StatusCreated).JSON(deptDTO{
+		ID: dept.ID, Name: dept.Name, Description: dept.Description,
+		CreatedAt: fmtTime(dept.CreatedAt),
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Control
+// ---------------------------------------------------------------------------
+
+// PauseCorp stops the engine.
+func (h *Handler) PauseCorp(c fiber.Ctx) error {
+	if err := h.eng.Stop(); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"status": "stopped"})
+}
+
+// CancelRoom cancels all ongoing agent work in a room (thinking, streaming, etc.)
+// and restarts the scheduler so the room remains interactive.
+func (h *Handler) CancelRoom(c fiber.Ctx) error {
+	roomID := c.Params("id")
+	ctx := c.Context()
+	h.eng.CancelRoom(ctx, roomID)
+	return c.JSON(fiber.Map{"ok": true})
+}
+
+// ResumeCorp restarts the engine.
+func (h *Handler) ResumeCorp(c fiber.Ctx) error {
+	ctx := c.Context()
+	if err := h.eng.Start(ctx); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"status": "running"})
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Archive (soft-delete) a room
+// ---------------------------------------------------------------------------
+
+// ArchiveRoom soft-deletes a room (sets status to archived).
+func (h *Handler) ArchiveRoom(c fiber.Ctx) error {
+	ctx := c.Context()
+	if h.eng.ChatRoomManager == nil {
+		return fiber.NewError(fiber.StatusServiceUnavailable, "chatroom manager not ready")
+	}
+	if err := h.eng.ChatRoomManager.ArchiveRoom(ctx, c.Params("id")); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"ok": true})
+}
+
+// ---------------------------------------------------------------------------
+// Mark-read / unread counts
+// ---------------------------------------------------------------------------
+
+// MarkRoomRead marks all messages in a room as read for the current user.
+func (h *Handler) MarkRoomRead(c fiber.Ctx) error {
+	ctx := c.Context()
+	if h.eng.ChatRoomManager == nil {
+		return fiber.NewError(fiber.StatusServiceUnavailable, "chatroom manager not ready")
+	}
+	if err := h.eng.ChatRoomManager.MarkRead(ctx, c.Params("id"), "user"); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"ok": true})
+}
+
+// ListRoomsWithUnread returns active rooms plus unread counts.
+func (h *Handler) ListRoomsWithUnread(c fiber.Ctx) error {
+	ctx := c.Context()
+	if h.eng.ChatRoomManager == nil {
+		return c.JSON(fiber.Map{"rooms": []any{}})
+	}
+	rooms, err := h.eng.ChatRoomManager.ListActiveRooms(ctx)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+
+	roomIDs := make([]string, 0, len(rooms))
+	for _, r := range rooms {
+		roomIDs = append(roomIDs, r.ID)
+	}
+	unread, err := h.eng.ChatRoomManager.UnreadCounts(ctx, roomIDs, "user")
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+
+	type roomWithUnread struct {
+		roomDTO
+		UnreadCount int `json:"unread_count"`
+	}
+
+	out := make([]roomWithUnread, 0, len(rooms))
+	for _, r := range rooms {
+		out = append(out, roomWithUnread{
+			roomDTO:     toRoomDTO(r),
+			UnreadCount: unread[r.ID],
+		})
+	}
+	return c.JSON(fiber.Map{"rooms": out})
+}
+
+// ---------------------------------------------------------------------------
+// Message search
+// ---------------------------------------------------------------------------
+
+// SearchMessages searches messages within a room by keyword.
+func (h *Handler) SearchMessages(c fiber.Ctx) error {
+	ctx := c.Context()
+	roomID := c.Params("id")
+	q := c.Query("q")
+	if q == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "query parameter 'q' is required")
+	}
+	limit := 50
+	if v := c.Query("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	if h.eng.ChatRoomManager == nil {
+		return fiber.NewError(fiber.StatusServiceUnavailable, "chatroom manager not ready")
+	}
+	msgs, err := h.eng.ChatRoomManager.SearchMessages(ctx, roomID, q, limit)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	dtos := make([]messageDTO, 0, len(msgs))
+	for _, m := range msgs {
+		dtos = append(dtos, toMessageDTO(m))
+	}
+	return c.JSON(fiber.Map{"messages": dtos})
+}
+
+// SearchAllMessages searches messages across all rooms by keyword.
+func (h *Handler) SearchAllMessages(c fiber.Ctx) error {
+	ctx := c.Context()
+	q := c.Query("q")
+	if q == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "query parameter 'q' is required")
+	}
+	limit := 50
+	if v := c.Query("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	if h.eng.ChatRoomManager == nil {
+		return fiber.NewError(fiber.StatusServiceUnavailable, "chatroom manager not ready")
+	}
+	msgs, err := h.eng.ChatRoomManager.SearchAllMessages(ctx, q, limit)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	dtos := make([]messageDTO, 0, len(msgs))
+	for _, m := range msgs {
+		dtos = append(dtos, toMessageDTO(m))
+	}
+	return c.JSON(fiber.Map{"messages": dtos})
+}
+
+// ---------------------------------------------------------------------------
+// Agent settings (prompt & skills)
+// ---------------------------------------------------------------------------
+
+type agentSettingsDTO struct {
+	Personality          personalityDTO `json:"personality"`
+	AllowedTools         []string       `json:"allowed_tools"`
+	MaxTurns             int            `json:"max_turns"`
+	Provider             string         `json:"provider"`
+	Model                string         `json:"model"`
+	ExternalSkills       []string       `json:"external_skills"`
+	ToolMode             string         `json:"tool_mode"`
+	DisabledBuiltinTools []string       `json:"disabled_builtin_tools"`
+	PermissionMode       string         `json:"permission_mode"`
+}
+
+type personalityDTO struct {
+	Persona     string `json:"persona"`
+	Temperament string `json:"temperament"`
+}
+
+// GetAgentSettings returns the agent's prompt-related settings (parsed from config JSON).
+func (h *Handler) GetAgentSettings(c fiber.Ctx) error {
+	ctx := c.Context()
+	a, err := h.eng.OrgManager.GetAgent(ctx, c.Params("id"))
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "agent not found")
+	}
+
+	var cfg agentConfigJSON
+	if a.Config != "" {
+		_ = json.Unmarshal([]byte(a.Config), &cfg)
+	}
+
+	return c.JSON(agentSettingsDTO{
+		Personality: personalityDTO{
+			Persona:     cfg.Personality.Persona,
+			Temperament: cfg.Personality.Temperament,
+		},
+		AllowedTools:         cfg.AllowedTools,
+		MaxTurns:             cfg.MaxTurns,
+		Provider:             a.Provider,
+		Model:                a.Model,
+		ExternalSkills:       cfg.ExternalSkills,
+		ToolMode:             cfg.ToolMode,
+		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
+		PermissionMode:       cfg.PermissionMode,
+	})
+}
+
+// agentConfigJSON mirrors the JSON shape stored in agents.config.
+type agentConfigJSON struct {
+	Personality struct {
+		Persona     string `json:"persona"`
+		Temperament string `json:"temperament"`
+	} `json:"personality"`
+	AllowedTools         []string `json:"allowed_tools"`
+	MaxTurns             int      `json:"max_turns"`
+	ExternalSkills       []string `json:"external_skills"`
+	ToolMode             string   `json:"tool_mode"`
+	DisabledBuiltinTools []string `json:"disabled_builtin_tools"`
+	PermissionMode       string   `json:"permission_mode"`
+}
+
+type updateAgentSettingsReq struct {
+	Personality          *personalityDTO `json:"personality,omitempty"`
+	AllowedTools         *[]string       `json:"allowed_tools,omitempty"`
+	MaxTurns             *int            `json:"max_turns,omitempty"`
+	Provider             string          `json:"provider,omitempty"`
+	Model                string          `json:"model,omitempty"`
+	ExternalSkills       *[]string       `json:"external_skills,omitempty"`
+	ToolMode             *string         `json:"tool_mode,omitempty"`
+	DisabledBuiltinTools *[]string       `json:"disabled_builtin_tools,omitempty"`
+	PermissionMode       *string         `json:"permission_mode,omitempty"`
+}
+
+// UpdateAgentSettings updates an agent's prompt/skill configuration.
+func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
+	var req updateAgentSettingsReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+
+	ctx := c.Context()
+	a, err := h.eng.OrgManager.GetAgent(ctx, c.Params("id"))
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "agent not found")
+	}
+
+	// Parse existing config
+	var cfg agentConfigJSON
+	if a.Config != "" {
+		_ = json.Unmarshal([]byte(a.Config), &cfg)
+	}
+
+	// Apply changes
+	if req.Personality != nil {
+		cfg.Personality.Persona = req.Personality.Persona
+		cfg.Personality.Temperament = req.Personality.Temperament
+	}
+	if req.AllowedTools != nil {
+		cfg.AllowedTools = *req.AllowedTools
+	}
+	if req.MaxTurns != nil {
+		cfg.MaxTurns = *req.MaxTurns
+	}
+	if req.ExternalSkills != nil {
+		cfg.ExternalSkills = *req.ExternalSkills
+	}
+	if req.ToolMode != nil {
+		mode := *req.ToolMode
+		if mode != "restricted" && mode != "open" {
+			return fiber.NewError(fiber.StatusBadRequest, "tool_mode must be 'restricted' or 'open'")
+		}
+		cfg.ToolMode = mode
+	}
+	if req.DisabledBuiltinTools != nil {
+		cfg.DisabledBuiltinTools = *req.DisabledBuiltinTools
+	}
+	if req.PermissionMode != nil {
+		mode := *req.PermissionMode
+		if mode != "default" && mode != "supervised" {
+			return fiber.NewError(fiber.StatusBadRequest, "permission_mode must be 'default' or 'supervised'")
+		}
+		cfg.PermissionMode = mode
+	}
+
+	// Serialize back
+	newConfig, err := json.Marshal(cfg)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to serialize config")
+	}
+	a.Config = string(newConfig)
+
+	// Update provider/model if changed
+	if req.Provider != "" {
+		a.Provider = req.Provider
+	}
+	if req.Model != "" {
+		a.Model = req.Model
+	}
+
+	if err := h.eng.OrgManager.UpdateAgent(ctx, a); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+
+	// Reboot agent runtime so that all config changes (skills, personality,
+	// tools, model, etc.) take effect for subsequent conversations.
+	// Use context.Background() because the Fiber request context may be
+	// recycled after the response is sent, which could cancel in-flight DB
+	// queries inside bootAgent.
+	if err := h.eng.RebootAgent(context.Background(), a.ID); err != nil {
+		h.logger.Warn("failed to reboot agent after settings update", "agent", a.ID, "error", err)
+	}
+
+	return c.JSON(agentSettingsDTO{
+		Personality: personalityDTO{
+			Persona:     cfg.Personality.Persona,
+			Temperament: cfg.Personality.Temperament,
+		},
+		AllowedTools:         cfg.AllowedTools,
+		MaxTurns:             cfg.MaxTurns,
+		Provider:             a.Provider,
+		Model:                a.Model,
+		ExternalSkills:       cfg.ExternalSkills,
+		ToolMode:             cfg.ToolMode,
+		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
+		PermissionMode:       cfg.PermissionMode,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// External Skill Scanning
+// ---------------------------------------------------------------------------
+
+type externalSkillDTO struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Source      string `json:"source"`
+}
+
+type scanSkillsReq struct {
+	Path string `json:"path,omitempty"` // optional override for skill directory
+}
+
+// ScanExternalSkills triggers a scan of external skill directories (e.g. ~/.claude/skills).
+func (h *Handler) ScanExternalSkills(c fiber.Ctx) error {
+	var req scanSkillsReq
+	_ = c.Bind().JSON(&req) // body is optional
+
+	scanner := h.eng.ExternalSkillScanner
+	if scanner == nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "skill scanner not initialized")
+	}
+
+	// If a custom path is provided, update the claude source.
+	if req.Path != "" {
+		scanner.SetSource(config.SourceClaude, req.Path)
+	}
+
+	skills, err := scanner.ScanAll()
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+
+	dtos := make([]externalSkillDTO, 0, len(skills))
+	for _, sk := range skills {
+		dtos = append(dtos, externalSkillDTO{
+			Name:        sk.Name,
+			Description: sk.Description,
+			Source:      string(sk.Source),
+		})
+	}
+	return c.JSON(fiber.Map{"skills": dtos})
+}
+
+// ListExternalSkills returns previously scanned external skills.
+func (h *Handler) ListExternalSkills(c fiber.Ctx) error {
+	scanner := h.eng.ExternalSkillScanner
+	if scanner == nil {
+		return c.JSON(fiber.Map{"skills": []externalSkillDTO{}})
+	}
+
+	skills, err := scanner.ScanAll()
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+
+	dtos := make([]externalSkillDTO, 0, len(skills))
+	for _, sk := range skills {
+		dtos = append(dtos, externalSkillDTO{
+			Name:        sk.Name,
+			Description: sk.Description,
+			Source:      string(sk.Source),
+		})
+	}
+	return c.JSON(fiber.Map{"skills": dtos})
+}
+
+// ---------------------------------------------------------------------------
+// AI Settings (corp-level)
+// ---------------------------------------------------------------------------
+
+// GetAISettings returns the current AI settings for the corp.
+func (h *Handler) GetAISettings(c fiber.Ctx) error {
+	s := h.eng.GetAISettings(c.Context())
+	return c.JSON(s)
+}
+
+// UpdateAISettings updates the AI settings for the corp.
+func (h *Handler) UpdateAISettings(c fiber.Ctx) error {
+	var req engine.AISettings
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if err := h.eng.UpdateAISettings(c.Context(), req); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(req)
+}

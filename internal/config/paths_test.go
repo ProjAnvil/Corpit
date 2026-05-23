@@ -1,0 +1,118 @@
+package config
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestCorpsDir(t *testing.T) {
+	dir := CorpsDir()
+	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps")))
+}
+
+func TestCorpDir(t *testing.T) {
+	dir := CorpDir("My Startup")
+	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Startup")))
+}
+
+func TestAgentDir(t *testing.T) {
+	dir := AgentDir("My Startup", "Alice Chen")
+	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Startup", "agents", "Alice Chen")))
+}
+
+func TestCorpsDirIsUnderHomeDir(t *testing.T) {
+	home := HomeDir()
+	corps := CorpsDir()
+	assert.True(t, strings.HasPrefix(corps, home))
+}
+
+func TestCorpLogDir(t *testing.T) {
+	dir := CorpLogDir("My Startup")
+	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Startup", "logs")))
+}
+
+func TestEnsureCorpLogDir(t *testing.T) {
+	dir := CorpLogDir("test-corp")
+	assert.Contains(t, dir, "logs")
+}
+
+// --- Boundary case tests ---
+
+func TestCorpDBPath(t *testing.T) {
+	path := CorpDBPath("My Startup")
+	assert.True(t, strings.HasSuffix(path, filepath.Join(".corpit", "corps", "My Startup", "corp.db")))
+}
+
+func TestDefaultConfigPath(t *testing.T) {
+	path := DefaultConfigPath()
+	assert.True(t, strings.HasSuffix(path, filepath.Join(".corpit", "corp.yaml")))
+}
+
+func TestCorpDir_EmptyName(t *testing.T) {
+	dir := CorpDir("")
+	// Should return corps dir with empty segment
+	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps")))
+}
+
+func TestAgentDir_SpecialChars(t *testing.T) {
+	dir := AgentDir("corp with spaces", "agent (special)")
+	assert.Contains(t, dir, "corp with spaces")
+	assert.Contains(t, dir, "agent (special)")
+}
+
+func TestCorpLogDir_IsUnderCorpDir(t *testing.T) {
+	corpDir := CorpDir("test-corp")
+	logDir := CorpLogDir("test-corp")
+	assert.True(t, strings.HasPrefix(logDir, corpDir))
+}
+
+func TestCorpDBPath_IsUnderCorpDir(t *testing.T) {
+	corpDir := CorpDir("test-corp")
+	dbPath := CorpDBPath("test-corp")
+	assert.True(t, strings.HasPrefix(dbPath, corpDir))
+}
+
+// --- New directory structure tests ---
+
+func TestAgentsDir(t *testing.T) {
+	dir := AgentsDir("My Corp")
+	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Corp", "agents")))
+}
+
+func TestAgentsDir_IsUnderCorpDir(t *testing.T) {
+	corpDir := CorpDir("test-corp")
+	agentsDir := AgentsDir("test-corp")
+	assert.True(t, strings.HasPrefix(agentsDir, corpDir))
+}
+
+func TestAgentDir_IsUnderAgentsDir(t *testing.T) {
+	agentsDir := AgentsDir("test-corp")
+	agentDir := AgentDir("test-corp", "Alice")
+	assert.True(t, strings.HasPrefix(agentDir, agentsDir))
+}
+
+func TestCorpWorkspaceDir(t *testing.T) {
+	dir := CorpWorkspaceDir("My Corp")
+	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Corp", "workspace")))
+}
+
+func TestCorpWorkspaceDir_IsUnderCorpDir(t *testing.T) {
+	corpDir := CorpDir("test-corp")
+	wsDir := CorpWorkspaceDir("test-corp")
+	assert.True(t, strings.HasPrefix(wsDir, corpDir))
+}
+
+func TestEnsureCorpDirs(t *testing.T) {
+	// Use a temp dir to avoid creating real directories
+	origHome := HomeDir()
+	_ = origHome // just verify the functions are callable
+	// We can't easily test EnsureCorpDirs without creating real dirs,
+	// so just verify the path functions are consistent
+	corpName := "test-ensure-dirs"
+	assert.Contains(t, AgentsDir(corpName), "agents")
+	assert.Contains(t, CorpWorkspaceDir(corpName), "workspace")
+	assert.Contains(t, CorpLogDir(corpName), "logs")
+}

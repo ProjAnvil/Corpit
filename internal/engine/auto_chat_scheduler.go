@@ -1,0 +1,925 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ProjAnvil/Corpit/internal/agent"
+	"github.com/ProjAnvil/Corpit/internal/memory"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+)
+
+// AutoChatConfig holds configuration for the AutoChatScheduler.
+type AutoChatConfig struct {
+	MaxTurns             int           // max message turns (default 200)
+	ThinkTimeout         time.Duration // agent thinking timeout (default 120s)
+	IdleTimeout          time.Duration // group silence timeout (default 30m)
+	BatchWindow          time.Duration // speaking coordinator batch window (default 300ms)
+	MaxRepliesPerTrigger int           // max agent replies per trigger message (default 2)
+	DegradationMode      string        // "FULL" | "REDUCED" | "MINIMAL" (default "FULL")
+	StreamOutput         bool          // true = stream response tokens, false = whole output (default true)
+}
+
+// DegradationMode constants.
+const (
+	DegradeFull    = "FULL"    // full three-layer filtering + deep reasoning
+	DegradeReduced = "REDUCED" // skip semantic score, use graph + topic only
+	DegradeMinimal = "MINIMAL" // only respond to @mentions, all others silence
+)
+
+// DefaultAutoChatConfig returns sensible defaults.
+func DefaultAutoChatConfig() AutoChatConfig {
+	return AutoChatConfig{
+		MaxTurns:             200,
+		ThinkTimeout:         120 * time.Second,
+		IdleTimeout:          30 * time.Minute,
+		BatchWindow:          300 * time.Millisecond,
+		MaxRepliesPerTrigger: 2,
+		DegradationMode:      DegradeFull,
+		StreamOutput:         true,
+	}
+}
+
+// AutoChatScheduler implements perception-based agent scheduling for group chats.
+type AutoChatScheduler struct {
+	roomID       string
+	config       AutoChatConfig
+	chatMgr      *ChatRoomManager
+	registry     *AgentRegistry
+	eventBus     *EventBus
+	socialGraph  *SocialGraph
+	topicTracker *TopicTracker
+	coordinator  *SpeakingCoordinator
+	memManager   *memory.Manager
+	decisionRepo *repository.DecisionRecordRepo
+
+	distiller        *memory.Distiller
+	episodicCounters map[string]int
+
+	// per-agent instances
+	monologues  map[string]*agent.InnerMonologue
+	workingMems map[string]*agent.WorkingMemory
+
+	turnCount  int
+	cancel     context.CancelFunc
+	done       chan struct{}
+	subs       []Subscription
+	mu         sync.Mutex
+	logger     *slog.Logger
+	corpLogger *slog.Logger // corp-level scheduler file log
+}
+
+// NewAutoChatScheduler creates a new AutoChatScheduler.
+func NewAutoChatScheduler(
+	roomID string,
+	config AutoChatConfig,
+	chatMgr *ChatRoomManager,
+	registry *AgentRegistry,
+	eventBus *EventBus,
+	socialGraph *SocialGraph,
+	topicTracker *TopicTracker,
+	coordinator *SpeakingCoordinator,
+	memManager *memory.Manager,
+	decisionRepo *repository.DecisionRecordRepo,
+) *AutoChatScheduler {
+	if config.DegradationMode == "" {
+		config.DegradationMode = DegradeFull
+	}
+	return &AutoChatScheduler{
+		roomID:           roomID,
+		config:           config,
+		chatMgr:          chatMgr,
+		registry:         registry,
+		eventBus:         eventBus,
+		socialGraph:      socialGraph,
+		topicTracker:     topicTracker,
+		coordinator:      coordinator,
+		memManager:       memManager,
+		decisionRepo:     decisionRepo,
+		episodicCounters: make(map[string]int),
+		monologues:       make(map[string]*agent.InnerMonologue),
+		workingMems:      make(map[string]*agent.WorkingMemory),
+		done:             make(chan struct{}),
+		logger:           slog.With("component", "auto_chat_scheduler", "room", roomID),
+	}
+}
+
+// WithCorpLogger sets a corp-level file logger for persistent scheduler logs.
+func (s *AutoChatScheduler) WithCorpLogger(l *slog.Logger) *AutoChatScheduler {
+	s.corpLogger = l.With("component", "auto_chat_scheduler", "room", s.roomID)
+	return s
+}
+
+// logCorp writes to the corp-level scheduler log file if available.
+func (s *AutoChatScheduler) logCorp(level slog.Level, msg string, args ...any) {
+	if s.corpLogger == nil {
+		return
+	}
+	switch level {
+	case slog.LevelDebug:
+		s.corpLogger.Debug(msg, args...)
+	case slog.LevelInfo:
+		s.corpLogger.Info(msg, args...)
+	case slog.LevelWarn:
+		s.corpLogger.Warn(msg, args...)
+	case slog.LevelError:
+		s.corpLogger.Error(msg, args...)
+	}
+}
+
+// Start begins the auto-chat scheduler, subscribing to events.
+func (s *AutoChatScheduler) Start(ctx context.Context) {
+	ctx, s.cancel = context.WithCancel(ctx)
+
+	// Subscribe to relevant events
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, func(e Event) {
+		if e.RoomID == s.roomID {
+			go s.onMessage(ctx, e)
+		}
+	}))
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventTopicShifted, func(e Event) {
+		if e.RoomID == s.roomID {
+			s.onTopicShift(e)
+		}
+	}))
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventAgentJoinedRoom, func(e Event) {
+		if e.RoomID == s.roomID {
+			go s.onAgentJoined(ctx, e)
+		}
+	}))
+
+	// Start silence monitor
+	go s.silenceMonitor(ctx)
+
+	s.logger.Info("auto-chat scheduler started")
+	s.logCorp(slog.LevelInfo, "started", "degradation", s.config.DegradationMode, "max_turns", s.config.MaxTurns)
+}
+
+// Stop shuts down the scheduler.
+func (s *AutoChatScheduler) Stop() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	for _, sub := range s.subs {
+		s.eventBus.Unsubscribe(sub)
+	}
+	s.subs = nil
+	s.logger.Info("auto-chat scheduler stopped")
+	s.logCorp(slog.LevelInfo, "stopped", "turns", s.turnCount)
+}
+
+// SetDistiller sets the memory distiller for L3→L4 distillation.
+func (s *AutoChatScheduler) SetDistiller(d *memory.Distiller) {
+	s.distiller = d
+}
+
+// TurnCount returns the current turn count.
+func (s *AutoChatScheduler) TurnCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnCount
+}
+
+func (s *AutoChatScheduler) onMessage(ctx context.Context, event Event) {
+	msg, ok := event.Data.(*repository.Message)
+	if !ok || msg == nil {
+		return
+	}
+
+	s.mu.Lock()
+	s.turnCount++
+	if s.turnCount > s.config.MaxTurns {
+		s.mu.Unlock()
+		s.logger.Info("max turns reached, stopping")
+		return
+	}
+	s.mu.Unlock()
+
+	// Skip system messages
+	if msg.SenderID == "system" {
+		return
+	}
+
+	// Update topic tracker
+	if s.topicTracker != nil {
+		_, _ = s.topicTracker.OnMessage(ctx, s.roomID, msg)
+	}
+
+	// Update social graph
+	if s.socialGraph != nil {
+		// Record CO_DISCUSSED for sender with all recent members
+		members, _ := s.chatMgr.ListMembers(ctx, s.roomID)
+		for _, m := range members {
+			if m.AgentID != msg.SenderID {
+				_ = s.socialGraph.RecordInteraction(ctx, msg.SenderID, m.AgentID, "CO_DISCUSSED")
+			}
+		}
+
+		// Detect IGNORED: check if sender ignored any recent speakers within the 5-msg window
+		s.detectIgnored(ctx, msg)
+	}
+
+	// Extract @mentions
+	mentionedIDs := s.extractMentions(msg.Content)
+
+	// Record MENTIONED interactions
+	if s.socialGraph != nil {
+		for _, mid := range mentionedIDs {
+			_ = s.socialGraph.RecordInteraction(ctx, msg.SenderID, mid, "MENTIONED")
+		}
+	}
+
+	// Get room members
+	members, err := s.chatMgr.ListMembers(ctx, s.roomID)
+	if err != nil {
+		s.logger.Error("failed to list members", "error", err)
+		return
+	}
+
+	// Evaluate each member (excluding sender)
+	var wg sync.WaitGroup
+	for _, member := range members {
+		if member.AgentID == msg.SenderID {
+			continue
+		}
+		wg.Add(1)
+		go func(agentID string) {
+			defer wg.Done()
+			evalCtx, evalCancel := context.WithTimeout(ctx, s.config.ThinkTimeout)
+			defer evalCancel()
+			s.evaluateAgent(evalCtx, agentID, msg, mentionedIDs)
+		}(member.AgentID)
+	}
+	wg.Wait()
+}
+
+func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, msg *repository.Message, mentionedIDs []string) {
+	rt, ok := s.registry.Get(agentID)
+	if !ok {
+		return
+	}
+
+	// Broadcast thinking status so the frontend shows the indicator.
+	rt.SetStatus(agent.StatusThinking)
+	s.eventBus.Publish(Event{
+		Type:    EventAgentStatusChange,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data:    agent.StatusThinking,
+	})
+	s.eventBus.Publish(Event{
+		Type:    EventAgentThinking,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
+	})
+
+	// publishIdle resets agent status and notifies the frontend.
+	idlePublished := false
+	publishIdle := func() {
+		if idlePublished {
+			return
+		}
+		idlePublished = true
+		rt.SetStatus(agent.StatusIdle)
+		s.eventBus.Publish(Event{
+			Type:    EventAgentStatusChange,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data:    agent.StatusIdle,
+		})
+	}
+	defer publishIdle()
+
+	// Direct rooms: skip perception layer, always reply.
+	if s.chatMgr.IsDirectRoom(ctx, s.roomID) {
+		s.handleDirectReply(ctx, rt, agentID, msg)
+		return
+	}
+
+	mentioned := contains(mentionedIDs, agentID) || containsName(msg.Content, rt.Profile.Name)
+
+	// Degradation: MINIMAL mode only responds to @mentions
+	if s.config.DegradationMode == DegradeMinimal && !mentioned {
+		return
+	}
+
+	// Perception layer (zero LLM)
+	var graphScore float64
+	if s.socialGraph != nil {
+		graphScore, _ = s.socialGraph.GetRelationScore(ctx, msg.SenderID, agentID)
+	}
+
+	var semanticScore float64
+	// Degradation: REDUCED mode skips semantic score
+	if s.config.DegradationMode != DegradeReduced {
+		semanticScore = agent.RoleMatch(msg.Content, rt.Profile.Role, rt.Profile.Personality.Persona)
+	}
+
+	var topicScore float64
+	if s.topicTracker != nil {
+		topicScore = s.topicTracker.GetRelevance(s.roomID, &rt.Profile)
+	}
+
+	result := rt.Perceive(graphScore, semanticScore, topicScore, mentioned)
+
+	// Message-type-aware boost: task/decision/artifact messages get priority
+	isAssigned := false
+	if msg.Type == repository.MessageTypeTask {
+		if meta, err := ParseTaskMeta(msg.Metadata); err == nil && meta.Action == "assigned" {
+			isAssigned = true
+		}
+	}
+	typeBoost := MessageTypeBoost(msg.Type, rt.Profile.Role, isAssigned)
+	if typeBoost > 0 {
+		result.CompositeScore += typeBoost
+		// Re-evaluate decision if boosted score crosses threshold
+		considerThreshold := rt.Profile.Participation.ConsiderThreshold
+		if considerThreshold == 0 {
+			considerThreshold = 0.40
+		}
+		if result.Decision == agent.DecisionSilence && result.CompositeScore >= considerThreshold {
+			result.Decision = agent.DecisionConsider
+		}
+	}
+
+	// Log the decision
+	s.logger.Debug("perception result",
+		"agent", rt.Profile.Name,
+		"decision", result.Decision,
+		"composite", result.CompositeScore,
+		"graph", result.GraphScore,
+		"semantic", result.SemanticScore,
+		"topic", result.TopicScore,
+		"mentioned", result.WasMentioned)
+	s.logCorp(slog.LevelDebug, "perception",
+		"agent", rt.Profile.Name,
+		"agent_id", agentID,
+		"decision", result.Decision,
+		"composite", result.CompositeScore,
+		"graph", result.GraphScore,
+		"semantic", result.SemanticScore,
+		"topic", result.TopicScore,
+		"mentioned", result.WasMentioned,
+		"type_boost", typeBoost)
+
+	// Build decision record for observability
+	record := &repository.DecisionRecord{
+		EventID:        msg.ID,
+		AgentID:        agentID,
+		RoomID:         s.roomID,
+		GraphScore:     graphScore,
+		SemanticScore:  semanticScore,
+		TopicScore:     topicScore,
+		CompositeScore: result.CompositeScore,
+		Decision:       result.Decision,
+	}
+
+	switch result.Decision {
+	case agent.DecisionSilence:
+		record.FinalAction = "SILENCE"
+		s.persistDecisionRecord(ctx, record)
+		return // ~70% messages stop here
+
+	case agent.DecisionReplyNow:
+		s.logger.Info("processing message (reply-now)", "agent", rt.Profile.Name, "agent_id", agentID, "message_len", len(msg.Content))
+		s.logCorp(slog.LevelInfo, "reply_now_start", "agent", rt.Profile.Name, "agent_id", agentID, "trigger_msg", msg.ID)
+		replyStart := time.Now()
+		reply, err := s.generateReply(ctx, rt, msg)
+		replyElapsed := time.Since(replyStart)
+		if err != nil {
+			s.logger.Error("failed to generate reply", "agent", rt.Profile.Name, "error", err)
+			s.logCorp(slog.LevelError, "reply_now_error", "agent", rt.Profile.Name, "elapsed_ms", replyElapsed.Milliseconds(), "error", err.Error())
+			return
+		}
+		s.logger.Info("response generated (reply-now)", "agent", rt.Profile.Name, "agent_id", agentID, "response_len", len(reply))
+		s.logCorp(slog.LevelInfo, "reply_now_done", "agent", rt.Profile.Name, "agent_id", agentID, "elapsed_ms", replyElapsed.Milliseconds(), "response_len", len(reply))
+		// Filter PASS responses — treat as silence rather than posting a message
+		if IsPassResponse(reply) {
+			s.logger.Info("agent passed (reply-now)", "agent", rt.Profile.Name)
+			record.FinalAction = "SILENCE"
+			s.persistDecisionRecord(ctx, record)
+			s.eventBus.Publish(Event{
+				Type:    EventAgentPassed,
+				RoomID:  s.roomID,
+				AgentID: agentID,
+				Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
+			})
+			return
+		}
+		s.coordinator.Submit(&SpeakRequest{
+			AgentID:   agentID,
+			RoomID:    s.roomID,
+			TriggerID: msg.ID,
+			Content:   reply,
+			Score:     result.CompositeScore,
+		})
+		record.FinalAction = "REPLY"
+		s.persistDecisionRecord(ctx, record)
+		s.postReplyMemoryUpdate(ctx, agentID, msg, reply)
+
+	case agent.DecisionConsider:
+		s.logger.Info("processing message (consider)", "agent", rt.Profile.Name, "agent_id", agentID, "message_len", len(msg.Content))
+		s.logCorp(slog.LevelInfo, "consider_start", "agent", rt.Profile.Name, "agent_id", agentID, "trigger_msg", msg.ID)
+		monologue := s.getMonologue(agentID, rt)
+		wm := s.getWorkingMemory(agentID)
+		wm.Update(msg)
+
+		topicSummary := ""
+		if s.topicTracker != nil {
+			if topic := s.topicTracker.GetTopic(s.roomID); topic != nil {
+				topicSummary = topic.Summary
+			}
+		}
+
+		// Get sender info
+		senderName, senderRole := s.getSenderInfo(ctx, msg.SenderID)
+
+		// Get context messages
+		contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
+
+		// Retrieve memories
+		var episodicHits, semanticHits []memory.SearchResult
+		episodicHits, semanticHits, _ = monologue.RetrieveMemories(ctx, agentID, senderName, msg.Content)
+
+		input := &agent.MonologueInput{
+			Agent:         &rt.Profile,
+			Message:       msg,
+			ContextMsgs:   contextMsgs,
+			GraphScore:    graphScore,
+			EpisodicHits:  episodicHits,
+			SemanticHits:  semanticHits,
+			WorkingMemory: wm,
+			TopicSummary:  topicSummary,
+			SenderName:    senderName,
+			SenderRole:    senderRole,
+		}
+
+		decision, err := monologue.Deliberate(ctx, input)
+		if err != nil {
+			s.logger.Error("monologue error", "agent", rt.Profile.Name, "error", err)
+			return
+		}
+
+		s.logger.Info("monologue decision", "agent", rt.Profile.Name, "agent_id", agentID, "action", decision.Action, "content_len", len(decision.Content))
+		s.logCorp(slog.LevelInfo, "monologue_done",
+			"agent", rt.Profile.Name,
+			"agent_id", agentID,
+			"action", decision.Action,
+			"reason", decision.Reason,
+			"content_len", len(decision.Content))
+		record.MonologueAction = decision.Action
+		record.Reasoning = decision.Reason
+		if decision.Action == "REPLY" && decision.Content != "" && !IsPassResponse(decision.Content) {
+			s.coordinator.Submit(&SpeakRequest{
+				AgentID:   agentID,
+				RoomID:    s.roomID,
+				TriggerID: msg.ID,
+				Content:   decision.Content,
+				Score:     result.CompositeScore,
+			})
+			record.FinalAction = "REPLY"
+			s.postReplyMemoryUpdate(ctx, agentID, msg, decision.Content)
+		} else {
+			record.FinalAction = "SILENCE"
+			if IsPassResponse(decision.Content) {
+				s.eventBus.Publish(Event{
+					Type:    EventAgentPassed,
+					RoomID:  s.roomID,
+					AgentID: agentID,
+					Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
+				})
+			}
+		}
+		s.persistDecisionRecord(ctx, record)
+	}
+}
+
+// persistDecisionRecord saves a decision record and publishes an observability event.
+func (s *AutoChatScheduler) persistDecisionRecord(ctx context.Context, record *repository.DecisionRecord) {
+	if s.decisionRepo != nil {
+		if err := s.decisionRepo.Create(ctx, record); err != nil {
+			s.logger.Warn("failed to persist decision record", "error", err)
+		}
+	}
+	s.eventBus.Publish(Event{
+		Type:   EventParticipation,
+		RoomID: s.roomID,
+		Data:   record,
+	})
+}
+
+// handleDirectReply generates a reply for a direct (1-on-1) room, bypassing
+// the perception layer and inner monologue. The agent always responds.
+func (s *AutoChatScheduler) handleDirectReply(ctx context.Context, rt *agent.Runtime, agentID string, msg *repository.Message) {
+	s.logger.Info("direct reply (bypass perception)", "agent", rt.Profile.Name, "agent_id", agentID, "stream", s.config.StreamOutput)
+	s.logCorp(slog.LevelInfo, "direct_reply_start", "agent", rt.Profile.Name, "agent_id", agentID, "trigger_msg", msg.ID, "stream", s.config.StreamOutput)
+
+	var reply string
+	var err error
+
+	if s.config.StreamOutput {
+		// Streaming path: pre-allocate a message ID, emit deltas via EventBus.
+		streamMsgID := repository.NewID()
+		reply, err = s.generateDirectReplyStream(ctx, rt, msg, agentID, streamMsgID)
+		if err != nil {
+			s.logger.Error("failed to generate direct reply (stream)", "agent", rt.Profile.Name, "error", err)
+			s.logCorp(slog.LevelError, "direct_reply_error", "agent", rt.Profile.Name, "error", err.Error())
+			return
+		}
+
+		// Strip [PASS] if the agent emitted it despite the DM prompt.
+		if IsPassResponse(reply) {
+			reply = stripPassToken(reply)
+		}
+		if reply == "" {
+			s.logger.Warn("agent returned empty direct reply", "agent", rt.Profile.Name)
+			return
+		}
+
+		if _, err := s.chatMgr.SendMessage(ctx, s.roomID, agentID, reply, repository.MessageTypeText); err != nil {
+			s.logger.Error("failed to post direct reply", "agent", rt.Profile.Name, "error", err)
+			return
+		}
+
+		// Publish stream.end so the frontend replaces the streaming bubble with
+		// the final persisted message.
+		s.eventBus.Publish(Event{
+			Type:    EventStreamEnd,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data: map[string]string{
+				"message_id": streamMsgID,
+				"content":    reply,
+			},
+		})
+	} else {
+		// Whole-output path: single synchronous call, no stream events.
+		reply, err = s.generateDirectReply(ctx, rt, msg)
+		if err != nil {
+			s.logger.Error("failed to generate direct reply", "agent", rt.Profile.Name, "error", err)
+			s.logCorp(slog.LevelError, "direct_reply_error", "agent", rt.Profile.Name, "error", err.Error())
+			return
+		}
+
+		// Strip [PASS] if the agent emitted it despite the DM prompt.
+		if IsPassResponse(reply) {
+			reply = stripPassToken(reply)
+		}
+		if reply == "" {
+			s.logger.Warn("agent returned empty direct reply", "agent", rt.Profile.Name)
+			return
+		}
+
+		if _, err := s.chatMgr.SendMessage(ctx, s.roomID, agentID, reply, repository.MessageTypeText); err != nil {
+			s.logger.Error("failed to post direct reply", "agent", rt.Profile.Name, "error", err)
+			return
+		}
+	}
+
+	s.logCorp(slog.LevelInfo, "direct_reply_done", "agent", rt.Profile.Name, "agent_id", agentID, "response_len", len(reply))
+	s.postReplyMemoryUpdate(ctx, agentID, msg, reply)
+}
+
+// postReplyMemoryUpdate stores episodic memory and updates social graph after an agent replies.
+func (s *AutoChatScheduler) postReplyMemoryUpdate(ctx context.Context, agentID string, msg *repository.Message, reply string) {
+	// Update social graph
+	if s.socialGraph != nil {
+		_ = s.socialGraph.RecordInteraction(ctx, agentID, msg.SenderID, "REPLIED_TO")
+	}
+
+	// Store episodic memory
+	if s.memManager != nil {
+		content := fmt.Sprintf("%s said: %s\nI replied: %s", msg.SenderID, msg.Content, reply)
+		_, _ = s.memManager.Store(ctx, agentID, memory.ScopeAgent, "episodic", content, 0.6, nil)
+
+		// Trigger distillation every 20 episodic memories
+		if s.distiller != nil {
+			s.episodicCounters[agentID]++
+			if s.episodicCounters[agentID] >= 20 {
+				s.episodicCounters[agentID] = 0
+				go func() {
+					if _, err := s.distiller.Distill(ctx, agentID, 20); err != nil {
+						s.logger.Warn("distillation failed", "agent", agentID, "error", err)
+					}
+				}()
+			}
+		}
+	}
+}
+
+func (s *AutoChatScheduler) generateReply(ctx context.Context, rt *agent.Runtime, msg *repository.Message) (string, error) {
+	rt.WithCurrentRoom(s.roomID)
+	// Build a context-aware prompt
+	contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
+
+	var sb strings.Builder
+
+	// Inject current room context so the agent knows where it is
+	if room, err := s.chatMgr.GetRoom(ctx, s.roomID); err == nil {
+		sb.WriteString(fmt.Sprintf("[Current Room: \"%s\" (ID: %s)]\n", room.Name, room.ID))
+		if room.Purpose != "" {
+			sb.WriteString(fmt.Sprintf("[Room Purpose: %s]\n", room.Purpose))
+		}
+		sb.WriteString("\n")
+	}
+
+	sb.WriteString("Recent conversation:\n")
+	for _, m := range contextMsgs {
+		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
+	}
+	sb.WriteString(fmt.Sprintf("\nRespond naturally to the conversation. Be concise.\n"))
+
+	response, err := rt.Chat(ctx, sb.String())
+	if err != nil {
+		return "", err
+	}
+	return response, nil
+}
+
+// generateDirectReply builds a DM-specific prompt and invokes the agent.
+// Unlike generateReply, it explicitly tells the agent this is a private
+// conversation and never to use [PASS].
+func (s *AutoChatScheduler) generateDirectReply(ctx context.Context, rt *agent.Runtime, msg *repository.Message) (string, error) {
+	rt.WithCurrentRoom(s.roomID)
+	contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
+
+	var sb strings.Builder
+
+	if room, err := s.chatMgr.GetRoom(ctx, s.roomID); err == nil {
+		sb.WriteString(fmt.Sprintf("[Current Room: \"%s\" (ID: %s)]\n", room.Name, room.ID))
+		sb.WriteString("\n")
+	}
+
+	sb.WriteString("[Direct Conversation]\n\n")
+	for _, m := range contextMsgs {
+		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
+	}
+	sb.WriteString("\n---\n")
+	sb.WriteString("This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n")
+
+	response, err := rt.Chat(ctx, sb.String())
+	if err != nil {
+		return "", err
+	}
+	return response, nil
+}
+
+// generateDirectReplyStream is like generateDirectReply but uses ChatStream
+// to publish incremental delta events via the EventBus while the agent generates
+// its response.
+func (s *AutoChatScheduler) generateDirectReplyStream(ctx context.Context, rt *agent.Runtime, msg *repository.Message, agentID, streamMsgID string) (string, error) {
+	rt.WithCurrentRoom(s.roomID)
+	contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
+
+	var sb strings.Builder
+
+	if room, err := s.chatMgr.GetRoom(ctx, s.roomID); err == nil {
+		sb.WriteString(fmt.Sprintf("[Current Room: \"%s\" (ID: %s)]\n", room.Name, room.ID))
+		sb.WriteString("\n")
+	}
+
+	sb.WriteString("[Direct Conversation]\n\n")
+	for _, m := range contextMsgs {
+		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
+	}
+	sb.WriteString("\n---\n")
+	sb.WriteString("This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n")
+
+	onDelta := func(delta string, blockType string) {
+		s.eventBus.Publish(Event{
+			Type:    EventStreamDelta,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data: map[string]string{
+				"message_id": streamMsgID,
+				"delta":      delta,
+				"block_type": blockType,
+			},
+		})
+	}
+
+	result, err := rt.ChatStream(ctx, sb.String(), onDelta, nil)
+	if err != nil {
+		return "", err
+	}
+	return result.Response, nil
+}
+
+func (s *AutoChatScheduler) onTopicShift(event Event) {
+	data, ok := event.Data.(map[string]any)
+	if !ok {
+		return
+	}
+	summary, _ := data["summary"].(string)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, wm := range s.workingMems {
+		wm.SetTopicSummary(summary)
+	}
+}
+
+// onAgentJoined triggers the newly joined agent to generate a greeting reply.
+// The greeting is fed through the same perception→monologue pipeline as normal messages,
+// but since it's a join event we give the agent a direct opportunity to introduce itself.
+func (s *AutoChatScheduler) onAgentJoined(ctx context.Context, event Event) {
+	agentID := event.AgentID
+	if agentID == "" {
+		return
+	}
+
+	rt, ok := s.registry.Get(agentID)
+	if !ok {
+		return
+	}
+
+	s.mu.Lock()
+	if s.turnCount >= s.config.MaxTurns {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	// Give a short delay to let the system "joined" message settle
+	time.Sleep(200 * time.Millisecond)
+
+	s.logger.Info("agent joined, triggering introduction", "agent", agentID, "room", s.roomID)
+
+	// Generate an introduction via the agent's LLM
+	if !rt.HasProvider() {
+		return
+	}
+
+	introCtx, introCancel := context.WithTimeout(ctx, s.config.ThinkTimeout)
+	defer introCancel()
+
+	reply, err := s.generateReply(introCtx, rt, &repository.Message{
+		RoomID:   s.roomID,
+		SenderID: "system",
+		Content:  fmt.Sprintf("%s joined the room", rt.Profile.Name),
+		Type:     repository.MessageTypeSystem,
+	})
+	if err != nil {
+		s.logger.Warn("agent join introduction failed", "agent", agentID, "error", err)
+		return
+	}
+
+	if reply != "" && !IsPassResponse(reply) {
+		s.coordinator.Submit(&SpeakRequest{
+			AgentID:   agentID,
+			RoomID:    s.roomID,
+			TriggerID: "join-" + agentID,
+			Content:   reply,
+			Score:     1.0, // high priority for introductions
+		})
+	}
+}
+
+func (s *AutoChatScheduler) silenceMonitor(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, 1)
+			if err != nil || len(msgs) == 0 {
+				continue
+			}
+			lastMsg := msgs[len(msgs)-1]
+			if time.Since(lastMsg.CreatedAt) > s.config.IdleTimeout {
+				s.eventBus.Publish(Event{
+					Type:   EventGroupSilence,
+					RoomID: s.roomID,
+				})
+			}
+		}
+	}
+}
+
+func (s *AutoChatScheduler) getMonologue(agentID string, rt *agent.Runtime) *agent.InnerMonologue {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if im, ok := s.monologues[agentID]; ok {
+		return im
+	}
+
+	im := agent.NewInnerMonologue(rt.GetProvider(), s.memManager, s.logger)
+	s.monologues[agentID] = im
+	return im
+}
+
+func (s *AutoChatScheduler) getWorkingMemory(agentID string) *agent.WorkingMemory {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if wm, ok := s.workingMems[agentID]; ok {
+		return wm
+	}
+
+	wm := agent.NewWorkingMemory()
+	s.workingMems[agentID] = wm
+	return wm
+}
+
+// detectIgnored checks the last 5 messages before the current one.
+// If an agent spoke but the current sender did not reply or mention them
+// within the window, record an IGNORED edge.
+func (s *AutoChatScheduler) detectIgnored(ctx context.Context, currentMsg *repository.Message) {
+	msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, 6)
+	if err != nil || len(msgs) < 2 {
+		return
+	}
+
+	senderID := currentMsg.SenderID
+
+	// Find unique speakers in the window (excluding sender and system)
+	spoken := make(map[string]bool)
+	respondedTo := make(map[string]bool)
+
+	for _, m := range msgs {
+		if m.ID == currentMsg.ID || m.SenderID == "system" || m.SenderID == senderID {
+			continue
+		}
+		spoken[m.SenderID] = true
+	}
+
+	// Check which speakers the sender responded to (via @mention or name reference)
+	for _, m := range msgs {
+		if m.SenderID != senderID {
+			continue
+		}
+		mentioned := s.extractMentions(m.Content)
+		for _, mid := range mentioned {
+			respondedTo[mid] = true
+		}
+		for speakerID := range spoken {
+			if rt, ok := s.registry.Get(speakerID); ok {
+				if containsName(m.Content, rt.Profile.Name) {
+					respondedTo[speakerID] = true
+				}
+			}
+		}
+	}
+
+	// Record IGNORED for speakers not responded to
+	for speakerID := range spoken {
+		if !respondedTo[speakerID] {
+			_ = s.socialGraph.RecordInteraction(ctx, senderID, speakerID, "IGNORED")
+		}
+	}
+}
+
+func (s *AutoChatScheduler) extractMentions(content string) []string {
+	// Extract @mentions from content — match @name patterns
+	var ids []string
+	words := strings.Fields(content)
+	for _, w := range words {
+		if strings.HasPrefix(w, "@") {
+			name := strings.TrimPrefix(w, "@")
+			name = strings.Trim(name, ",.!?;:")
+			if name != "" {
+				// Try to resolve by name
+				for _, rt := range s.registry.List() {
+					if strings.EqualFold(rt.Profile.Name, name) {
+						ids = append(ids, rt.Profile.ID)
+						break
+					}
+				}
+			}
+		}
+	}
+	return ids
+}
+
+func (s *AutoChatScheduler) getSenderInfo(ctx context.Context, senderID string) (string, string) {
+	if rt, ok := s.registry.Get(senderID); ok {
+		return rt.Profile.Name, rt.Profile.Role
+	}
+	if senderID == "human" || senderID == "system" {
+		return senderID, senderID
+	}
+	return senderID, "unknown"
+}
+
+func contains(slice []string, val string) bool {
+	for _, s := range slice {
+		if s == val {
+			return true
+		}
+	}
+	return false
+}
+
+func containsName(content, name string) bool {
+	return strings.Contains(strings.ToLower(content), strings.ToLower(name))
+}

@@ -1,0 +1,165 @@
+package engine
+
+import (
+	"log/slog"
+	"sync"
+)
+
+// EventType identifies the kind of event.
+type EventType string
+
+const (
+	EventRoomCreated          EventType = "room.created"
+	EventRoomArchived         EventType = "room.archived"
+	EventRoomMessage          EventType = "room.message"
+	EventRoomPhaseChanged     EventType = "room.phase_changed"
+	EventAgentJoinedRoom      EventType = "agent.joined_room"
+	EventAgentLeftRoom        EventType = "agent.left_room"
+	EventAgentStatusChange    EventType = "agent.status_change"
+	EventAgentThinking        EventType = "agent.thinking"
+	EventAgentPassed          EventType = "agent.passed"
+	EventAgentHired           EventType = "agent.hired"
+	EventAgentFired           EventType = "agent.fired"
+	EventAgentPromoted        EventType = "agent.promoted"
+	EventAgentReassigned      EventType = "agent.reassigned"
+	EventAgentWorkDone        EventType = "agent.work_completed"
+	EventSchedulerTick        EventType = "scheduler.tick"
+	EventConversationDone     EventType = "conversation.done"
+	EventTaskCreated          EventType = "task.created"
+	EventTaskUpdated          EventType = "task.updated"
+	EventTaskCompleted        EventType = "task.completed"
+	EventTaskAssigned         EventType = "task.assigned"
+	EventTaskDepResolved      EventType = "task.dependency_resolved"
+	EventPermissionDenied     EventType = "permission.denied"
+	EventTopicShifted         EventType = "room.topic_shifted"
+	EventGroupSilence         EventType = "room.group_silence"
+	EventAgentMentioned       EventType = "agent.mentioned"
+	EventParticipation        EventType = "agent.participation"
+	EventStreamDelta          EventType = "stream.delta"
+	EventStreamEnd            EventType = "stream.end"
+	EventRoomCancelled        EventType = "room.cancelled"
+	EventToolApprovalNeeded         EventType = "tool.approval_needed"
+	EventToolApprovalResolved       EventType = "tool.approval_resolved"
+	EventOrchestrationStageChanged  EventType = "orchestration.stage_changed"
+)
+
+// Event carries data through the event bus.
+type Event struct {
+	Type    EventType
+	CorpID  string
+	RoomID  string
+	AgentID string
+	Data    any
+}
+
+// EventHandler is invoked when a matching event occurs.
+type EventHandler func(Event)
+
+// Subscription identifies a registered handler.
+type Subscription struct {
+	id       uint64
+	eventTyp EventType
+}
+
+// EventBus implements a simple in-process publish/subscribe system.
+type EventBus struct {
+	mu       sync.RWMutex
+	handlers map[EventType]map[uint64]EventHandler
+	nextID   uint64
+	logger   *slog.Logger
+}
+
+// NewEventBus creates a new event bus.
+func NewEventBus() *EventBus {
+	return &EventBus{
+		handlers: make(map[EventType]map[uint64]EventHandler),
+		logger:   slog.With("component", "eventbus"),
+	}
+}
+
+// Subscribe registers a handler for the given event type. Returns a subscription for later unsubscription.
+func (eb *EventBus) Subscribe(eventType EventType, handler EventHandler) Subscription {
+	eb.mu.Lock()
+	defer eb.mu.Unlock()
+
+	eb.nextID++
+	id := eb.nextID
+
+	if eb.handlers[eventType] == nil {
+		eb.handlers[eventType] = make(map[uint64]EventHandler)
+	}
+	eb.handlers[eventType][id] = handler
+
+	return Subscription{id: id, eventTyp: eventType}
+}
+
+// Unsubscribe removes a handler by its subscription.
+func (eb *EventBus) Unsubscribe(sub Subscription) {
+	eb.mu.Lock()
+	defer eb.mu.Unlock()
+
+	if handlers, ok := eb.handlers[sub.eventTyp]; ok {
+		delete(handlers, sub.id)
+		if len(handlers) == 0 {
+			delete(eb.handlers, sub.eventTyp)
+		}
+	}
+}
+
+// Publish emits an event to all subscribed handlers. Handlers run synchronously in order.
+func (eb *EventBus) Publish(event Event) {
+	eb.mu.RLock()
+	handlers := make([]EventHandler, 0)
+	if hs, ok := eb.handlers[event.Type]; ok {
+		for _, h := range hs {
+			handlers = append(handlers, h)
+		}
+	}
+	eb.mu.RUnlock()
+
+	for _, h := range handlers {
+		h(event)
+	}
+}
+
+// PublishAsync emits an event to all handlers concurrently.
+func (eb *EventBus) PublishAsync(event Event) {
+	eb.mu.RLock()
+	handlers := make([]EventHandler, 0)
+	if hs, ok := eb.handlers[event.Type]; ok {
+		for _, h := range hs {
+			handlers = append(handlers, h)
+		}
+	}
+	eb.mu.RUnlock()
+
+	for _, h := range handlers {
+		go h(event)
+	}
+}
+
+// SubscriberCount returns the number of handlers for a given event type.
+func (eb *EventBus) SubscriberCount(eventType EventType) int {
+	eb.mu.RLock()
+	defer eb.mu.RUnlock()
+	return len(eb.handlers[eventType])
+}
+
+// SubscribeAll subscribes a handler to all events.
+func (eb *EventBus) SubscribeAll(handler EventHandler) []Subscription {
+	types := []EventType{
+		EventRoomCreated, EventRoomArchived, EventRoomMessage, EventRoomPhaseChanged,
+		EventAgentJoinedRoom, EventAgentLeftRoom, EventAgentStatusChange,
+		EventAgentHired, EventAgentFired, EventAgentPromoted, EventAgentReassigned,
+		EventAgentWorkDone,
+		EventSchedulerTick, EventConversationDone,
+		EventTaskCreated, EventTaskUpdated, EventTaskCompleted,
+		EventTaskAssigned, EventTaskDepResolved,
+		EventPermissionDenied,
+	}
+	subs := make([]Subscription, 0, len(types))
+	for _, t := range types {
+		subs = append(subs, eb.Subscribe(t, handler))
+	}
+	return subs
+}

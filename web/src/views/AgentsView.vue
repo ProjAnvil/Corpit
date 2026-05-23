@@ -1,0 +1,1098 @@
+<script setup lang="ts">
+import { ref, watch, computed, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useCorpStore } from '@/stores/corp'
+import { useAgentActions } from '@/composables/useAgentActions'
+import {
+  getAgentSettings, updateAgentSettings, listExternalSkills, listTools,
+  createAgent, deleteAgent, batchDeleteAgents, listRoleTemplates,
+  listApprovalRules, removeApprovalRule,
+} from '@/api/client'
+import type { AgentSettings, Temperament, ToolMode, ExternalSkill, ToolInfo, RoleTemplate, SessionRule } from '@/types'
+import { agentColor, roleIcon } from '@/utils/agentColor'
+import StatusBadge from '@/components/StatusBadge.vue'
+import {
+  Users, Brain, Wrench, Bot, Thermometer, Save, Check,
+  FolderSearch, Lock, Plus, Trash2, X, ShieldCheck, ShieldOff, User, ShieldAlert,
+} from 'lucide-vue-next'
+
+const route = useRoute()
+const router = useRouter()
+const corpStore = useCorpStore()
+const { showCreateModal, batchDeleteMode, selectedForDelete, openCreate: openCreateModal, closeCreate, exitBatchDelete } = useAgentActions()
+
+const agentId = computed(() => route.params.id as string | undefined)
+const agent = computed(() => agentId.value ? corpStore.getAgent(agentId.value) : undefined)
+
+// Settings state
+const settings = ref<AgentSettings | null>(null)
+const loading = ref(false)
+const saving = ref(false)
+const error = ref('')
+const success = ref('')
+
+// Editable fields
+const persona = ref('')
+const allowedTools = ref<string[]>([])
+const maxTurns = ref(10)
+const provider = ref('')
+const model = ref('')
+const temperament = ref<Temperament>('balanced')
+const selectedExternalSkills = ref<string[]>([])
+const toolMode = ref<ToolMode>('restricted')
+const disabledBuiltinTools = ref<string[]>([])
+
+// Settings tab navigation
+type SettingsTab = 'profile' | 'personality' | 'tools' | 'skills' | 'model' | 'permissions'
+const activeSettingsTab = ref<SettingsTab>('profile')
+
+// Available resources
+const availableExternalSkills = ref<ExternalSkill[]>([])
+const availableTools = ref<ToolInfo[]>([])
+
+// Permission approval rules
+const approvalRules = ref<SessionRule[]>([])
+const loadingRules = ref(false)
+const removingRuleId = ref<string | null>(null)
+const temperamentOptions: { value: Temperament; label: string; desc: string }[] = [
+  { value: 'steady', label: '沉稳冷静', desc: '严谨理性，输出稳定可预测' },
+  { value: 'balanced', label: '张弛有度', desc: '兼顾严谨与灵活' },
+  { value: 'lively', label: '俏皮灵动', desc: '活泼有创意，表达更丰富' },
+]
+
+// Default tools that cannot be removed
+const defaultTools = new Set([
+  'corpit_whoami', 'corpit_list_colleagues', 'corpit_get_agent_status',
+  'corpit_send_message', 'corpit_get_messages', 'corpit_list_rooms',
+  'corpit_list_members', 'corpit_invite_agent', 'corpit_direct_message',
+  'corpit_leave_room', 'corpit_store_memory', 'corpit_search_memory',
+  'corpit_recall_memory', 'corpit_list_my_tasks', 'corpit_update_task_status',
+])
+
+function isDefaultTool(name: string): boolean {
+  return defaultTools.has(name)
+}
+
+async function loadSettings() {
+  if (!agentId.value) return
+  loading.value = true
+  error.value = ''
+  try {
+    const [settingsRes, skillsRes, toolsRes] = await Promise.all([
+      getAgentSettings(agentId.value),
+      listExternalSkills(),
+      listTools(),
+    ])
+    settings.value = settingsRes
+    availableExternalSkills.value = skillsRes.skills ?? []
+    availableTools.value = toolsRes.tools ?? []
+    persona.value = settingsRes.personality?.persona ?? ''
+    allowedTools.value = settingsRes.allowed_tools ?? []
+    maxTurns.value = settingsRes.max_turns || 10
+    provider.value = settingsRes.provider ?? ''
+    model.value = settingsRes.model ?? ''
+    temperament.value = settingsRes.personality?.temperament || 'balanced'
+    selectedExternalSkills.value = settingsRes.external_skills ?? []
+    toolMode.value = settingsRes.tool_mode ?? 'restricted'
+    disabledBuiltinTools.value = settingsRes.disabled_builtin_tools ?? []
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    loading.value = false
+  }
+}
+
+function toggleTool(name: string) {
+  if (isDefaultTool(name)) return
+  const idx = allowedTools.value.indexOf(name)
+  if (idx >= 0) {
+    allowedTools.value.splice(idx, 1)
+  } else {
+    allowedTools.value.push(name)
+  }
+}
+
+function toggleExternalSkill(name: string) {
+  const idx = selectedExternalSkills.value.indexOf(name)
+  if (idx >= 0) {
+    selectedExternalSkills.value.splice(idx, 1)
+  } else {
+    selectedExternalSkills.value.push(name)
+  }
+}
+
+const allSkillsSelected = computed(() =>
+  availableExternalSkills.value.length > 0 &&
+  availableExternalSkills.value.every((sk) => selectedExternalSkills.value.includes(sk.name)),
+)
+
+function toggleAllSkills() {
+  if (allSkillsSelected.value) {
+    selectedExternalSkills.value = []
+  } else {
+    selectedExternalSkills.value = availableExternalSkills.value.map((sk) => sk.name)
+  }
+}
+
+async function handleSave() {
+  if (!agentId.value) return
+  saving.value = true
+  error.value = ''
+  success.value = ''
+  try {
+    const updated = await updateAgentSettings(agentId.value, {
+      personality: { persona: persona.value, temperament: temperament.value },
+      allowed_tools: allowedTools.value,
+      max_turns: maxTurns.value,
+      provider: provider.value,
+      model: model.value,
+      external_skills: selectedExternalSkills.value,
+      tool_mode: toolMode.value,
+      disabled_builtin_tools: disabledBuiltinTools.value,
+    })
+    settings.value = updated
+    success.value = '保存成功'
+    setTimeout(() => (success.value = ''), 2000)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    saving.value = false
+  }
+}
+
+async function loadApprovalRules() {
+  if (!agentId.value) return
+  loadingRules.value = true
+  try {
+    const res = await listApprovalRules()
+    // Filter to only show rules for the current agent
+    approvalRules.value = (res.rules ?? []).filter((r) => r.agent_id === agentId.value)
+  } catch {
+    // silent
+  } finally {
+    loadingRules.value = false
+  }
+}
+
+async function handleRemoveRule(ruleId: string) {
+  removingRuleId.value = ruleId
+  try {
+    await removeApprovalRule(ruleId)
+    approvalRules.value = approvalRules.value.filter((r) => r.id !== ruleId)
+    success.value = '规则已删除，立即生效'
+    setTimeout(() => (success.value = ''), 2000)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    removingRuleId.value = null
+  }
+}
+
+function deptName(deptId: string): string {
+  const dept = corpStore.departments.find((d) => d.id === deptId)
+  return dept?.name ?? '未分配'
+}
+
+function levelLabel(level: string): string {
+  const map: Record<string, string> = { CEO: 'CEO', VP: 'VP', Manager: '经理', IC: '个人贡献者' }
+  return map[level] ?? level
+}
+
+function reportsToName(agentReportsTo?: string): string {
+  if (!agentReportsTo) return '无'
+  return corpStore.agentName(agentReportsTo)
+}
+
+// ---------------------------------------------------------------------------
+// Create agent
+// ---------------------------------------------------------------------------
+const roleTemplates = ref<RoleTemplate[]>([])
+const creating = ref(false)
+const newAgent = ref({
+  name: '',
+  templateName: '',  // selected template name
+  role: '',
+  level: 'IC' as string,
+  deptId: '',
+  persona: '',
+  temperament: 'balanced' as Temperament,
+  provider: 'claude',
+  model: 'claude-sonnet-4-20250514',
+  toolMode: 'restricted' as ToolMode,
+  disabledBuiltinTools: [] as string[],
+})
+
+// Claude CLI built-in tools for restricted mode
+const builtinTools: { name: string; label: string; desc: string }[] = [
+  { name: 'Read', label: 'Read', desc: '读取文件内容' },
+  { name: 'Write', label: 'Write', desc: '创建/写入文件' },
+  { name: 'Edit', label: 'Edit', desc: '编辑已有文件' },
+  { name: 'Bash', label: 'Bash', desc: '执行 Shell 命令' },
+]
+
+// Settings: builtin tool helpers for existing agent
+function isBuiltinEnabled(name: string): boolean {
+  return !disabledBuiltinTools.value.includes(name)
+}
+
+function toggleBuiltinTool(name: string) {
+  const idx = disabledBuiltinTools.value.indexOf(name)
+  if (idx >= 0) {
+    disabledBuiltinTools.value.splice(idx, 1)
+  } else {
+    disabledBuiltinTools.value.push(name)
+  }
+}
+
+function isNewBuiltinEnabled(name: string): boolean {
+  return !newAgent.value.disabledBuiltinTools.includes(name)
+}
+
+function toggleNewBuiltinTool(name: string) {
+  const idx = newAgent.value.disabledBuiltinTools.indexOf(name)
+  if (idx >= 0) {
+    newAgent.value.disabledBuiltinTools.splice(idx, 1)
+  } else {
+    newAgent.value.disabledBuiltinTools.push(name)
+  }
+}
+
+// Category display names and order
+const categoryLabels: Record<string, string> = {
+  executive: '高管',
+  engineering: '工程',
+  product: '产品与设计',
+  operations: '运营',
+}
+const categoryOrder = ['executive', 'engineering', 'product', 'operations']
+
+// Group templates by category
+const groupedTemplates = computed(() => {
+  const groups: { key: string; label: string; items: RoleTemplate[] }[] = []
+  for (const cat of categoryOrder) {
+    const items = roleTemplates.value.filter((t) => t.category === cat)
+    if (items.length > 0) {
+      groups.push({ key: cat, label: categoryLabels[cat] ?? cat, items })
+    }
+  }
+  // Catch any uncategorized
+  const known = new Set(categoryOrder)
+  const rest = roleTemplates.value.filter((t) => !known.has(t.category))
+  if (rest.length > 0) {
+    groups.push({ key: 'other', label: '其他', items: rest })
+  }
+  return groups
+})
+
+// Whether the level field should be locked (template selected)
+const levelLocked = computed(() => !!newAgent.value.templateName)
+
+function isTemplateDisabled(tmpl: RoleTemplate): boolean {
+  return tmpl.max_count > 0 && tmpl.current_count >= tmpl.max_count
+}
+
+function openCreateModalFresh() {
+  newAgent.value = { name: '', templateName: '', role: '', level: 'IC', deptId: '', persona: '', temperament: 'balanced', provider: 'claude', model: 'claude-sonnet-4-20250514', toolMode: 'restricted', disabledBuiltinTools: [] }
+  openCreateModal()
+}
+
+function applyTemplate(tmplName: string) {
+  if (!tmplName) {
+    clearTemplate()
+    return
+  }
+  const tmpl = roleTemplates.value.find((t) => t.name === tmplName)
+  if (!tmpl || isTemplateDisabled(tmpl)) return
+  newAgent.value.templateName = tmplName
+  newAgent.value.role = tmpl.display_name
+  newAgent.value.level = tmpl.level
+  newAgent.value.provider = tmpl.default_provider
+  newAgent.value.model = tmpl.default_model
+  try {
+    const p = JSON.parse(tmpl.personality)
+    newAgent.value.persona = p.persona ?? ''
+  } catch {
+    newAgent.value.persona = ''
+  }
+}
+
+function clearTemplate() {
+  newAgent.value.templateName = ''
+  newAgent.value.role = ''
+  newAgent.value.level = 'IC'
+  newAgent.value.persona = ''
+  newAgent.value.temperament = 'balanced'
+}
+
+async function handleCreate() {
+  if (!newAgent.value.name.trim() || !newAgent.value.role.trim()) return
+  creating.value = true
+  error.value = ''
+  try {
+    const created = await createAgent({
+      name: newAgent.value.name.trim(),
+      role: newAgent.value.role.trim(),
+      level: newAgent.value.level,
+      dept_id: newAgent.value.deptId,
+      provider: newAgent.value.provider || 'claude',
+      model: newAgent.value.model || 'claude-sonnet-4-20250514',
+      persona: newAgent.value.persona,
+      temperament: newAgent.value.temperament,
+      tool_mode: newAgent.value.toolMode,
+      disabled_builtin_tools: newAgent.value.disabledBuiltinTools,
+    })
+    closeCreate()
+    await corpStore.fetchAgents()
+    // Refresh templates to update current_count
+    try {
+      const res = await listRoleTemplates()
+      roleTemplates.value = res.templates ?? []
+    } catch { /* optional */ }
+    router.push(`/agents/${created.id}`)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    creating.value = false
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Delete agent
+// ---------------------------------------------------------------------------
+const showDeleteConfirm = ref(false)
+const deleting = ref(false)
+
+async function handleDelete() {
+  if (!agentId.value) return
+  deleting.value = true
+  error.value = ''
+  try {
+    await deleteAgent(agentId.value)
+    showDeleteConfirm.value = false
+    await corpStore.fetchAgents()
+    router.push('/agents')
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    deleting.value = false
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Batch delete
+// ---------------------------------------------------------------------------
+const showBatchDeleteConfirm = ref(false)
+const batchDeleting = ref(false)
+
+function confirmBatchDelete() {
+  if (selectedForDelete.value.size === 0) return
+  showBatchDeleteConfirm.value = true
+}
+
+async function handleBatchDelete() {
+  const ids = Array.from(selectedForDelete.value)
+  if (ids.length === 0) return
+  batchDeleting.value = true
+  error.value = ''
+  try {
+    await batchDeleteAgents(ids)
+    showBatchDeleteConfirm.value = false
+    exitBatchDelete()
+    await corpStore.fetchAgents()
+    // Refresh templates to update current_count
+    try {
+      const res = await listRoleTemplates()
+      roleTemplates.value = res.templates ?? []
+    } catch { /* optional */ }
+    // If current agent was deleted, navigate away
+    if (agentId.value && ids.includes(agentId.value)) {
+      router.push('/agents')
+    }
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    batchDeleting.value = false
+  }
+}
+
+onMounted(async () => {
+  try {
+    const res = await listRoleTemplates()
+    roleTemplates.value = res.templates ?? []
+  } catch { /* templates are optional */ }
+  if (agentId.value) loadSettings()
+})
+
+watch(agentId, () => {
+  if (agentId.value) loadSettings()
+})
+
+watch(activeSettingsTab, (tab) => {
+  if (tab === 'permissions') loadApprovalRules()
+})
+</script>
+
+<template>
+  <!-- Empty state -->
+  <div v-if="!agentId" class="flex flex-col items-center justify-center h-full text-base-content/20">
+    <Users class="w-16 h-16 mb-4" />
+    <p class="text-lg font-medium">选择一位成员</p>
+    <p class="text-sm mt-1">从左侧选择一位 Agent 查看详情和设置</p>
+    <button class="btn btn-primary btn-sm mt-4 gap-2" @click="openCreateModalFresh">
+      <Plus class="w-4 h-4" />
+      新增成员
+    </button>
+  </div>
+
+  <!-- Loading -->
+  <div v-else-if="loading" class="flex items-center justify-center h-full">
+    <span class="loading loading-spinner loading-lg text-primary"></span>
+  </div>
+
+  <!-- Agent detail -->
+  <div v-else-if="agent" class="flex flex-col h-full">
+    <!-- Header bar -->
+    <div class="flex items-center gap-4 px-6 py-4 border-b border-base-300 bg-base-100 shrink-0">
+      <div class="avatar placeholder">
+        <div class="w-12 rounded-xl flex items-center justify-center" :class="agentColor(agent.id)">
+          <component :is="roleIcon(agent.role)" class="w-6 h-6" />
+        </div>
+      </div>
+      <div class="flex-1">
+        <div class="font-bold text-lg">{{ agent.name }}</div>
+        <div class="text-sm text-base-content/50 flex items-center gap-2">
+          <span>{{ agent.role }}</span>
+          <span class="text-base-content/20">·</span>
+          <span>{{ deptName(agent.dept_id) }}</span>
+          <span class="text-base-content/20">·</span>
+          <span>{{ levelLabel(agent.level) }}</span>
+        </div>
+      </div>
+      <StatusBadge :status="agent.status" />
+      <button class="btn btn-ghost btn-sm" @click="openCreateModalFresh" title="新增成员">
+        <Plus class="w-4 h-4" />
+      </button>
+      <button class="btn btn-ghost btn-sm text-error" @click="showDeleteConfirm = true" title="删除成员">
+        <Trash2 class="w-4 h-4" />
+      </button>
+    </div>
+
+    <!-- Settings: sidebar + content -->
+    <div class="flex flex-1 overflow-hidden">
+      <!-- Settings sidebar nav -->
+      <nav class="w-44 shrink-0 border-r border-base-300 bg-base-100 overflow-y-auto py-3 px-2 space-y-0.5">
+        <button
+          v-for="tab in ([
+            { key: 'profile', label: '简介', icon: User },
+            { key: 'personality', label: '性格特征', icon: Brain },
+            { key: 'tools', label: '工具权限', icon: Wrench },
+            { key: 'skills', label: '外部技能', icon: FolderSearch },
+            { key: 'model', label: '模型设置', icon: Bot },
+            { key: 'permissions', label: '权限审批', icon: ShieldAlert },
+          ] as const)"
+          :key="tab.key"
+          class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors"
+          :class="activeSettingsTab === tab.key
+            ? 'bg-primary/10 text-primary font-semibold'
+            : 'text-base-content/60 hover:bg-base-200 hover:text-base-content'"
+          @click="activeSettingsTab = tab.key"
+        >
+          <component :is="tab.icon" class="w-4 h-4 shrink-0" />
+          {{ tab.label }}
+        </button>
+      </nav>
+
+      <!-- Settings content area -->
+      <div class="flex-1 overflow-y-auto">
+        <div class="max-w-2xl px-6 py-6 space-y-6">
+          <!-- Profile summary -->
+          <template v-if="activeSettingsTab === 'profile'">
+            <div class="flex items-center gap-2 mb-4">
+              <User class="w-5 h-5 text-primary" />
+              <h3 class="font-semibold">简介</h3>
+            </div>
+            <div class="grid grid-cols-2 gap-4 text-sm">
+              <div>
+                <span class="text-base-content/40 text-xs">汇报对象</span>
+                <div class="font-medium mt-0.5">{{ reportsToName(agent.reports_to) }}</div>
+              </div>
+              <div>
+                <span class="text-base-content/40 text-xs">模型</span>
+                <div class="font-medium font-mono text-xs mt-0.5">{{ provider || 'claude' }} / {{ model || 'default' }}</div>
+              </div>
+              <div>
+                <span class="text-base-content/40 text-xs">最大回合数</span>
+                <div class="font-medium mt-0.5">{{ maxTurns }}</div>
+              </div>
+              <div>
+                <span class="text-base-content/40 text-xs">创建时间</span>
+                <div class="font-medium mt-0.5">{{ new Date(agent.created_at).toLocaleDateString() }}</div>
+              </div>
+            </div>
+          </template>
+
+          <!-- Personality -->
+          <template v-if="activeSettingsTab === 'personality'">
+            <div class="flex items-center gap-2 mb-4">
+              <Brain class="w-5 h-5 text-primary" />
+              <h3 class="font-semibold">性格特征</h3>
+            </div>
+            <div class="space-y-4">
+              <div>
+                <label class="text-xs text-base-content/40 mb-1 block">角色人设</label>
+                <textarea
+                  v-model="persona"
+                  class="textarea textarea-bordered w-full text-sm leading-relaxed"
+                  rows="4"
+                  placeholder="例如：严谨细致的代码审查者，注重数据驱动决策，沟通简洁高效"
+                ></textarea>
+              </div>
+              <div>
+                <label class="text-xs text-base-content/40 mb-1.5 block">
+                  <span class="inline-flex items-center gap-1">
+                    <Thermometer class="w-3 h-3" />
+                    性格气质
+                  </span>
+                </label>
+                <div class="flex gap-2">
+                  <label
+                    v-for="opt in temperamentOptions"
+                    :key="opt.value"
+                    class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer border transition-colors"
+                    :class="temperament === opt.value
+                      ? 'border-primary bg-primary/10'
+                      : 'border-base-300 hover:bg-base-300'"
+                  >
+                    <input
+                      v-model="temperament"
+                      type="radio"
+                      name="temperament"
+                      :value="opt.value"
+                      class="radio radio-primary radio-sm"
+                    />
+                    <div>
+                      <div class="text-sm font-medium">{{ opt.label }}</div>
+                      <div class="text-[11px] text-base-content/40">{{ opt.desc }}</div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- Tool permissions -->
+          <template v-if="activeSettingsTab === 'tools'">
+            <div class="flex items-center gap-2 mb-4">
+              <Wrench class="w-5 h-5 text-accent" />
+              <h3 class="font-semibold">工具权限</h3>
+            </div>
+
+            <!-- Tool mode selector -->
+            <div class="mb-4">
+              <label class="text-xs text-base-content/40 mb-2 block">权限模式</label>
+              <div class="flex gap-2">
+                <label
+                  class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer border transition-colors"
+                  :class="toolMode === 'restricted'
+                    ? 'border-accent bg-accent/10'
+                    : 'border-base-300 hover:bg-base-300'"
+                >
+                  <input v-model="toolMode" type="radio" name="settings-toolmode" value="restricted" class="radio radio-accent radio-sm" />
+                  <ShieldCheck class="w-4 h-4 text-accent" />
+                  <div>
+                    <div class="text-xs font-medium">受限模式</div>
+                    <div class="text-[10px] text-base-content/40">仅允许选定的内置工具</div>
+                  </div>
+                </label>
+                <label
+                  class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer border transition-colors"
+                  :class="toolMode === 'open'
+                    ? 'border-warning bg-warning/10'
+                    : 'border-base-300 hover:bg-base-300'"
+                >
+                  <input v-model="toolMode" type="radio" name="settings-toolmode" value="open" class="radio radio-warning radio-sm" />
+                  <ShieldOff class="w-4 h-4 text-warning" />
+                  <div>
+                    <div class="text-xs font-medium">开放模式</div>
+                    <div class="text-[10px] text-base-content/40">不限制任何工具</div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <!-- Builtin tool toggles (restricted mode only) -->
+            <div v-if="toolMode === 'restricted'" class="mb-4">
+              <label class="text-xs text-base-content/40 mb-2 block">内置工具</label>
+              <div class="grid grid-cols-2 gap-1">
+                <div
+                  v-for="tool in builtinTools"
+                  :key="tool.name"
+                  class="flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors"
+                  :class="isBuiltinEnabled(tool.name) ? 'bg-accent/10' : 'hover:bg-base-300'"
+                  @click="toggleBuiltinTool(tool.name)"
+                >
+                  <input
+                    type="checkbox"
+                    class="checkbox checkbox-accent checkbox-sm"
+                    :checked="isBuiltinEnabled(tool.name)"
+                    @click.stop
+                    @change="toggleBuiltinTool(tool.name)"
+                  />
+                  <div>
+                    <div class="text-xs font-medium">{{ tool.label }}</div>
+                    <div class="text-[10px] text-base-content/40">{{ tool.desc }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- MCP tool permissions -->
+            <div>
+              <div class="flex items-center gap-2 mb-2">
+                <label class="text-xs text-base-content/40">MCP 工具</label>
+                <div class="text-xs text-base-content/40 flex items-center gap-1">
+                  <Lock class="w-3 h-3" />
+                  带锁图标为默认权限，不可取消
+                </div>
+              </div>
+              <div v-if="availableTools.length > 0" class="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                <div
+                  v-for="tool in availableTools"
+                  :key="tool.name"
+                  class="flex items-center gap-2 px-3 py-2 rounded-lg transition-colors"
+                  :class="[
+                    allowedTools.includes(tool.name) ? 'bg-accent/10' : 'hover:bg-base-300',
+                    isDefaultTool(tool.name) ? 'cursor-default' : 'cursor-pointer',
+                  ]"
+                  @click="toggleTool(tool.name)"
+                >
+                  <input
+                    type="checkbox"
+                    class="checkbox checkbox-accent checkbox-sm"
+                    :checked="allowedTools.includes(tool.name)"
+                    :disabled="isDefaultTool(tool.name)"
+                    @click.stop
+                    @change="toggleTool(tool.name)"
+                  />
+                  <div class="flex-1 min-w-0">
+                    <div class="text-xs font-medium truncate flex items-center gap-1">
+                      {{ tool.name.replace('corpit_', '') }}
+                      <Lock v-if="isDefaultTool(tool.name)" class="w-3 h-3 text-base-content/25 shrink-0" />
+                    </div>
+                    <div class="text-[10px] text-base-content/40 truncate">{{ tool.description }}</div>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="text-xs text-base-content/30 py-2">暂无可用工具</div>
+            </div>
+          </template>
+
+          <!-- External skills -->
+          <template v-if="activeSettingsTab === 'skills'">
+            <div class="flex items-center justify-between mb-4">
+              <div class="flex items-center gap-2">
+                <FolderSearch class="w-5 h-5 text-secondary" />
+                <h3 class="font-semibold">外部技能</h3>
+              </div>
+              <button v-if="availableExternalSkills.length > 0" class="btn btn-ghost btn-xs text-secondary" @click="toggleAllSkills">
+                {{ allSkillsSelected ? '取消全选' : '全选' }}
+              </button>
+            </div>
+            <div v-if="availableExternalSkills.length > 0">
+              <div class="text-xs text-base-content/40 mb-2">勾选要加载的 Claude Code 技能</div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                <div
+                  v-for="sk in availableExternalSkills"
+                  :key="sk.name"
+                  class="flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors"
+                  :class="selectedExternalSkills.includes(sk.name) ? 'bg-secondary/10' : 'hover:bg-base-300'"
+                  @click="toggleExternalSkill(sk.name)"
+                >
+                  <input
+                    type="checkbox"
+                    class="checkbox checkbox-secondary checkbox-sm"
+                    :checked="selectedExternalSkills.includes(sk.name)"
+                    @click.stop
+                    @change="toggleExternalSkill(sk.name)"
+                  />
+                  <div class="flex-1 min-w-0">
+                    <div class="text-xs font-medium truncate">{{ sk.name }}</div>
+                    <div class="text-[10px] text-base-content/40 truncate">{{ sk.description || '无描述' }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div v-else class="text-xs text-base-content/30 py-2">暂无可用外部技能</div>
+          </template>
+
+          <!-- Model settings -->
+          <template v-if="activeSettingsTab === 'model'">
+            <div class="flex items-center gap-2 mb-4">
+              <Bot class="w-5 h-5 text-info" />
+              <h3 class="font-semibold">模型设置</h3>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label class="text-xs text-base-content/40 mb-1 block">Provider</label>
+                <input v-model="provider" type="text" class="input input-bordered input-sm w-full text-sm" placeholder="claude" />
+              </div>
+              <div>
+                <label class="text-xs text-base-content/40 mb-1 block">Model</label>
+                <input v-model="model" type="text" class="input input-bordered input-sm w-full text-sm" placeholder="claude-sonnet-4-20250514" />
+              </div>
+              <div>
+                <label class="text-xs text-base-content/40 mb-1 block">最大回合数</label>
+                <input v-model.number="maxTurns" type="number" min="1" max="100" class="input input-bordered input-sm w-full text-sm" />
+              </div>
+            </div>
+          </template>
+
+          <!-- Permission approval rules -->
+          <template v-if="activeSettingsTab === 'permissions'">
+            <div class="flex items-center justify-between mb-4">
+              <div class="flex items-center gap-2">
+                <ShieldAlert class="w-5 h-5 text-warning" />
+                <h3 class="font-semibold">权限审批历史</h3>
+              </div>
+              <button class="btn btn-ghost btn-xs" @click="loadApprovalRules" :disabled="loadingRules">
+                <span v-if="loadingRules" class="loading loading-spinner loading-xs"></span>
+                <span v-else>刷新</span>
+              </button>
+            </div>
+            <p class="text-xs text-base-content/40 mb-3">
+              以下是 Supervised 模式下记录的自动审批规则。删除规则后立即生效，后续相同工具调用将再次请求人工确认。
+            </p>
+
+            <div v-if="loadingRules" class="flex justify-center py-8">
+              <span class="loading loading-spinner loading-md text-warning"></span>
+            </div>
+
+            <div v-else-if="approvalRules.length > 0" class="space-y-2">
+              <div
+                v-for="rule in approvalRules"
+                :key="rule.id"
+                class="flex items-center gap-3 px-4 py-3 rounded-xl border transition-colors"
+                :class="rule.decision === 'always_allow'
+                  ? 'border-success/20 bg-success/5'
+                  : 'border-error/20 bg-error/5'"
+              >
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono text-sm font-medium">{{ rule.tool_name }}</span>
+                    <span
+                      class="text-[10px] font-semibold px-2 py-0.5 rounded-full"
+                      :class="rule.decision === 'always_allow'
+                        ? 'bg-success/15 text-success'
+                        : 'bg-error/15 text-error'"
+                    >
+                      {{ rule.decision === 'always_allow' ? '始终允许' : '始终拒绝' }}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  class="btn btn-ghost btn-xs text-error"
+                  :disabled="removingRuleId === rule.id"
+                  @click="handleRemoveRule(rule.id)"
+                  title="删除规则"
+                >
+                  <span v-if="removingRuleId === rule.id" class="loading loading-spinner loading-xs"></span>
+                  <Trash2 v-else class="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div v-else class="text-center py-8">
+              <ShieldCheck class="w-8 h-8 text-base-content/15 mx-auto mb-2" />
+              <p class="text-xs text-base-content/30">暂无自动审批规则</p>
+              <p class="text-[11px] text-base-content/20 mt-1">开启 Supervised 模式后，用户的"始终允许/拒绝"操作会在此处显示</p>
+            </div>
+          </template>
+
+          <!-- Error -->
+          <div v-if="error" class="text-error text-sm">{{ error }}</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Save bar -->
+    <div class="px-6 py-3 border-t border-base-300 bg-base-100 shrink-0">
+      <div class="max-w-3xl mx-auto flex items-center justify-between">
+        <Transition name="fade">
+          <div v-if="success" class="flex items-center gap-1.5 text-success text-sm">
+            <Check class="w-4 h-4" />
+            <span>{{ success }}</span>
+          </div>
+          <div v-else />
+        </Transition>
+        <div class="flex items-center gap-2">
+          <button class="btn btn-primary btn-sm gap-2" :disabled="saving || loading" @click="handleSave">
+            <Save v-if="!saving" class="w-4 h-4" />
+            <span v-if="saving" class="loading loading-spinner loading-xs"></span>
+            {{ saving ? '保存中...' : '保存设置' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batch delete floating action bar -->
+  <Transition name="fade">
+    <div
+      v-if="batchDeleteMode && selectedForDelete.size > 0"
+      class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-base-200 border border-error/30 rounded-xl px-6 py-3 shadow-xl flex items-center gap-4"
+    >
+      <span class="text-sm font-medium">已选择 {{ selectedForDelete.size }} 位成员</span>
+      <button class="btn btn-error btn-sm gap-2" @click="confirmBatchDelete">
+        <Trash2 class="w-4 h-4" />
+        确认删除
+      </button>
+      <button class="btn btn-ghost btn-sm" @click="exitBatchDelete">取消</button>
+    </div>
+  </Transition>
+
+  <!-- Create agent modal — two-column layout -->
+  <dialog class="modal" :class="{ 'modal-open': showCreateModal }">
+    <div class="modal-box max-w-4xl max-h-[90vh]">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="font-bold text-lg">新增成员</h3>
+        <button class="btn btn-sm btn-circle btn-ghost" @click="closeCreate">
+          <X class="w-4 h-4" />
+        </button>
+      </div>
+
+      <div class="flex gap-6">
+        <!-- Left column: Role template selector -->
+        <div class="w-56 shrink-0">
+          <label class="text-xs text-base-content/40 mb-2 block">选择角色 <span class="text-error">*</span></label>
+          <div v-if="roleTemplates.length > 0" class="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
+            <div v-for="group in groupedTemplates" :key="group.key">
+              <div class="text-[11px] text-base-content/40 font-semibold mb-1.5">{{ group.label }}</div>
+              <div class="flex flex-col gap-1">
+                <button
+                  v-for="tmpl in group.items"
+                  :key="tmpl.name"
+                  type="button"
+                  class="w-full text-left px-3 py-2 rounded-lg text-xs font-medium border transition-all"
+                  :class="[
+                    newAgent.templateName === tmpl.name
+                      ? 'border-primary bg-primary text-primary-content shadow-sm'
+                      : 'border-base-300 bg-base-100 hover:border-primary/40 hover:bg-primary/5',
+                    isTemplateDisabled(tmpl) ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer',
+                  ]"
+                  :disabled="isTemplateDisabled(tmpl)"
+                  @click="newAgent.templateName === tmpl.name ? applyTemplate('') : applyTemplate(tmpl.name)"
+                >
+                  {{ tmpl.display_name }}
+                  <span v-if="tmpl.max_count > 0" class="text-[10px] opacity-70 ml-1">{{ tmpl.current_count }}/{{ tmpl.max_count }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div v-else class="text-xs text-base-content/30 py-4">无可用角色模板</div>
+        </div>
+
+        <!-- Right column: Details -->
+        <div class="flex-1 space-y-3 max-h-[60vh] overflow-y-auto pr-1">
+          <div>
+            <label class="text-xs text-base-content/40 mb-1 block">姓名 <span class="text-error">*</span></label>
+            <input v-model="newAgent.name" type="text" class="input input-bordered input-sm w-full" placeholder="例如：Eve Wang" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="text-xs text-base-content/40 mb-1 block">
+                级别
+                <span v-if="levelLocked" class="text-info text-[10px] ml-1">由模板决定</span>
+              </label>
+              <select v-model="newAgent.level" class="select select-bordered select-sm w-full" :disabled="levelLocked">
+                <option value="CEO">CEO</option>
+                <option value="VP">VP</option>
+                <option value="Manager">经理</option>
+                <option value="IC">个人贡献者</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-xs text-base-content/40 mb-1 block">部门</label>
+              <select v-model="newAgent.deptId" class="select select-bordered select-sm w-full">
+                <option value="">不分配</option>
+                <option v-for="d in corpStore.departments" :key="d.id" :value="d.id">{{ d.name }}</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="text-xs text-base-content/40 mb-1 block">角色人设</label>
+            <textarea v-model="newAgent.persona" class="textarea textarea-bordered w-full text-sm" rows="3" placeholder="描述这个 Agent 的性格、技能和沟通风格..."></textarea>
+          </div>
+          <div>
+            <label class="text-xs text-base-content/40 mb-1.5 block">
+              <span class="inline-flex items-center gap-1">
+                <Thermometer class="w-3 h-3" />
+                性格气质
+              </span>
+            </label>
+            <div class="flex gap-2">
+              <label
+                v-for="opt in temperamentOptions"
+                :key="opt.value"
+                class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer border transition-colors"
+                :class="newAgent.temperament === opt.value
+                  ? 'border-primary bg-primary/10'
+                  : 'border-base-300 hover:bg-base-300'"
+              >
+                <input
+                  v-model="newAgent.temperament"
+                  type="radio"
+                  name="create-temperament"
+                  :value="opt.value"
+                  class="radio radio-primary radio-sm"
+                />
+                <div>
+                  <div class="text-sm font-medium">{{ opt.label }}</div>
+                  <div class="text-[11px] text-base-content/40">{{ opt.desc }}</div>
+                </div>
+              </label>
+            </div>
+          </div>
+          <!-- Tool mode -->
+          <div class="card bg-base-200 border border-base-300">
+            <div class="card-body p-3 gap-2">
+              <div class="flex items-center gap-2">
+                <Wrench class="w-4 h-4 text-accent" />
+                <span class="font-semibold text-xs">工具权限模式</span>
+              </div>
+              <div class="flex gap-2">
+                <label
+                  class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer border transition-colors"
+                  :class="newAgent.toolMode === 'restricted'
+                    ? 'border-accent bg-accent/10'
+                    : 'border-base-300 hover:bg-base-300'"
+                >
+                  <input v-model="newAgent.toolMode" type="radio" name="create-toolmode" value="restricted" class="radio radio-accent radio-sm" />
+                  <ShieldCheck class="w-4 h-4 text-accent" />
+                  <div>
+                    <div class="text-xs font-medium">受限模式</div>
+                    <div class="text-[10px] text-base-content/40">仅允许选定的内置工具</div>
+                  </div>
+                </label>
+                <label
+                  class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer border transition-colors"
+                  :class="newAgent.toolMode === 'open'
+                    ? 'border-warning bg-warning/10'
+                    : 'border-base-300 hover:bg-base-300'"
+                >
+                  <input v-model="newAgent.toolMode" type="radio" name="create-toolmode" value="open" class="radio radio-warning radio-sm" />
+                  <ShieldOff class="w-4 h-4 text-warning" />
+                  <div>
+                    <div class="text-xs font-medium">开放模式</div>
+                    <div class="text-[10px] text-base-content/40">不限制任何工具</div>
+                  </div>
+                </label>
+              </div>
+              <!-- Builtin tool toggles (restricted mode only) -->
+              <div v-if="newAgent.toolMode === 'restricted'" class="grid grid-cols-2 gap-1 mt-1">
+                <div
+                  v-for="tool in builtinTools"
+                  :key="tool.name"
+                  class="flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-colors"
+                  :class="isNewBuiltinEnabled(tool.name) ? 'bg-accent/10' : 'hover:bg-base-300'"
+                  @click="toggleNewBuiltinTool(tool.name)"
+                >
+                  <input
+                    type="checkbox"
+                    class="checkbox checkbox-accent checkbox-xs"
+                    :checked="isNewBuiltinEnabled(tool.name)"
+                    @click.stop
+                    @change="toggleNewBuiltinTool(tool.name)"
+                  />
+                  <div>
+                    <div class="text-xs font-medium">{{ tool.label }}</div>
+                    <div class="text-[10px] text-base-content/40">{{ tool.desc }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="text-xs text-base-content/40 mb-1 block">Provider</label>
+              <input v-model="newAgent.provider" type="text" class="input input-bordered input-sm w-full" placeholder="claude" />
+            </div>
+            <div>
+              <label class="text-xs text-base-content/40 mb-1 block">Model</label>
+              <input v-model="newAgent.model" type="text" class="input input-bordered input-sm w-full" placeholder="claude-sonnet-4-20250514" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="error" class="text-error text-sm mt-3">{{ error }}</div>
+
+      <div class="modal-action">
+        <button class="btn btn-ghost btn-sm" @click="closeCreate">取消</button>
+        <button
+          class="btn btn-primary btn-sm gap-2"
+          :disabled="creating || !newAgent.name.trim() || !newAgent.role.trim()"
+          @click="handleCreate"
+        >
+          <span v-if="creating" class="loading loading-spinner loading-xs"></span>
+          {{ creating ? '创建中...' : '创建成员' }}
+        </button>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop" @click="closeCreate">
+      <button>close</button>
+    </form>
+  </dialog>
+
+  <!-- Delete confirmation modal -->
+  <dialog class="modal" :class="{ 'modal-open': showDeleteConfirm }">
+    <div class="modal-box max-w-sm">
+      <h3 class="font-bold text-lg text-error">确认删除</h3>
+      <p class="py-4 text-sm">
+        确定要删除 <strong>{{ agent?.name }}</strong> 吗？此操作将移除该成员的所有运行时状态，且不可撤销。
+      </p>
+      <div v-if="error" class="text-error text-sm mb-3">{{ error }}</div>
+      <div class="modal-action">
+        <button class="btn btn-ghost btn-sm" @click="showDeleteConfirm = false">取消</button>
+        <button class="btn btn-error btn-sm gap-2" :disabled="deleting" @click="handleDelete">
+          <span v-if="deleting" class="loading loading-spinner loading-xs"></span>
+          {{ deleting ? '删除中...' : '确认删除' }}
+        </button>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop" @click="showDeleteConfirm = false">
+      <button>close</button>
+    </form>
+  </dialog>
+
+  <!-- Batch delete confirmation modal -->
+  <dialog class="modal" :class="{ 'modal-open': showBatchDeleteConfirm }">
+    <div class="modal-box max-w-sm">
+      <h3 class="font-bold text-lg text-error">批量删除确认</h3>
+      <p class="py-4 text-sm">
+        确定要删除选中的 <strong>{{ selectedForDelete.size }}</strong> 位成员吗？此操作不可撤销。
+      </p>
+      <div v-if="error" class="text-error text-sm mb-3">{{ error }}</div>
+      <div class="modal-action">
+        <button class="btn btn-ghost btn-sm" @click="showBatchDeleteConfirm = false">取消</button>
+        <button class="btn btn-error btn-sm gap-2" :disabled="batchDeleting" @click="handleBatchDelete">
+          <span v-if="batchDeleting" class="loading loading-spinner loading-xs"></span>
+          {{ batchDeleting ? '删除中...' : '确认删除' }}
+        </button>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop" @click="showBatchDeleteConfirm = false">
+      <button>close</button>
+    </form>
+  </dialog>
+</template>
+
+<style scoped>
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.3s ease;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+</style>

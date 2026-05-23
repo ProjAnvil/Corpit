@@ -1,0 +1,745 @@
+package storage
+
+import (
+	"database/sql"
+	"fmt"
+	"log/slog"
+)
+
+// Migration represents a single schema migration.
+type Migration struct {
+	Version int
+	SQL     string
+}
+
+// migrations holds all versioned DDL statements (full schema — used for single-DB mode & tests).
+var migrations = []Migration{
+	{Version: 1, SQL: ddlV1},
+	{Version: 2, SQL: ddlV2},
+	{Version: 3, SQL: ddlV3},
+	{Version: 4, SQL: ddlCorpV5},  // reuse corpV5 for single-DB mode
+	{Version: 5, SQL: ddlCorpV6},  // social graph + topic snapshots
+	{Version: 6, SQL: ddlCorpV7},  // decision records
+	{Version: 7, SQL: ddlCorpV8},  // sandbox permission system
+	{Version: 8, SQL: ddlCorpV9},  // room type (group/direct)
+	{Version: 9, SQL: ddlCorpV10}, // stream output toggle
+	{Version: 10, SQL: ddlV11},    // role template category + max_count
+}
+
+// globalMigrations holds DDL for the global database (shared across all corps).
+var globalMigrations = []Migration{
+	{Version: 1, SQL: ddlGlobalV1},
+	{Version: 2, SQL: ddlGlobalV2},
+	{Version: 3, SQL: ddlGlobalV3},
+}
+
+// corpMigrations holds DDL for per-corp databases.
+var corpMigrations = []Migration{
+	{Version: 1, SQL: ddlCorpV1},
+	{Version: 2, SQL: ddlCorpV2},
+	{Version: 3, SQL: ddlCorpV3},
+	{Version: 4, SQL: ddlCorpV4},
+	{Version: 5, SQL: ddlCorpV5},
+	{Version: 6, SQL: ddlCorpV6},
+	{Version: 7, SQL: ddlCorpV7},
+	{Version: 8, SQL: ddlCorpV8},
+	{Version: 9, SQL: ddlCorpV9},
+	{Version: 10, SQL: ddlCorpV10},
+}
+
+// Migrate applies all pending migrations (full schema — single DB mode, used by tests).
+func Migrate(db *sql.DB) error {
+	return applyMigrations(db, migrations)
+}
+
+// MigrateGlobal applies migrations for the global database (shared data).
+func MigrateGlobal(db *sql.DB) error {
+	return applyMigrations(db, globalMigrations)
+}
+
+// MigrateCorp applies migrations for a per-corp database.
+func MigrateCorp(db *sql.DB) error {
+	return applyMigrations(db, corpMigrations)
+}
+
+func applyMigrations(db *sql.DB, migs []Migration) error {
+	// Create the schema_version table if not exists.
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (
+		version INTEGER PRIMARY KEY,
+		applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		return fmt.Errorf("create schema_version: %w", err)
+	}
+
+	current, err := currentVersion(db)
+	if err != nil {
+		return err
+	}
+
+	for _, m := range migs {
+		if m.Version <= current {
+			continue
+		}
+		slog.Info("applying migration", "version", m.Version)
+		if _, err := db.Exec(m.SQL); err != nil {
+			return fmt.Errorf("migration v%d: %w", m.Version, err)
+		}
+		if _, err := db.Exec("INSERT INTO schema_version (version) VALUES (?)", m.Version); err != nil {
+			return fmt.Errorf("record migration v%d: %w", m.Version, err)
+		}
+	}
+	return nil
+}
+
+func currentVersion(db *sql.DB) (int, error) {
+	var v int
+	err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&v)
+	if err != nil {
+		return 0, fmt.Errorf("query schema version: %w", err)
+	}
+	return v, nil
+}
+
+const ddlV1 = `
+-- Corps
+CREATE TABLE IF NOT EXISTS corps (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    mission     TEXT,
+    config      TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Departments
+CREATE TABLE IF NOT EXISTS departments (
+    id            TEXT PRIMARY KEY,
+    corp_id       TEXT NOT NULL REFERENCES corps(id),
+    name          TEXT NOT NULL,
+    description   TEXT,
+    head_agent_id TEXT,
+    created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Agents
+CREATE TABLE IF NOT EXISTS agents (
+    id            TEXT PRIMARY KEY,
+    corp_id       TEXT NOT NULL REFERENCES corps(id),
+    dept_id       TEXT REFERENCES departments(id),
+    name          TEXT NOT NULL,
+    role          TEXT NOT NULL,
+    level         TEXT NOT NULL CHECK(level IN ('CEO','VP','Manager','IC')),
+    reports_to    TEXT REFERENCES agents(id),
+    provider      TEXT NOT NULL DEFAULT 'claude',
+    model         TEXT NOT NULL,
+    workspace_dir TEXT,
+    config        TEXT NOT NULL,
+    permissions   TEXT,
+    status        TEXT NOT NULL DEFAULT 'idle' CHECK(status IN ('idle','thinking','speaking','working','reporting','offline')),
+    created_at    DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Tasks
+CREATE TABLE IF NOT EXISTS tasks (
+    id           TEXT PRIMARY KEY,
+    parent_id    TEXT REFERENCES tasks(id),
+    corp_id      TEXT NOT NULL REFERENCES corps(id),
+    title        TEXT NOT NULL,
+    description  TEXT,
+    assigned_to  TEXT REFERENCES agents(id),
+    created_by   TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'created',
+    priority     INTEGER DEFAULT 3 CHECK(priority BETWEEN 1 AND 5),
+    room_id      TEXT,
+    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    completed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_tasks_assigned ON tasks(assigned_to);
+
+-- Chatrooms
+CREATE TABLE IF NOT EXISTS chatrooms (
+    id          TEXT PRIMARY KEY,
+    corp_id     TEXT NOT NULL REFERENCES corps(id),
+    name        TEXT NOT NULL,
+    purpose     TEXT,
+    task_id     TEXT REFERENCES tasks(id),
+    phase       TEXT NOT NULL DEFAULT 'planning' CHECK(phase IN ('planning','execution','review')),
+    status      TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
+    created_by  TEXT NOT NULL,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    archived_at DATETIME
+);
+
+-- Messages
+CREATE TABLE IF NOT EXISTS messages (
+    id          TEXT PRIMARY KEY,
+    room_id     TEXT NOT NULL REFERENCES chatrooms(id),
+    sender_id   TEXT NOT NULL,
+    type        TEXT NOT NULL DEFAULT 'text',
+    content     TEXT NOT NULL,
+    metadata    TEXT,
+    reply_to    TEXT REFERENCES messages(id),
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
+
+-- Room members
+CREATE TABLE IF NOT EXISTS room_members (
+    room_id    TEXT NOT NULL REFERENCES chatrooms(id),
+    agent_id   TEXT NOT NULL REFERENCES agents(id),
+    joined_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    left_at    DATETIME,
+    PRIMARY KEY (room_id, agent_id, joined_at)
+);
+
+-- Artifacts
+CREATE TABLE IF NOT EXISTS artifacts (
+    id          TEXT PRIMARY KEY,
+    task_id     TEXT NOT NULL REFERENCES tasks(id),
+    type        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    agent_id    TEXT NOT NULL REFERENCES agents(id),
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Memories
+CREATE TABLE IF NOT EXISTS memories (
+    id          TEXT PRIMARY KEY,
+    scope       TEXT NOT NULL CHECK(scope IN ('agent','room','department','corp')),
+    owner_id    TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    importance  REAL DEFAULT 0.5 CHECK(importance BETWEEN 0.0 AND 1.0),
+    tags        TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    accessed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    expires_at  DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_memories_owner ON memories(owner_id, scope);
+CREATE INDEX IF NOT EXISTS idx_memories_importance ON memories(importance DESC);
+
+-- FTS5 for memory search
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    content,
+    category,
+    tags,
+    content=memories,
+    content_rowid=rowid
+);
+
+-- Triggers to keep FTS in sync
+CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+    INSERT INTO memories_fts(rowid, content, category, tags) VALUES (new.rowid, new.content, new.category, new.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, category, tags) VALUES ('delete', old.rowid, old.content, old.category, old.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, category, tags) VALUES ('delete', old.rowid, old.content, old.category, old.tags);
+    INSERT INTO memories_fts(rowid, content, category, tags) VALUES (new.rowid, new.content, new.category, new.tags);
+END;
+
+-- Audit logs
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id          TEXT PRIMARY KEY,
+    corp_id     TEXT NOT NULL REFERENCES corps(id),
+    agent_id    TEXT,
+    action      TEXT NOT NULL,
+    detail      TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_audit_corp ON audit_logs(corp_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_agent ON audit_logs(agent_id, created_at);
+
+-- Permission policies
+CREATE TABLE IF NOT EXISTS permission_policies (
+    id          TEXT PRIMARY KEY,
+    agent_id    TEXT NOT NULL REFERENCES agents(id),
+    resource    TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    effect      TEXT NOT NULL CHECK(effect IN ('allow','deny')),
+    conditions  TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_perms_agent ON permission_policies(agent_id);
+
+-- Provider configs
+CREATE TABLE IF NOT EXISTS provider_configs (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    type        TEXT NOT NULL,
+    config      TEXT NOT NULL,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+`
+
+const ddlV2 = `
+-- Artifact versions
+CREATE TABLE IF NOT EXISTS artifact_versions (
+    id          TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id),
+    version     INTEGER NOT NULL,
+    content     TEXT NOT NULL,
+    author_id   TEXT NOT NULL REFERENCES agents(id),
+    comment     TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_versions ON artifact_versions(artifact_id, version);
+
+-- Artifact reviews
+CREATE TABLE IF NOT EXISTS artifact_reviews (
+    id          TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id),
+    version     INTEGER NOT NULL,
+    reviewer_id TEXT NOT NULL REFERENCES agents(id),
+    status      TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+    feedback    TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_reviews ON artifact_reviews(artifact_id, version);
+`
+
+const ddlV3 = `
+-- Role templates
+CREATE TABLE IF NOT EXISTS role_templates (
+    id                     TEXT PRIMARY KEY,
+    corp_id                TEXT NOT NULL REFERENCES corps(id),
+    name                   TEXT NOT NULL,
+    display_name           TEXT NOT NULL,
+    level                  TEXT NOT NULL,
+    default_provider       TEXT NOT NULL DEFAULT 'claude',
+    default_model          TEXT NOT NULL DEFAULT 'claude-sonnet-4-20250514',
+    personality            TEXT,
+    skills                 TEXT,
+    system_prompt_template TEXT,
+    created_at             DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(corp_id, name)
+);
+
+-- Scheduler configs
+CREATE TABLE IF NOT EXISTS scheduler_configs (
+    id                  TEXT PRIMARY KEY,
+    corp_id             TEXT NOT NULL REFERENCES corps(id),
+    max_turns_per_room  INTEGER NOT NULL DEFAULT 50,
+    agent_think_timeout TEXT NOT NULL DEFAULT '120s',
+    idle_room_timeout   TEXT NOT NULL DEFAULT '30m',
+    default_strategy    TEXT NOT NULL DEFAULT 'round-robin',
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(corp_id)
+);
+`
+
+// ============================================================
+// Global DB DDL — shared data across all corps
+// ============================================================
+
+const ddlGlobalV1 = `
+-- Corps index (global registry of all corps)
+CREATE TABLE IF NOT EXISTS corps (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    mission     TEXT,
+    config      TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Role templates (shared across corps)
+CREATE TABLE IF NOT EXISTS role_templates (
+    id                     TEXT PRIMARY KEY,
+    corp_id                TEXT NOT NULL,
+    name                   TEXT NOT NULL,
+    display_name           TEXT NOT NULL,
+    level                  TEXT NOT NULL,
+    default_provider       TEXT NOT NULL DEFAULT 'claude',
+    default_model          TEXT NOT NULL DEFAULT 'claude-sonnet-4-20250514',
+    personality            TEXT,
+    skills                 TEXT,
+    system_prompt_template TEXT,
+    created_at             DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(corp_id, name)
+);
+
+-- Provider configs (shared)
+CREATE TABLE IF NOT EXISTS provider_configs (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    type        TEXT NOT NULL,
+    config      TEXT NOT NULL,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+`
+
+// ============================================================
+// Corp DB DDL — per-corp private data
+// ============================================================
+
+const ddlCorpV1 = `
+-- Departments
+CREATE TABLE IF NOT EXISTS departments (
+    id            TEXT PRIMARY KEY,
+    corp_id       TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    description   TEXT,
+    head_agent_id TEXT,
+    created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Agents
+CREATE TABLE IF NOT EXISTS agents (
+    id            TEXT PRIMARY KEY,
+    corp_id       TEXT NOT NULL,
+    dept_id       TEXT REFERENCES departments(id),
+    name          TEXT NOT NULL,
+    role          TEXT NOT NULL,
+    level         TEXT NOT NULL CHECK(level IN ('CEO','VP','Manager','IC')),
+    reports_to    TEXT REFERENCES agents(id),
+    provider      TEXT NOT NULL DEFAULT 'claude',
+    model         TEXT NOT NULL,
+    workspace_dir TEXT,
+    config        TEXT NOT NULL,
+    permissions   TEXT,
+    status        TEXT NOT NULL DEFAULT 'idle' CHECK(status IN ('idle','thinking','speaking','working','reporting','offline')),
+    created_at    DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Tasks
+CREATE TABLE IF NOT EXISTS tasks (
+    id           TEXT PRIMARY KEY,
+    parent_id    TEXT REFERENCES tasks(id),
+    corp_id      TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    description  TEXT,
+    assigned_to  TEXT REFERENCES agents(id),
+    created_by   TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'created',
+    priority     INTEGER DEFAULT 3 CHECK(priority BETWEEN 1 AND 5),
+    room_id      TEXT,
+    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    completed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_tasks_assigned ON tasks(assigned_to);
+
+-- Chatrooms
+CREATE TABLE IF NOT EXISTS chatrooms (
+    id          TEXT PRIMARY KEY,
+    corp_id     TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    purpose     TEXT,
+    task_id     TEXT REFERENCES tasks(id),
+    phase       TEXT NOT NULL DEFAULT 'planning' CHECK(phase IN ('planning','execution','review')),
+    status      TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
+    created_by  TEXT NOT NULL,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    archived_at DATETIME
+);
+
+-- Messages
+CREATE TABLE IF NOT EXISTS messages (
+    id          TEXT PRIMARY KEY,
+    room_id     TEXT NOT NULL REFERENCES chatrooms(id),
+    sender_id   TEXT NOT NULL,
+    type        TEXT NOT NULL DEFAULT 'text',
+    content     TEXT NOT NULL,
+    metadata    TEXT,
+    reply_to    TEXT REFERENCES messages(id),
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
+
+-- Room members
+CREATE TABLE IF NOT EXISTS room_members (
+    room_id    TEXT NOT NULL REFERENCES chatrooms(id),
+    agent_id   TEXT NOT NULL REFERENCES agents(id),
+    joined_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    left_at    DATETIME,
+    PRIMARY KEY (room_id, agent_id, joined_at)
+);
+
+-- Artifacts
+CREATE TABLE IF NOT EXISTS artifacts (
+    id          TEXT PRIMARY KEY,
+    task_id     TEXT NOT NULL REFERENCES tasks(id),
+    type        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    agent_id    TEXT NOT NULL REFERENCES agents(id),
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Memories
+CREATE TABLE IF NOT EXISTS memories (
+    id          TEXT PRIMARY KEY,
+    scope       TEXT NOT NULL CHECK(scope IN ('agent','room','department','corp')),
+    owner_id    TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    importance  REAL DEFAULT 0.5 CHECK(importance BETWEEN 0.0 AND 1.0),
+    tags        TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    accessed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    expires_at  DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_memories_owner ON memories(owner_id, scope);
+CREATE INDEX IF NOT EXISTS idx_memories_importance ON memories(importance DESC);
+
+-- FTS5 for memory search
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    content,
+    category,
+    tags,
+    content=memories,
+    content_rowid=rowid
+);
+
+-- Triggers to keep FTS in sync
+CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+    INSERT INTO memories_fts(rowid, content, category, tags) VALUES (new.rowid, new.content, new.category, new.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, category, tags) VALUES ('delete', old.rowid, old.content, old.category, old.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, category, tags) VALUES ('delete', old.rowid, old.content, old.category, old.tags);
+    INSERT INTO memories_fts(rowid, content, category, tags) VALUES (new.rowid, new.content, new.category, new.tags);
+END;
+
+-- Audit logs
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id          TEXT PRIMARY KEY,
+    corp_id     TEXT NOT NULL,
+    agent_id    TEXT,
+    action      TEXT NOT NULL,
+    detail      TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_audit_corp ON audit_logs(corp_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_agent ON audit_logs(agent_id, created_at);
+
+-- Permission policies
+CREATE TABLE IF NOT EXISTS permission_policies (
+    id          TEXT PRIMARY KEY,
+    agent_id    TEXT NOT NULL REFERENCES agents(id),
+    resource    TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    effect      TEXT NOT NULL CHECK(effect IN ('allow','deny')),
+    conditions  TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_perms_agent ON permission_policies(agent_id);
+
+-- Scheduler configs
+CREATE TABLE IF NOT EXISTS scheduler_configs (
+    id                  TEXT PRIMARY KEY,
+    corp_id             TEXT NOT NULL,
+    max_turns_per_room  INTEGER NOT NULL DEFAULT 50,
+    agent_think_timeout TEXT NOT NULL DEFAULT '120s',
+    idle_room_timeout   TEXT NOT NULL DEFAULT '30m',
+    default_strategy    TEXT NOT NULL DEFAULT 'round-robin',
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(corp_id)
+);
+`
+
+const ddlCorpV2 = `
+-- Artifact versions
+CREATE TABLE IF NOT EXISTS artifact_versions (
+    id          TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id),
+    version     INTEGER NOT NULL,
+    content     TEXT NOT NULL,
+    author_id   TEXT NOT NULL REFERENCES agents(id),
+    comment     TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_versions ON artifact_versions(artifact_id, version);
+
+-- Artifact reviews
+CREATE TABLE IF NOT EXISTS artifact_reviews (
+    id          TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id),
+    version     INTEGER NOT NULL,
+    reviewer_id TEXT NOT NULL REFERENCES agents(id),
+    status      TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+    feedback    TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_reviews ON artifact_reviews(artifact_id, version);
+`
+
+const ddlCorpV3 = `
+-- This is intentionally empty: role templates and scheduler configs
+-- are already handled in corp v1. Kept for version parity with the
+-- single-DB migration sequence.
+`
+
+const ddlCorpV4 = `
+-- Phase column already exists in ddlCorpV1.
+-- This migration kept for version parity; no schema changes needed.
+SELECT 1;
+`
+
+const ddlCorpV5 = `
+-- User read status per room (tracks last-read timestamp for unread badges).
+CREATE TABLE IF NOT EXISTS user_read_status (
+    room_id     TEXT NOT NULL REFERENCES chatrooms(id),
+    user_id     TEXT NOT NULL,
+    last_read_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (room_id, user_id)
+);
+
+-- FTS5 for message search
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    content,
+    content=messages,
+    content_rowid=rowid
+);
+
+-- Triggers to keep message FTS in sync
+CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+    INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+END;
+
+-- Backfill FTS for existing messages
+INSERT INTO messages_fts(rowid, content) SELECT rowid, content FROM messages;
+`
+
+const ddlCorpV6 = `
+-- social_edges: 社交关系图谱
+CREATE TABLE IF NOT EXISTS social_edges (
+    id          TEXT PRIMARY KEY,
+    from_id     TEXT NOT NULL,
+    to_id       TEXT NOT NULL,
+    edge_type   TEXT NOT NULL,
+    weight      REAL NOT NULL DEFAULT 0,
+    event_count INTEGER NOT NULL DEFAULT 1,
+    last_update TEXT NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(from_id, to_id, edge_type)
+);
+CREATE INDEX IF NOT EXISTS idx_social_edges_from ON social_edges(from_id);
+CREATE INDEX IF NOT EXISTS idx_social_edges_to   ON social_edges(to_id);
+
+-- topic_snapshots: 话题快照 (one per room, UNIQUE on room_id for upsert)
+CREATE TABLE IF NOT EXISTS topic_snapshots (
+    id          TEXT PRIMARY KEY,
+    room_id     TEXT NOT NULL UNIQUE,
+    summary     TEXT NOT NULL DEFAULT '',
+    keywords    TEXT NOT NULL DEFAULT '[]',
+    msg_count   INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_topic_snapshots_room ON topic_snapshots(room_id);
+
+-- Add participation_config column to agents table
+ALTER TABLE agents ADD COLUMN participation_config TEXT NOT NULL DEFAULT '{}';
+`
+
+const ddlCorpV7 = `
+-- decision_records: 感知决策记录（可观测性）
+CREATE TABLE IF NOT EXISTS decision_records (
+    id               TEXT PRIMARY KEY,
+    event_id         TEXT NOT NULL,
+    agent_id         TEXT NOT NULL,
+    room_id          TEXT NOT NULL,
+    graph_score      REAL NOT NULL DEFAULT 0,
+    semantic_score   REAL NOT NULL DEFAULT 0,
+    topic_score      REAL NOT NULL DEFAULT 0,
+    composite_score  REAL NOT NULL DEFAULT 0,
+    decision         TEXT NOT NULL,
+    monologue_action TEXT NOT NULL DEFAULT '',
+    final_action     TEXT NOT NULL,
+    reasoning        TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_decision_records_agent ON decision_records(agent_id);
+CREATE INDEX IF NOT EXISTS idx_decision_records_room  ON decision_records(room_id);
+CREATE INDEX IF NOT EXISTS idx_decision_records_event ON decision_records(event_id);
+`
+
+const ddlCorpV8 = `
+-- sandbox_zones: trusted directory zones per agent
+CREATE TABLE IF NOT EXISTS sandbox_zones (
+    id          TEXT PRIMARY KEY,
+    agent_id    TEXT NOT NULL,
+    zone_path   TEXT NOT NULL,
+    permissions INTEGER NOT NULL DEFAULT 3,
+    recursive   INTEGER NOT NULL DEFAULT 1,
+    description TEXT,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(agent_id, zone_path)
+);
+CREATE INDEX IF NOT EXISTS idx_sandbox_zones_agent ON sandbox_zones(agent_id);
+
+-- command_policies: per-agent command execution and network policies
+CREATE TABLE IF NOT EXISTS command_policies (
+    id              TEXT PRIMARY KEY,
+    agent_id        TEXT NOT NULL UNIQUE,
+    allow_safe      INTEGER NOT NULL DEFAULT 1,
+    allow_moderate  INTEGER NOT NULL DEFAULT 1,
+    allow_dangerous INTEGER NOT NULL DEFAULT 0,
+    denied_commands  TEXT DEFAULT '',
+    allowed_commands TEXT DEFAULT '',
+    allow_outbound  INTEGER NOT NULL DEFAULT 0,
+    allowed_hosts   TEXT DEFAULT '',
+    denied_hosts    TEXT DEFAULT '',
+    created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+`
+
+const ddlCorpV9 = `
+-- Add room_type to distinguish group chats from direct (1-on-1) conversations.
+ALTER TABLE chatrooms ADD COLUMN room_type TEXT NOT NULL DEFAULT 'group';
+
+-- Back-fill existing DM rooms created via FindOrCreateDM (name convention "dm:*")
+-- or frontend convention (purpose starts with "direct:").
+UPDATE chatrooms SET room_type = 'direct' WHERE name LIKE 'dm:%' OR purpose LIKE 'direct:%';
+`
+
+const ddlCorpV10 = `
+-- Add stream_output toggle to scheduler_configs (1 = streaming, 0 = whole-output).
+ALTER TABLE scheduler_configs ADD COLUMN stream_output INTEGER NOT NULL DEFAULT 1;
+`
+
+// ddlV11 adds category and max_count to role_templates (single-DB mode).
+const ddlV11 = `
+ALTER TABLE role_templates ADD COLUMN category TEXT NOT NULL DEFAULT 'engineering';
+ALTER TABLE role_templates ADD COLUMN max_count INTEGER NOT NULL DEFAULT 0;
+`
+
+// ddlGlobalV2 adds category and max_count to role_templates (global DB mode).
+const ddlGlobalV2 = `
+ALTER TABLE role_templates ADD COLUMN category TEXT NOT NULL DEFAULT 'engineering';
+ALTER TABLE role_templates ADD COLUMN max_count INTEGER NOT NULL DEFAULT 0;
+`
+
+// ddlGlobalV3 adds the encryption_keys table for API key encryption.
+const ddlGlobalV3 = `
+CREATE TABLE IF NOT EXISTS encryption_keys (
+    id          TEXT PRIMARY KEY,
+    public_key  TEXT NOT NULL,
+    private_key TEXT NOT NULL,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+`

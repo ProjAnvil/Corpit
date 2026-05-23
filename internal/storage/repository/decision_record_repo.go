@@ -1,0 +1,269 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// DecisionRecord represents a row in the decision_records table.
+type DecisionRecord struct {
+	ID              string
+	EventID         string
+	AgentID         string
+	RoomID          string
+	GraphScore      float64
+	SemanticScore   float64
+	TopicScore      float64
+	CompositeScore  float64
+	Decision        string // REPLY_NOW | CONSIDER | SILENCE
+	MonologueAction string // REPLY | SILENCE (only for CONSIDER)
+	FinalAction     string // REPLY | SILENCE
+	Reasoning       string
+	CreatedAt       time.Time
+}
+
+// DecisionRecordRepo provides CRUD for the decision_records table.
+type DecisionRecordRepo struct {
+	db *sql.DB
+}
+
+// DecisionRecordFilters contains optional filters for decision record queries.
+type DecisionRecordFilters struct {
+	AgentID  string
+	RoomID   string
+	Decision string
+	DateFrom *time.Time
+	DateTo   *time.Time
+}
+
+// DecisionRecordStats contains counts grouped by decision type.
+type DecisionRecordStats struct {
+	Total      int
+	ReplyNow   int
+	Consider   int
+	Silence    int
+	ByDecision map[string]int
+}
+
+// NewDecisionRecordRepo creates a new DecisionRecordRepo.
+func NewDecisionRecordRepo(db *sql.DB) *DecisionRecordRepo {
+	return &DecisionRecordRepo{db: db}
+}
+
+// Create inserts a new decision record.
+func (r *DecisionRecordRepo) Create(ctx context.Context, rec *DecisionRecord) error {
+	if rec.ID == "" {
+		rec.ID = NewID()
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO decision_records (id, event_id, agent_id, room_id,
+			graph_score, semantic_score, topic_score, composite_score,
+			decision, monologue_action, final_action, reasoning, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.EventID, rec.AgentID, rec.RoomID,
+		rec.GraphScore, rec.SemanticScore, rec.TopicScore, rec.CompositeScore,
+		rec.Decision, rec.MonologueAction, rec.FinalAction, rec.Reasoning, now,
+	)
+	if err != nil {
+		return fmt.Errorf("create decision record: %w", err)
+	}
+	return nil
+}
+
+// GetByID returns a single decision record by ID.
+func (r *DecisionRecordRepo) GetByID(ctx context.Context, id string) (*DecisionRecord, error) {
+	rec, err := scanDecisionRecord(r.db.QueryRowContext(ctx, `
+		SELECT id, event_id, agent_id, room_id,
+			graph_score, semantic_score, topic_score, composite_score,
+			decision, monologue_action, final_action, reasoning, created_at
+		FROM decision_records WHERE id = ?
+	`, id))
+	if err != nil {
+		return nil, fmt.Errorf("get decision record: %w", err)
+	}
+	return rec, nil
+}
+
+// List returns decision records using optional filters and cursor pagination.
+func (r *DecisionRecordRepo) List(ctx context.Context, filters DecisionRecordFilters, limit int, cursor string) ([]*DecisionRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	where, args := buildDecisionRecordWhere(filters)
+	if cursor != "" {
+		where = append(where, "id < ?")
+		args = append(args, cursor)
+	}
+
+	query := `
+		SELECT id, event_id, agent_id, room_id,
+			graph_score, semantic_score, topic_score, composite_score,
+			decision, monologue_action, final_action, reasoning, created_at
+		FROM decision_records`
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY id DESC LIMIT ?"
+	args = append(args, limit)
+
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list decision records: %w", err)
+	}
+	defer rows.Close()
+	return scanDecisionRecords(rows)
+}
+
+// CountByDecision returns aggregate counts grouped by decision value.
+func (r *DecisionRecordRepo) CountByDecision(ctx context.Context, filters DecisionRecordFilters) (*DecisionRecordStats, error) {
+	where, args := buildDecisionRecordWhere(filters)
+	query := `SELECT decision, COUNT(*) FROM decision_records`
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " GROUP BY decision"
+
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("count decision records: %w", err)
+	}
+	defer rows.Close()
+
+	stats := &DecisionRecordStats{ByDecision: map[string]int{}}
+	for rows.Next() {
+		var decision string
+		var count int
+		if err := rows.Scan(&decision, &count); err != nil {
+			return nil, fmt.Errorf("scan decision count: %w", err)
+		}
+		stats.ByDecision[decision] = count
+		stats.Total += count
+		switch decision {
+		case "REPLY_NOW":
+			stats.ReplyNow = count
+		case "CONSIDER":
+			stats.Consider = count
+		case "SILENCE":
+			stats.Silence = count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return stats, nil
+}
+
+// ListByAgent returns decision records for a given agent, ordered by creation time desc.
+func (r *DecisionRecordRepo) ListByAgent(ctx context.Context, agentID string, limit int) ([]*DecisionRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, event_id, agent_id, room_id,
+			graph_score, semantic_score, topic_score, composite_score,
+			decision, monologue_action, final_action, reasoning, created_at
+		FROM decision_records WHERE agent_id = ?
+		ORDER BY created_at DESC LIMIT ?
+	`, agentID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list decision records: %w", err)
+	}
+	defer rows.Close()
+	return scanDecisionRecords(rows)
+}
+
+// ListByRoom returns decision records for a given room, ordered by creation time desc.
+func (r *DecisionRecordRepo) ListByRoom(ctx context.Context, roomID string, limit int) ([]*DecisionRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, event_id, agent_id, room_id,
+			graph_score, semantic_score, topic_score, composite_score,
+			decision, monologue_action, final_action, reasoning, created_at
+		FROM decision_records WHERE room_id = ?
+		ORDER BY created_at DESC LIMIT ?
+	`, roomID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list decision records by room: %w", err)
+	}
+	defer rows.Close()
+	return scanDecisionRecords(rows)
+}
+
+// ListByEvent returns all decision records for a given event (trigger message).
+func (r *DecisionRecordRepo) ListByEvent(ctx context.Context, eventID string) ([]*DecisionRecord, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, event_id, agent_id, room_id,
+			graph_score, semantic_score, topic_score, composite_score,
+			decision, monologue_action, final_action, reasoning, created_at
+		FROM decision_records WHERE event_id = ?
+		ORDER BY created_at ASC
+	`, eventID)
+	if err != nil {
+		return nil, fmt.Errorf("list decision records by event: %w", err)
+	}
+	defer rows.Close()
+	return scanDecisionRecords(rows)
+}
+
+func scanDecisionRecords(rows *sql.Rows) ([]*DecisionRecord, error) {
+	var records []*DecisionRecord
+	for rows.Next() {
+		rec, err := scanDecisionRecord(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan decision record: %w", err)
+		}
+		records = append(records, rec)
+	}
+	return records, rows.Err()
+}
+
+type decisionRecordScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanDecisionRecord(scanner decisionRecordScanner) (*DecisionRecord, error) {
+	rec := &DecisionRecord{}
+	var createdAt string
+	if err := scanner.Scan(
+		&rec.ID, &rec.EventID, &rec.AgentID, &rec.RoomID,
+		&rec.GraphScore, &rec.SemanticScore, &rec.TopicScore, &rec.CompositeScore,
+		&rec.Decision, &rec.MonologueAction, &rec.FinalAction, &rec.Reasoning, &createdAt,
+	); err != nil {
+		return nil, err
+	}
+	rec.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+	return rec, nil
+}
+
+func buildDecisionRecordWhere(filters DecisionRecordFilters) ([]string, []any) {
+	where := make([]string, 0, 5)
+	args := make([]any, 0, 5)
+	if filters.AgentID != "" {
+		where = append(where, "agent_id = ?")
+		args = append(args, filters.AgentID)
+	}
+	if filters.RoomID != "" {
+		where = append(where, "room_id = ?")
+		args = append(args, filters.RoomID)
+	}
+	if filters.Decision != "" {
+		where = append(where, "decision = ?")
+		args = append(args, filters.Decision)
+	}
+	if filters.DateFrom != nil {
+		where = append(where, "created_at >= ?")
+		args = append(args, filters.DateFrom.UTC().Format(time.RFC3339))
+	}
+	if filters.DateTo != nil {
+		where = append(where, "created_at <= ?")
+		args = append(args, filters.DateTo.UTC().Format(time.RFC3339))
+	}
+	return where, args
+}

@@ -1,0 +1,740 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ProjAnvil/Corpit/internal/agent"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+)
+
+// EventDrivenScheduler manages room conversations using event-driven dispatch.
+// In planning phase it uses round-robin as a fallback; in execution and review
+// phases agents are only invoked when relevant events occur.
+type EventDrivenScheduler struct {
+	roomID       string
+	chatMgr      *ChatRoomManager
+	taskMgr      *TaskManager
+	registry     *AgentRegistry
+	eventBus     *EventBus
+	maxTurns     int
+	contextLimit int
+	turnCount    int
+
+	thinkTimeout time.Duration
+	idleTimeout  time.Duration
+	lastActivity time.Time
+
+	// Planning phase round-robin state
+	planningStrategy ScheduleStrategy
+
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	done       chan struct{}
+	subs       []Subscription
+	logger     *slog.Logger
+	corpLogger *slog.Logger // corp-level scheduler file log
+}
+
+// EventDrivenConfig holds configuration for the event-driven scheduler.
+type EventDrivenConfig struct {
+	MaxTurns         int
+	ContextLimit     int
+	PlanningStrategy ScheduleStrategy
+	ThinkTimeout     time.Duration
+	IdleTimeout      time.Duration
+}
+
+// DefaultEventDrivenConfig returns sensible defaults.
+func DefaultEventDrivenConfig() EventDrivenConfig {
+	return EventDrivenConfig{
+		MaxTurns:         50,
+		ContextLimit:     20,
+		PlanningStrategy: &PriorityRoundRobin{},
+		ThinkTimeout:     120 * time.Second,
+		IdleTimeout:      30 * time.Minute,
+	}
+}
+
+// NewEventDrivenScheduler creates an event-driven scheduler for a room.
+func NewEventDrivenScheduler(
+	roomID string,
+	cfg EventDrivenConfig,
+	chatMgr *ChatRoomManager,
+	taskMgr *TaskManager,
+	registry *AgentRegistry,
+	eventBus *EventBus,
+) *EventDrivenScheduler {
+	return &EventDrivenScheduler{
+		roomID:           roomID,
+		chatMgr:          chatMgr,
+		taskMgr:          taskMgr,
+		registry:         registry,
+		eventBus:         eventBus,
+		maxTurns:         cfg.MaxTurns,
+		contextLimit:     cfg.ContextLimit,
+		planningStrategy: cfg.PlanningStrategy,
+		thinkTimeout:     cfg.ThinkTimeout,
+		idleTimeout:      cfg.IdleTimeout,
+		lastActivity:     time.Now(),
+		done:             make(chan struct{}),
+		logger:           slog.With("component", "event_scheduler", "room", roomID),
+	}
+}
+
+// WithCorpLogger sets a corp-level file logger for persistent scheduler logs.
+func (s *EventDrivenScheduler) WithCorpLogger(l *slog.Logger) *EventDrivenScheduler {
+	s.corpLogger = l.With("component", "event_scheduler", "room", s.roomID)
+	return s
+}
+
+// logCorp writes to the corp-level scheduler log file if available.
+func (s *EventDrivenScheduler) logCorp(level slog.Level, msg string, args ...any) {
+	if s.corpLogger == nil {
+		return
+	}
+	switch level {
+	case slog.LevelDebug:
+		s.corpLogger.Debug(msg, args...)
+	case slog.LevelInfo:
+		s.corpLogger.Info(msg, args...)
+	case slog.LevelWarn:
+		s.corpLogger.Warn(msg, args...)
+	case slog.LevelError:
+		s.corpLogger.Error(msg, args...)
+	}
+}
+
+// Start subscribes to relevant events and begins the scheduler.
+func (s *EventDrivenScheduler) Start(ctx context.Context) {
+	ctx, s.cancel = context.WithCancel(ctx)
+
+	// Subscribe to events that can trigger agent invocations
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, s.onRoomMessage))
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventTaskAssigned, s.onTaskAssigned))
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventTaskDepResolved, s.onDependencyResolved))
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventAgentWorkDone, s.onAgentWorkDone))
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomPhaseChanged, s.onPhaseChanged))
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventAgentJoinedRoom, s.onAgentJoined))
+
+	// Start idle timeout monitor
+	go s.idleMonitor(ctx)
+
+	s.logger.Info("event-driven scheduler started")
+	s.logCorp(slog.LevelInfo, "started")
+}
+
+// Stop gracefully shuts down the scheduler.
+func (s *EventDrivenScheduler) Stop() {
+	for _, sub := range s.subs {
+		s.eventBus.Unsubscribe(sub)
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	close(s.done)
+	s.logger.Info("event-driven scheduler stopped")
+	s.logCorp(slog.LevelInfo, "stopped", "turns", s.turnCount)
+}
+
+// Done returns a channel closed when the scheduler finishes.
+func (s *EventDrivenScheduler) Done() <-chan struct{} {
+	return s.done
+}
+
+// TurnCount returns the number of turns completed.
+func (s *EventDrivenScheduler) TurnCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnCount
+}
+
+// --- Event Handlers ---
+
+func (s *EventDrivenScheduler) onRoomMessage(evt Event) {
+	if evt.RoomID != s.roomID {
+		return
+	}
+	msg, ok := evt.Data.(*repository.Message)
+	if !ok {
+		return
+	}
+	// Don't react to system messages or our own agent responses
+	if msg.SenderID == "system" {
+		return
+	}
+
+	s.mu.Lock()
+	s.lastActivity = time.Now()
+	s.mu.Unlock()
+
+	ctx := context.Background()
+	phase, err := s.chatMgr.GetRoomPhase(ctx, s.roomID)
+	if err != nil {
+		s.logger.Error("failed to get room phase", "error", err)
+		return
+	}
+
+	switch phase {
+	case repository.RoomPhasePlanning:
+		// In planning, use round-robin strategy for discussion
+		s.handlePlanningMessage(ctx, msg)
+	case repository.RoomPhaseExecution:
+		// In execution, only respond to @mentions or human messages
+		s.handleExecutionMessage(ctx, msg)
+	case repository.RoomPhaseReview:
+		// In review, only trigger reviewer agents
+		s.handleReviewMessage(ctx, msg)
+	}
+}
+
+func (s *EventDrivenScheduler) onTaskAssigned(evt Event) {
+	data, ok := evt.Data.(map[string]string)
+	if !ok {
+		return
+	}
+	agentID := data["agent_id"]
+	taskID := data["task_id"]
+	if agentID == "" || taskID == "" {
+		return
+	}
+
+	// Check if this task is associated with our room
+	ctx := context.Background()
+	task, err := s.taskMgr.GetTask(ctx, taskID)
+	if err != nil || task.RoomID != s.roomID {
+		return
+	}
+
+	s.logger.Info("task assigned to agent in room", "agent", agentID, "task", taskID)
+	s.logCorp(slog.LevelInfo, "task_assigned", "agent", agentID, "task", taskID)
+
+	// In execution phase, trigger agent to start working
+	phase, _ := s.chatMgr.GetRoomPhase(ctx, s.roomID)
+	if phase == repository.RoomPhaseExecution {
+		go s.triggerAgentWork(ctx, agentID, task)
+	}
+}
+
+func (s *EventDrivenScheduler) onDependencyResolved(evt Event) {
+	if evt.RoomID != s.roomID {
+		return
+	}
+	data, ok := evt.Data.(map[string]string)
+	if !ok {
+		return
+	}
+	agentID := data["agent_id"]
+	if agentID == "" {
+		return
+	}
+
+	ctx := context.Background()
+	s.logger.Info("dependency resolved, triggering agent", "agent", agentID)
+	s.logCorp(slog.LevelInfo, "dependency_resolved", "agent", agentID)
+
+	// Find the agent's pending task and trigger work
+	tasks, err := s.taskMgr.ListTasksByAssignee(ctx, agentID)
+	if err != nil {
+		return
+	}
+	for _, task := range tasks {
+		if task.RoomID == s.roomID && task.Status == repository.TaskStatusAssigned {
+			go s.triggerAgentWork(ctx, agentID, task)
+			break
+		}
+	}
+}
+
+func (s *EventDrivenScheduler) onAgentWorkDone(evt Event) {
+	if evt.RoomID != s.roomID {
+		return
+	}
+	data, ok := evt.Data.(map[string]string)
+	if !ok {
+		return
+	}
+	agentID := data["agent_id"]
+	report := data["report"]
+
+	if agentID == "" || report == "" {
+		return
+	}
+
+	ctx := context.Background()
+	s.logger.Info("agent work completed, posting report", "agent", agentID)
+	s.logCorp(slog.LevelInfo, "agent_work_done", "agent", agentID, "report_len", len(report))
+
+	// Post the work report to the room
+	_, err := s.chatMgr.SendMessage(ctx, s.roomID, agentID, report, repository.MessageTypeText)
+	if err != nil {
+		s.logger.Error("failed to post work report", "agent", agentID, "error", err)
+	}
+
+	s.mu.Lock()
+	s.turnCount++
+	s.mu.Unlock()
+}
+
+func (s *EventDrivenScheduler) onPhaseChanged(evt Event) {
+	if evt.RoomID != s.roomID {
+		return
+	}
+	data, ok := evt.Data.(map[string]string)
+	if !ok {
+		return
+	}
+	newPhase := data["to"]
+	s.logger.Info("room phase changed", "new_phase", newPhase)
+	s.logCorp(slog.LevelInfo, "phase_changed", "phase", newPhase)
+
+	if newPhase == string(repository.RoomPhaseExecution) {
+		// Trigger all assigned agents to start working
+		go s.triggerAllAssignedAgents()
+	}
+}
+
+// onAgentJoined triggers the newly joined agent to introduce themselves during
+// the planning phase. In execution/review phases the join is noted but the agent
+// is not auto-invoked to avoid disrupting ongoing work.
+func (s *EventDrivenScheduler) onAgentJoined(evt Event) {
+	if evt.RoomID != s.roomID {
+		return
+	}
+	agentID := evt.AgentID
+	if agentID == "" {
+		return
+	}
+
+	s.mu.Lock()
+	s.lastActivity = time.Now()
+	s.mu.Unlock()
+
+	ctx := context.Background()
+	phase, err := s.chatMgr.GetRoomPhase(ctx, s.roomID)
+	if err != nil {
+		return
+	}
+
+	// Only auto-invoke during planning phase
+	if phase != repository.RoomPhasePlanning {
+		return
+	}
+
+	if s.checkTermination() {
+		return
+	}
+
+	s.logger.Info("agent joined, triggering introduction", "agent", agentID)
+	go func() {
+		if err := s.invokeAgent(context.Background(), agentID); err != nil {
+			s.logger.Error("agent join invocation failed", "agent", agentID, "error", err)
+		}
+	}()
+}
+
+// --- Phase-specific message handling ---
+
+func (s *EventDrivenScheduler) handlePlanningMessage(ctx context.Context, msg *repository.Message) {
+	if s.checkTermination() {
+		return
+	}
+
+	// Only invoke all agents for human messages; agent replies should
+	// not re-trigger a full round of invocations.
+	if _, isAgent := s.registry.Get(msg.SenderID); isAgent {
+		return
+	}
+
+	members, err := s.chatMgr.ListMembers(ctx, s.roomID)
+	if err != nil || len(members) == 0 {
+		s.logger.Warn("no members to invoke", "room", s.roomID, "error", err)
+		s.logCorp(slog.LevelWarn, "no_members", "room", s.roomID)
+		return
+	}
+
+	// Invoke all member agents concurrently (excluding the sender).
+	invoked := 0
+	for _, member := range members {
+		if member.AgentID == msg.SenderID {
+			continue
+		}
+		// Skip agents that are already thinking to avoid redundant invocations.
+		if rt, ok := s.registry.Get(member.AgentID); ok && rt.GetStatus() == agent.StatusThinking {
+			s.logger.Debug("skipping busy agent", "agent", member.AgentID)
+			s.logCorp(slog.LevelDebug, "skip_busy_agent", "agent", member.AgentID)
+			continue
+		}
+		invoked++
+		go func(agentID string) {
+			if err := s.invokeAgent(context.Background(), agentID); err != nil {
+				s.logger.Error("agent invocation failed", "agent", agentID, "error", err)
+			}
+		}(member.AgentID)
+	}
+	s.logCorp(slog.LevelInfo, "planning_invoke",
+		"members", len(members), "invoked", invoked, "sender", msg.SenderID)
+}
+
+func (s *EventDrivenScheduler) handleExecutionMessage(ctx context.Context, msg *repository.Message) {
+	if s.checkTermination() {
+		return
+	}
+
+	// Only respond to @mentions or user messages during execution
+	if msg.SenderID == "user" {
+		// Human message: invoke the most relevant agent
+		members, err := s.chatMgr.ListMembers(ctx, s.roomID)
+		if err != nil || len(members) == 0 {
+			return
+		}
+		// Use planning strategy to pick someone to respond to human
+		room, _ := s.chatMgr.GetRoom(ctx, s.roomID)
+		nextAgent, err := s.planningStrategy.NextSpeaker(ctx, room, members, msg, s.registry)
+		if err != nil || nextAgent == "" {
+			return
+		}
+		go func() {
+			if err := s.invokeAgent(context.Background(), nextAgent); err != nil {
+				s.logger.Error("agent invocation failed", "agent", nextAgent, "error", err)
+			}
+		}()
+		return
+	}
+
+	// Check for @mentions
+	mentionedAgents := s.extractMentions(ctx, msg.Content)
+	for _, agentID := range mentionedAgents {
+		aid := agentID
+		go func() {
+			if err := s.invokeAgent(context.Background(), aid); err != nil {
+				s.logger.Error("mentioned agent invocation failed", "agent", aid, "error", err)
+			}
+		}()
+	}
+}
+
+func (s *EventDrivenScheduler) handleReviewMessage(ctx context.Context, msg *repository.Message) {
+	if s.checkTermination() {
+		return
+	}
+
+	// In review, similar to execution: respond to @mentions and user input
+	if msg.SenderID == "user" {
+		members, err := s.chatMgr.ListMembers(ctx, s.roomID)
+		if err != nil || len(members) == 0 {
+			return
+		}
+		// Pick the highest-ranking member to respond
+		room, _ := s.chatMgr.GetRoom(ctx, s.roomID)
+		nextAgent, err := s.planningStrategy.NextSpeaker(ctx, room, members, msg, s.registry)
+		if err != nil || nextAgent == "" {
+			return
+		}
+		go func() {
+			if err := s.invokeAgent(context.Background(), nextAgent); err != nil {
+				s.logger.Error("reviewer invocation failed", "agent", nextAgent, "error", err)
+			}
+		}()
+		return
+	}
+
+	mentionedAgents := s.extractMentions(ctx, msg.Content)
+	for _, agentID := range mentionedAgents {
+		aid := agentID
+		go func() {
+			if err := s.invokeAgent(context.Background(), aid); err != nil {
+				s.logger.Error("mentioned agent invocation failed", "agent", aid, "error", err)
+			}
+		}()
+	}
+}
+
+// --- Core operations ---
+
+func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) (retErr error) {
+	rt, ok := s.registry.Get(agentID)
+	if !ok {
+		return fmt.Errorf("agent not found in registry: %s", agentID)
+	}
+
+	contextPrompt, err := s.buildContextPrompt(ctx, agentID)
+	if err != nil {
+		return fmt.Errorf("build context: %w", err)
+	}
+
+	rt.SetStatus(agent.StatusThinking)
+	rt.ResetToolMessageSent()
+	rt.WithCurrentRoom(s.roomID)
+	s.eventBus.Publish(Event{
+		Type:    EventAgentStatusChange,
+		AgentID: agentID,
+		Data:    agent.StatusThinking,
+	})
+	s.eventBus.Publish(Event{
+		Type:    EventAgentThinking,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
+	})
+
+	// publishIdle notifies the frontend that this agent is no longer thinking.
+	// Using defer guarantees cleanup even on panic.
+	idlePublished := false
+	publishIdle := func() {
+		if idlePublished {
+			return
+		}
+		idlePublished = true
+		rt.SetStatus(agent.StatusIdle)
+		s.eventBus.Publish(Event{
+			Type:    EventAgentStatusChange,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data:    agent.StatusIdle,
+		})
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("panic in invokeAgent", "agent", agentID, "panic", r)
+			s.logCorp(slog.LevelError, "invoke_panic", "agent", agentID, "panic", fmt.Sprintf("%v", r))
+			retErr = fmt.Errorf("invokeAgent panic: %v", r)
+		}
+		publishIdle()
+	}()
+
+	chatCtx := ctx
+	if s.thinkTimeout > 0 {
+		var cancel context.CancelFunc
+		chatCtx, cancel = context.WithTimeout(ctx, s.thinkTimeout)
+		defer cancel()
+	}
+
+	s.logCorp(slog.LevelInfo, "invoking_agent", "agent", agentID, "prompt_len", len(contextPrompt))
+	chatStart := time.Now()
+	response, err := rt.Chat(chatCtx, contextPrompt)
+	chatElapsed := time.Since(chatStart)
+	if err != nil {
+		s.logger.Error("agent chat failed", "agent", agentID, "error", err)
+		s.logCorp(slog.LevelError, "agent_chat_error", "agent", agentID, "elapsed_ms", chatElapsed.Milliseconds(), "error", err.Error())
+		return fmt.Errorf("agent chat: %w", err)
+	}
+
+	// Detect pass signal — agent has nothing to add; suppress message.
+	// In direct (1-on-1) rooms, PASS is never allowed; strip the token if present.
+	isDirect := s.chatMgr.IsDirectRoom(ctx, s.roomID)
+	if IsPassResponse(response) {
+		if isDirect {
+			// Strip the [PASS] token so we don't swallow the reply in DMs.
+			response = stripPassToken(response)
+			if response == "" {
+				// Agent only said [PASS] with no content — should not happen in DMs
+				// but as a safety net we log and return.
+				s.logger.Warn("agent returned bare PASS in direct room, suppressing", "agent", agentID)
+				return nil
+			}
+		} else {
+			s.logger.Info("agent passed", "agent", agentID)
+			s.logCorp(slog.LevelInfo, "agent_passed", "agent", agentID, "elapsed_ms", chatElapsed.Milliseconds())
+			s.eventBus.Publish(Event{
+				Type:    EventAgentPassed,
+				RoomID:  s.roomID,
+				AgentID: agentID,
+				Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
+			})
+			return nil
+		}
+	}
+
+	// Only post response if the agent didn't already send a message via a tool
+	if response != "" && !rt.DidSendToolMessage() {
+		_, err = s.chatMgr.SendMessage(ctx, s.roomID, agentID, response, repository.MessageTypeText)
+		if err != nil {
+			return fmt.Errorf("post response: %w", err)
+		}
+	}
+	s.logCorp(slog.LevelInfo, "agent_responded",
+		"agent", agentID,
+		"elapsed_ms", chatElapsed.Milliseconds(),
+		"response_len", len(response),
+		"tool_msg_sent", rt.DidSendToolMessage())
+
+	s.mu.Lock()
+	s.turnCount++
+	s.lastActivity = time.Now()
+	s.mu.Unlock()
+
+	return nil
+}
+
+func (s *EventDrivenScheduler) triggerAgentWork(ctx context.Context, agentID string, task *repository.Task) {
+	rt, ok := s.registry.Get(agentID)
+	if !ok {
+		s.logger.Error("agent not found for work", "agent", agentID)
+		return
+	}
+
+	s.logger.Info("triggering agent work", "agent", agentID, "task", task.Title)
+	s.logCorp(slog.LevelInfo, "trigger_work", "agent", agentID, "task", task.Title, "task_id", task.ID)
+
+	report, err := rt.WorkOnTask(ctx, task.ID, task.Title, task.Description)
+	if err != nil {
+		s.logger.Error("agent work failed", "agent", agentID, "error", err)
+		report = fmt.Sprintf("I encountered an error while working on '%s': %v", task.Title, err)
+	}
+
+	rt.SetStatus(agent.StatusIdle)
+
+	// Publish work done event — the onAgentWorkDone handler will post to room
+	s.eventBus.Publish(Event{
+		Type:    EventAgentWorkDone,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data:    map[string]string{"agent_id": agentID, "report": report, "task_id": task.ID},
+	})
+}
+
+func (s *EventDrivenScheduler) triggerAllAssignedAgents() {
+	ctx := context.Background()
+	members, err := s.chatMgr.ListMembers(ctx, s.roomID)
+	if err != nil {
+		return
+	}
+
+	for _, m := range members {
+		tasks, err := s.taskMgr.ListTasksByAssignee(ctx, m.AgentID)
+		if err != nil {
+			continue
+		}
+		for _, task := range tasks {
+			if task.RoomID == s.roomID && (task.Status == repository.TaskStatusAssigned || task.Status == repository.TaskStatusInProgress) {
+				t := task
+				aid := m.AgentID
+				go s.triggerAgentWork(ctx, aid, t)
+				break // one task per agent at a time
+			}
+		}
+	}
+}
+
+func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID string) (string, error) {
+	msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, s.contextLimit)
+	if err != nil {
+		return "", fmt.Errorf("get messages: %w", err)
+	}
+
+	phase, _ := s.chatMgr.GetRoomPhase(ctx, s.roomID)
+
+	var sb strings.Builder
+
+	// Inject current room context so the agent knows where it is
+	room, _ := s.chatMgr.GetRoom(ctx, s.roomID)
+	isDirect := room != nil && room.IsDirect()
+	if room != nil {
+		sb.WriteString(fmt.Sprintf("[Current Room: \"%s\" (ID: %s)]\n", room.Name, room.ID))
+		if room.Purpose != "" {
+			sb.WriteString(fmt.Sprintf("[Room Purpose: %s]\n", room.Purpose))
+		}
+		sb.WriteString("\n")
+	}
+
+	if isDirect {
+		sb.WriteString("[Direct Conversation]\n\n")
+	} else {
+		sb.WriteString(fmt.Sprintf("[Chat Room Conversation — Phase: %s]\n\n", phase))
+	}
+
+	for _, msg := range msgs {
+		if msg.Type == repository.MessageTypeSystem {
+			sb.WriteString(fmt.Sprintf("[SYSTEM] %s\n", msg.Content))
+		} else {
+			senderName := msg.SenderID
+			if ag, err := s.chatMgr.agentRepo.GetByID(ctx, msg.SenderID); err == nil {
+				senderName = ag.Name
+			} else if msg.SenderID == "human" {
+				senderName = "Human (CEO/Observer)"
+			}
+			sb.WriteString(fmt.Sprintf("[%s] %s\n", senderName, msg.Content))
+		}
+	}
+
+	sb.WriteString("\n---\n")
+	if isDirect {
+		sb.WriteString("This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n")
+	} else {
+		sb.WriteString("Respond to the conversation above as yourself. Keep your response focused and relevant.\n")
+		sb.WriteString("If you have nothing new or meaningful to add \u2014 for example, the topic has been fully discussed, ")
+		sb.WriteString("a consensus has been reached, or your expertise is not relevant \u2014 respond with exactly: [PASS]\n")
+		sb.WriteString("Do NOT repeat what others already said. Do NOT add filler like \"I agree\" unless you have a substantive point.")
+	}
+	return sb.String(), nil
+}
+
+var edsMentionRegex = regexp.MustCompile(`@(\w+)`)
+
+func (s *EventDrivenScheduler) extractMentions(ctx context.Context, content string) []string {
+	matches := edsMentionRegex.FindAllStringSubmatch(content, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+
+	var agentIDs []string
+	for _, match := range matches {
+		name := match[1]
+		for _, rt := range s.registry.List() {
+			if strings.EqualFold(rt.Profile.Name, name) {
+				agentIDs = append(agentIDs, rt.Profile.ID)
+			}
+		}
+	}
+	return agentIDs
+}
+
+func (s *EventDrivenScheduler) checkTermination() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.turnCount >= s.maxTurns {
+		s.logger.Info("conversation ended", "reason", TermMaxTurns, "turns", s.turnCount)
+		s.eventBus.PublishAsync(Event{
+			Type:   EventConversationDone,
+			RoomID: s.roomID,
+			Data:   TermMaxTurns,
+		})
+		return true
+	}
+	return false
+}
+
+func (s *EventDrivenScheduler) idleMonitor(ctx context.Context) {
+	if s.idleTimeout <= 0 {
+		return
+	}
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			idle := time.Since(s.lastActivity) > s.idleTimeout
+			s.mu.Unlock()
+			if idle {
+				s.logger.Info("conversation ended", "reason", "idle_timeout")
+				s.eventBus.Publish(Event{
+					Type:   EventConversationDone,
+					RoomID: s.roomID,
+					Data:   TermNoMoreInput,
+				})
+				return
+			}
+		}
+	}
+}

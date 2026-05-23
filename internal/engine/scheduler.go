@@ -1,0 +1,607 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ProjAnvil/Corpit/internal/agent"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+)
+
+// ScheduleStrategy decides which agent speaks next in a room.
+type ScheduleStrategy interface {
+	NextSpeaker(ctx context.Context, room *repository.ChatRoom, members []*repository.RoomMember, lastMsg *repository.Message, registry *AgentRegistry) (agentID string, err error)
+}
+
+// TerminationReason explains why a conversation ended.
+type TerminationReason string
+
+const (
+	TermMaxTurns    TerminationReason = "max_turns"
+	TermNoMoreInput TerminationReason = "no_more_input"
+	TermHumanStop   TerminationReason = "human_stop"
+	TermTaskDone    TerminationReason = "task_done"
+	TermAllPassed   TerminationReason = "all_passed"
+)
+
+// PassSignal is the token an agent returns when it has nothing to contribute.
+// The scheduler detects this, suppresses the message, and tracks consecutive passes.
+const PassSignal = "[PASS]"
+
+// RoomScheduler manages the conversation loop for a single room.
+type RoomScheduler struct {
+	roomID       string
+	strategy     ScheduleStrategy
+	chatMgr      *ChatRoomManager
+	registry     *AgentRegistry
+	eventBus     *EventBus
+	maxTurns     int
+	contextLimit int // max messages for context injection
+	turnCount    int
+
+	thinkTimeout time.Duration // per-agent think timeout
+	idleTimeout  time.Duration // idle room auto-stop
+	lastActivity time.Time     // timestamp of last message
+
+	cancel            context.CancelFunc
+	mu                sync.Mutex
+	paused            bool
+	done              chan struct{}
+	logger            *slog.Logger
+	corpLogger        *slog.Logger    // corp-level scheduler file log
+	consecutivePasses int             // resets to 0 when an agent actually speaks
+	mutedAgents       map[string]bool // agents skipped during scheduling
+}
+
+// RoomConversationConfig holds per-room scheduler settings.
+type RoomConversationConfig struct {
+	MaxTurns     int
+	ContextLimit int
+	Strategy     ScheduleStrategy
+	ThinkTimeout time.Duration
+	IdleTimeout  time.Duration
+}
+
+// DefaultConversationConfig returns sensible defaults.
+func DefaultConversationConfig() RoomConversationConfig {
+	return RoomConversationConfig{
+		MaxTurns:     50,
+		ContextLimit: 20,
+		Strategy:     &PriorityRoundRobin{},
+		ThinkTimeout: 120 * time.Second,
+		IdleTimeout:  30 * time.Minute,
+	}
+}
+
+// NewRoomScheduler creates a scheduler for a specific room.
+func NewRoomScheduler(
+	roomID string,
+	cfg RoomConversationConfig,
+	chatMgr *ChatRoomManager,
+	registry *AgentRegistry,
+	eventBus *EventBus,
+) *RoomScheduler {
+	return &RoomScheduler{
+		roomID:       roomID,
+		strategy:     cfg.Strategy,
+		chatMgr:      chatMgr,
+		registry:     registry,
+		eventBus:     eventBus,
+		maxTurns:     cfg.MaxTurns,
+		contextLimit: cfg.ContextLimit,
+		thinkTimeout: cfg.ThinkTimeout,
+		idleTimeout:  cfg.IdleTimeout,
+		lastActivity: time.Now(),
+		done:         make(chan struct{}),
+		logger:       slog.With("component", "scheduler", "room", roomID),
+		mutedAgents:  make(map[string]bool),
+	}
+}
+
+// WithCorpLogger sets a corp-level file logger for persistent scheduler logs.
+func (s *RoomScheduler) WithCorpLogger(l *slog.Logger) *RoomScheduler {
+	s.corpLogger = l.With("component", "room_scheduler", "room", s.roomID)
+	return s
+}
+
+// logCorp writes to the corp-level scheduler log file if available.
+func (s *RoomScheduler) logCorp(level slog.Level, msg string, args ...any) {
+	if s.corpLogger == nil {
+		return
+	}
+	switch level {
+	case slog.LevelDebug:
+		s.corpLogger.Debug(msg, args...)
+	case slog.LevelInfo:
+		s.corpLogger.Info(msg, args...)
+	case slog.LevelWarn:
+		s.corpLogger.Warn(msg, args...)
+	case slog.LevelError:
+		s.corpLogger.Error(msg, args...)
+	}
+}
+
+// Start begins the conversation loop in a goroutine. The initial message triggers the first response.
+func (s *RoomScheduler) Start(ctx context.Context) {
+	ctx, s.cancel = context.WithCancel(ctx)
+	go s.loop(ctx)
+}
+
+// Stop gracefully stops the scheduler.
+func (s *RoomScheduler) Stop() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	<-s.done
+}
+
+// Pause pauses the conversation.
+func (s *RoomScheduler) Pause() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = true
+	s.logger.Info("conversation paused")
+}
+
+// Resume resumes the conversation.
+func (s *RoomScheduler) Resume() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = false
+	s.logger.Info("conversation resumed")
+}
+
+// IsPaused returns whether the scheduler is paused.
+func (s *RoomScheduler) IsPaused() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.paused
+}
+
+// Mute prevents an agent from being selected as next speaker.
+func (s *RoomScheduler) Mute(agentID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mutedAgents[agentID] = true
+	s.logger.Info("agent muted", "agent", agentID)
+}
+
+// Unmute re-enables an agent for scheduling.
+func (s *RoomScheduler) Unmute(agentID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.mutedAgents, agentID)
+	s.logger.Info("agent unmuted", "agent", agentID)
+}
+
+// IsMuted returns whether an agent is muted.
+func (s *RoomScheduler) IsMuted(agentID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mutedAgents[agentID]
+}
+
+// TurnCount returns the number of turns completed.
+func (s *RoomScheduler) TurnCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnCount
+}
+
+// Done returns a channel that is closed when the scheduler finishes.
+func (s *RoomScheduler) Done() <-chan struct{} {
+	return s.done
+}
+
+func (s *RoomScheduler) loop(ctx context.Context) {
+	defer close(s.done)
+	s.logger.Info("conversation loop started")
+	s.logCorp(slog.LevelInfo, "loop_started", "max_turns", s.maxTurns, "context_limit", s.contextLimit)
+
+	for {
+		select {
+		case <-ctx.Done():
+			s.logger.Info("conversation stopped", "reason", "context_cancelled")
+			s.logCorp(slog.LevelInfo, "loop_stopped", "reason", "context_cancelled", "turns", s.turnCount)
+			return
+		default:
+		}
+
+		// Check if paused
+		s.mu.Lock()
+		paused := s.paused
+		s.mu.Unlock()
+		if paused {
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+
+		// Check idle timeout
+		s.mu.Lock()
+		if s.idleTimeout > 0 && time.Since(s.lastActivity) > s.idleTimeout {
+			s.mu.Unlock()
+			s.logger.Info("conversation ended", "reason", "idle_timeout")
+			s.logCorp(slog.LevelInfo, "loop_stopped", "reason", "idle_timeout", "turns", s.turnCount)
+			s.eventBus.Publish(Event{
+				Type:   EventConversationDone,
+				RoomID: s.roomID,
+				Data:   TermNoMoreInput,
+			})
+			return
+		}
+		s.mu.Unlock()
+
+		// Check max turns
+		s.mu.Lock()
+		if s.turnCount >= s.maxTurns {
+			s.mu.Unlock()
+			s.logger.Info("conversation ended", "reason", TermMaxTurns, "turns", s.turnCount)
+			s.logCorp(slog.LevelInfo, "loop_stopped", "reason", string(TermMaxTurns), "turns", s.turnCount)
+			s.eventBus.Publish(Event{
+				Type:   EventConversationDone,
+				RoomID: s.roomID,
+				Data:   TermMaxTurns,
+			})
+			return
+		}
+		s.mu.Unlock()
+
+		// Get room and members
+		room, err := s.chatMgr.GetRoom(ctx, s.roomID)
+		if err != nil {
+			s.logger.Error("failed to get room", "error", err)
+			return
+		}
+
+		members, err := s.chatMgr.ListMembers(ctx, s.roomID)
+		if err != nil {
+			s.logger.Error("failed to list members", "error", err)
+			return
+		}
+
+		// Filter out muted agents
+		s.mu.Lock()
+		var activeMembers []*repository.RoomMember
+		for _, m := range members {
+			if !s.mutedAgents[m.AgentID] {
+				activeMembers = append(activeMembers, m)
+			}
+		}
+		s.mu.Unlock()
+
+		if len(activeMembers) == 0 {
+			s.logger.Info("conversation ended", "reason", "no_members")
+			return
+		}
+
+		// Get last message
+		msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, 1)
+		if err != nil || len(msgs) == 0 {
+			// No messages yet; wait for initial message
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		lastMsg := msgs[len(msgs)-1]
+
+		// Skip if last message is from system and no agent messages yet
+		if lastMsg.Type == repository.MessageTypeSystem {
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+
+		// Determine next speaker
+		nextAgent, err := s.strategy.NextSpeaker(ctx, room, activeMembers, lastMsg, s.registry)
+		if err != nil {
+			s.logger.Error("failed to determine next speaker", "error", err)
+			s.logCorp(slog.LevelError, "speaker_selection_failed", "error", err.Error())
+			time.Sleep(1 * time.Second)
+			continue
+		}
+		if nextAgent == "" {
+			s.logger.Info("conversation ended", "reason", TermNoMoreInput)
+			s.logCorp(slog.LevelInfo, "loop_stopped", "reason", string(TermNoMoreInput), "turns", s.turnCount)
+			s.eventBus.Publish(Event{
+				Type:   EventConversationDone,
+				RoomID: s.roomID,
+				Data:   TermNoMoreInput,
+			})
+			return
+		}
+
+		// Build context and invoke agent
+		s.logCorp(slog.LevelInfo, "invoking_agent",
+			"agent", nextAgent,
+			"turn", s.turnCount+1,
+			"active_members", len(activeMembers),
+			"last_sender", lastMsg.SenderID)
+		passed, err := s.invokeAgentWithPass(ctx, nextAgent)
+		if err != nil {
+			s.logger.Error("agent invocation failed", "agent", nextAgent, "error", err)
+			s.logCorp(slog.LevelError, "agent_invoke_failed", "agent", nextAgent, "error", err.Error())
+			time.Sleep(1 * time.Second)
+			continue
+		}
+
+		s.mu.Lock()
+		if passed {
+			s.consecutivePasses++
+			s.logger.Info("agent passed", "agent", nextAgent, "consecutive", s.consecutivePasses)
+			s.logCorp(slog.LevelInfo, "agent_passed", "agent", nextAgent, "consecutive", s.consecutivePasses)
+			// If every active member has passed consecutively, the conversation
+			// has naturally concluded — no one has anything to add.
+			if s.consecutivePasses >= len(activeMembers) {
+				s.mu.Unlock()
+				s.logger.Info("conversation ended", "reason", TermAllPassed, "passes", s.consecutivePasses)
+				s.logCorp(slog.LevelInfo, "loop_stopped", "reason", string(TermAllPassed), "turns", s.turnCount, "passes", s.consecutivePasses)
+				s.eventBus.Publish(Event{
+					Type:   EventConversationDone,
+					RoomID: s.roomID,
+					Data:   TermAllPassed,
+				})
+				return
+			}
+		} else {
+			s.consecutivePasses = 0
+		}
+		s.turnCount++
+		s.lastActivity = time.Now()
+		s.mu.Unlock()
+
+		s.eventBus.Publish(Event{
+			Type:    EventSchedulerTick,
+			RoomID:  s.roomID,
+			AgentID: nextAgent,
+		})
+	}
+}
+
+// invokeAgentWithPass invokes an agent and returns (passed, error).
+// passed is true when the agent responded with the PassSignal, meaning it has
+// nothing meaningful to contribute at this point in the conversation.
+func (s *RoomScheduler) invokeAgentWithPass(ctx context.Context, agentID string) (passed bool, retErr error) {
+	rt, ok := s.registry.Get(agentID)
+	if !ok {
+		return false, fmt.Errorf("agent not found in registry: %s", agentID)
+	}
+
+	// Build context from recent messages
+	contextPrompt, err := s.buildContextPrompt(ctx, agentID)
+	if err != nil {
+		return false, fmt.Errorf("build context: %w", err)
+	}
+
+	s.logCorp(slog.LevelDebug, "context_built",
+		"agent", agentID,
+		"prompt_len", len(contextPrompt))
+
+	// Update agent status
+	rt.SetStatus(agent.StatusThinking)
+	rt.ResetToolMessageSent()
+	rt.WithCurrentRoom(s.roomID)
+	s.eventBus.Publish(Event{
+		Type:    EventAgentStatusChange,
+		AgentID: agentID,
+		Data:    agent.StatusThinking,
+	})
+
+	// publishIdle notifies the frontend that this agent is no longer thinking.
+	// Using defer guarantees cleanup even on panic.
+	idlePublished := false
+	publishIdle := func() {
+		if idlePublished {
+			return
+		}
+		idlePublished = true
+		rt.SetStatus(agent.StatusIdle)
+		s.eventBus.Publish(Event{
+			Type:    EventAgentStatusChange,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data:    agent.StatusIdle,
+		})
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("panic in invokeAgentWithPass", "agent", agentID, "panic", r)
+			s.logCorp(slog.LevelError, "invoke_panic", "agent", agentID, "panic", fmt.Sprintf("%v", r))
+		}
+		publishIdle()
+	}()
+
+	// Apply think timeout if configured
+	chatCtx := ctx
+	if s.thinkTimeout > 0 {
+		var cancel context.CancelFunc
+		chatCtx, cancel = context.WithTimeout(ctx, s.thinkTimeout)
+		defer cancel()
+	}
+
+	// Chat
+	chatStart := time.Now()
+	response, err := rt.Chat(chatCtx, contextPrompt)
+	chatElapsed := time.Since(chatStart)
+	if err != nil {
+		s.logCorp(slog.LevelError, "agent_chat_error",
+			"agent", agentID,
+			"elapsed_ms", chatElapsed.Milliseconds(),
+			"error", err.Error())
+		return false, fmt.Errorf("agent chat: %w", err)
+	}
+
+	// Detect pass signal — agent has nothing to add
+	passed = IsPassResponse(response)
+
+	s.logCorp(slog.LevelInfo, "agent_responded",
+		"agent", agentID,
+		"elapsed_ms", chatElapsed.Milliseconds(),
+		"response_len", len(response),
+		"passed", passed,
+		"tool_msg_sent", rt.DidSendToolMessage())
+
+	// Post response as a message (skip if agent passed or already sent via tool)
+	if !passed && response != "" && !rt.DidSendToolMessage() {
+		_, err = s.chatMgr.SendMessage(ctx, s.roomID, agentID, response, repository.MessageTypeText)
+		if err != nil {
+			return false, fmt.Errorf("post response: %w", err)
+		}
+	}
+
+	if passed {
+		s.eventBus.Publish(Event{
+			Type:    EventAgentPassed,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
+		})
+	}
+
+	return passed, nil
+}
+
+// IsPassResponse checks whether the agent's response indicates a pass.
+// It accepts the exact "[PASS]" token as well as responses that contain it.
+func IsPassResponse(response string) bool {
+	trimmed := strings.TrimSpace(response)
+	return trimmed == PassSignal || trimmed == "[PASS]." || strings.HasPrefix(trimmed, PassSignal)
+}
+
+// stripPassToken removes the [PASS] prefix/token from a response, returning any
+// remaining content. Used in direct rooms where PASS is not allowed.
+func stripPassToken(response string) string {
+	trimmed := strings.TrimSpace(response)
+	trimmed = strings.TrimPrefix(trimmed, PassSignal)
+	trimmed = strings.TrimPrefix(trimmed, "[PASS].")
+	return strings.TrimSpace(trimmed)
+}
+
+func (s *RoomScheduler) buildContextPrompt(ctx context.Context, agentID string) (string, error) {
+	msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, s.contextLimit)
+	if err != nil {
+		return "", fmt.Errorf("get messages: %w", err)
+	}
+
+	var sb strings.Builder
+
+	// Inject current room context so the agent knows where it is
+	room, _ := s.chatMgr.GetRoom(ctx, s.roomID)
+	isDirect := room != nil && room.IsDirect()
+	if room != nil {
+		sb.WriteString(fmt.Sprintf("[Current Room: \"%s\" (ID: %s)]\n", room.Name, room.ID))
+		if room.Purpose != "" {
+			sb.WriteString(fmt.Sprintf("[Room Purpose: %s]\n", room.Purpose))
+		}
+		sb.WriteString("\n")
+	}
+
+	if isDirect {
+		sb.WriteString("[Direct Conversation]\n\n")
+	} else {
+		sb.WriteString("[Chat Room Conversation]\n\n")
+	}
+
+	for _, msg := range msgs {
+		if msg.Type == repository.MessageTypeSystem {
+			sb.WriteString(fmt.Sprintf("[SYSTEM] %s\n", msg.Content))
+		} else {
+			// Resolve sender name
+			senderName := msg.SenderID
+			if ag, err := s.chatMgr.agentRepo.GetByID(ctx, msg.SenderID); err == nil {
+				senderName = ag.Name
+			} else if msg.SenderID == "human" {
+				senderName = "Human (CEO/Observer)"
+			}
+			sb.WriteString(fmt.Sprintf("[%s] %s\n", senderName, msg.Content))
+		}
+	}
+
+	sb.WriteString("\n---\n")
+	if isDirect {
+		sb.WriteString("This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n")
+	} else {
+		sb.WriteString("Respond to the conversation above as yourself. Keep your response focused and relevant.\n")
+		sb.WriteString("If you have nothing new or meaningful to add — for example, the topic has been fully discussed, ")
+		sb.WriteString("a consensus has been reached, or your expertise is not relevant — respond with exactly: [PASS]\n")
+		sb.WriteString("Do NOT repeat what others already said. Do NOT add filler like \"I agree\" unless you have a substantive point.")
+	}
+	return sb.String(), nil
+}
+
+// PriorityRoundRobin implements ScheduleStrategy with priority-based round-robin.
+// Priority: @mention > task assignment > hierarchy response > round-robin.
+type PriorityRoundRobin struct {
+	lastSpeakerIdx int
+}
+
+var mentionRegex = regexp.MustCompile(`@(\w+)`)
+
+func (s *PriorityRoundRobin) NextSpeaker(
+	ctx context.Context,
+	room *repository.ChatRoom,
+	members []*repository.RoomMember,
+	lastMsg *repository.Message,
+	registry *AgentRegistry,
+) (string, error) {
+	if len(members) == 0 {
+		return "", nil
+	}
+
+	// Filter out "system" and the last sender from candidates
+	candidates := make([]string, 0, len(members))
+	for _, m := range members {
+		if m.AgentID != "system" && m.AgentID != lastMsg.SenderID {
+			candidates = append(candidates, m.AgentID)
+		}
+	}
+
+	if len(candidates) == 0 {
+		// If the sender is "human", let any agent respond
+		if lastMsg.SenderID == "human" {
+			for _, m := range members {
+				if m.AgentID != "system" {
+					candidates = append(candidates, m.AgentID)
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			return "", nil
+		}
+	}
+
+	// Priority 1: @mention
+	mentions := mentionRegex.FindAllStringSubmatch(lastMsg.Content, -1)
+	for _, match := range mentions {
+		name := match[1]
+		for _, c := range candidates {
+			if rt, ok := registry.Get(c); ok {
+				if strings.EqualFold(rt.Profile.Name, name) {
+					return c, nil
+				}
+			}
+		}
+	}
+
+	// Priority 2: Hierarchy — if a superior speaks, subordinates respond
+	if lastMsg.SenderID != "human" && lastMsg.SenderID != "system" {
+		senderRT, senderOK := registry.Get(lastMsg.SenderID)
+		if senderOK {
+			for _, c := range candidates {
+				if rt, ok := registry.Get(c); ok {
+					if rt.Profile.ReportsTo == senderRT.Profile.ID {
+						return c, nil
+					}
+				}
+			}
+		}
+	}
+
+	// Priority 3: Round-robin
+	s.lastSpeakerIdx = (s.lastSpeakerIdx) % len(candidates)
+	next := candidates[s.lastSpeakerIdx]
+	s.lastSpeakerIdx = (s.lastSpeakerIdx + 1) % len(candidates)
+	return next, nil
+}

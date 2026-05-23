@@ -1,0 +1,54 @@
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor state
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs and runtime data
+*.log
+*.pid
+*.sqlite
+*.sqlite3
+*.db
+tmp/
+temp/
+
+# Go build and test output
+bin/
+*.a
+*.o
+*.so
+*.dylib
+*.dll
+*.exe
+*.wasm
+*.test
+*.prof
+*.out
+coverage.out
+
+# Binary assets
+*.ico
+
+# Frontend dependencies and build output
+**/node_modules/
+**/dist/
+**/build/
+**/coverage/
+.vite/
+web/.vite/
+web/.turbo/
+
+# Integration test data (generated at runtime)
+tests/integration/testdata/

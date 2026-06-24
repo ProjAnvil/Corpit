@@ -458,3 +458,56 @@ export function connectSSE(
 
   return es
 }
+
+// --- Metrics ---
+
+export interface MetricsSnapshot {
+  timestamp: string
+  provider_metrics: Record<string, ProviderMetric>
+  agent_metrics: Record<string, AgentMetric>
+  system_metrics: SystemMetric
+}
+
+export interface ProviderMetric {
+  name: string
+  total_requests: number
+  total_errors: number
+  error_rate: number
+  avg_response_time_ms: number
+  p50_response_time_ms: number
+  p95_response_time_ms: number
+  p99_response_time_ms: number
+  total_tokens_in: number
+  total_tokens_out: number
+  last_request_time: string
+}
+
+export interface AgentMetric {
+  agent_id: string
+  agent_name: string
+  total_chats: number
+  total_work_tasks: number
+  total_think_time_ms: number
+  avg_think_time_ms: number
+  last_active_time: string
+  current_status: string
+}
+
+export interface SystemMetric {
+  active_schedulers: number
+  total_messages: number
+  total_tasks: number
+  uptime_ms: number
+}
+
+export function getMetrics(): Promise<MetricsSnapshot> {
+  return request<MetricsSnapshot>('/metrics')
+}
+
+export function getProviderMetrics(): Promise<{ providers: Record<string, ProviderMetric> }> {
+  return request<{ providers: Record<string, ProviderMetric> }>('/metrics/providers')
+}
+
+export function getAgentMetrics(): Promise<{ agents: Record<string, AgentMetric> }> {
+  return request<{ agents: Record<string, AgentMetric> }>('/metrics/agents')
+}

@@ -1,7 +1,7 @@
 ---
 id: "20260523-perf-monitor"
 title: "性能监控面板（Provider 响应时间、Agent 利用率）"
-status: pending
+status: done
 assignee: lead
 priority: P3
 created: "2026-05-23"

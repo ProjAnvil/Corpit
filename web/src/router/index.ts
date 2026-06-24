@@ -53,6 +53,11 @@ const router = createRouter({
       component: () => import('@/views/AuditLogView.vue'),
     },
     {
+      path: '/monitor',
+      name: 'monitor',
+      component: () => import('@/views/PerfMonitorView.vue'),
+    },
+    {
       path: '/settings',
       component: () => import('@/views/SettingsView.vue'),
       children: [

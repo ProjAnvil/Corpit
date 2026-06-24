@@ -1,18 +1,36 @@
-# corpit.yaml — Infrastructure Configuration
-# All business configuration (corp, agents, providers, permissions, scheduler)
-# is stored in the database. Use `corpit init` to set up.
+# corpit.yaml — Corpit 基础设施配置
+# 所有业务配置（公司、Agent、Provider、权限、调度器）存储在数据库中。
+# 使用 `corpit init` 进行初始化设置。
+#
+# 环境变量覆盖：所有配置项可通过 CORPIT_ 前缀的环境变量覆盖，
+# 例如 CORPIT_SERVER_PORT=9090 等效于 server.port: 9090。
 
+# ─── 服务器配置 ─────────────────────────────────────────────
 server:
+  # 监听地址，"0.0.0.0" 表示所有网卡，生产环境建议改为具体 IP
   host: "0.0.0.0"
+  # HTTP 服务端口，同时提供 API 和嵌入式前端
   port: 8080
 
+# ─── 存储配置 ─────────────────────────────────────────────
 storage:
+  # 全局数据库路径（公司索引、模板、Provider 配置）
+  # 默认: ~/.corpit/corpit.db
   # db_path: ~/.corpit/corpit.db
+
+  # 工作空间根目录（已弃用，使用自动生成的 per-corp 目录）
+  # 默认: ~/.corpit/workspaces
   # workspace_dir: ~/.corpit/workspaces
 
+# ─── 日志配置 ─────────────────────────────────────────────
 logging:
+  # 日志级别：debug / info / warn / error
   level: "info"
+  # 日志格式：json（结构化） / text（可读文本）
   format: "text"
 
+# ─── 前端配置 ─────────────────────────────────────────────
 frontend:
+  # API 服务地址，前端通过此地址与后端通信
+  # 开发环境使用 Vite dev server 地址，生产环境使用后端实际地址
   api_url: "http://localhost:5173"

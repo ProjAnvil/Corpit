@@ -1,7 +1,7 @@
 ---
 id: "20260523-example-config"
 title: "创建 configs/example.yaml 示例配置"
-status: pending
+status: done
 assignee: lead
 priority: P0
 created: "2026-05-23"

@@ -372,9 +372,21 @@ export function getDecision(id: string): Promise<DecisionRecordDetail> {
 
 // --- Audit ---
 
-export function listLogs(limit?: number): Promise<{ logs: AuditLog[] }> {
-  const qs = limit ? `?limit=${limit}` : ''
-  return request<{ logs: AuditLog[] }>(`/logs${qs}`)
+export interface AuditLogFilters {
+  limit?: number
+  agent_id?: string
+  action?: string
+  since?: string
+}
+
+export function listLogs(filters?: AuditLogFilters): Promise<{ logs: AuditLog[] }> {
+  const params = new URLSearchParams()
+  if (filters?.limit) params.set('limit', String(filters.limit))
+  if (filters?.agent_id) params.set('agent_id', filters.agent_id)
+  if (filters?.action) params.set('action', filters.action)
+  if (filters?.since) params.set('since', filters.since)
+  const qs = params.toString()
+  return request<{ logs: AuditLog[] }>(`/logs${qs ? `?${qs}` : ''}`)
 }
 
 // --- Tool Approvals (supervised permission mode) ---

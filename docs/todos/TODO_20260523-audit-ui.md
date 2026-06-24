@@ -1,7 +1,7 @@
 ---
 id: "20260523-audit-ui"
 title: "Web UI 审计日志查看页面"
-status: pending
+status: done
 assignee: lead
 priority: P2
 created: "2026-05-23"

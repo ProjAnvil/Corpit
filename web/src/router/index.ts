@@ -48,6 +48,11 @@ const router = createRouter({
       component: () => import('@/views/ThinkingView.vue'),
     },
     {
+      path: '/audit',
+      name: 'audit',
+      component: () => import('@/views/AuditLogView.vue'),
+    },
+    {
       path: '/settings',
       component: () => import('@/views/SettingsView.vue'),
       children: [

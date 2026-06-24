@@ -1,7 +1,7 @@
 ---
 id: "20260523-e2e-tests"
 title: "E2E 测试套件"
-status: pending
+status: done
 assignee: lead
 priority: P2
 created: "2026-05-23"

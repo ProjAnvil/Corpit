@@ -322,3 +322,70 @@ func TestE2E_Scheduler_EventDriven_Structural(t *testing.T) {
 	env.Engine.StopConversation(room.ID)
 	assert.False(t, env.Engine.IsSchedulerRunning(room.ID), "scheduler should not be running after stop")
 }
+
+// ---------------------------------------------------------------------------
+// Flow 6: Auto-Chat Scheduler (perception-based)
+// ---------------------------------------------------------------------------
+
+func TestE2E_Scheduler_AutoChat_Structural(t *testing.T) {
+	env := SetupE2EEnv(t)
+	defer env.Cleanup()
+
+	ctx := context.Background()
+
+	// Create room and join agents
+	room, err := env.Engine.ChatRoomManager.CreateRoom(ctx, "ac-test", "auto-chat scheduling test", "human")
+	require.NoError(t, err)
+
+	aliceID := env.AgentID("Alice")
+	bobID := env.AgentID("Bob")
+	require.NotEmpty(t, aliceID)
+	require.NotEmpty(t, bobID)
+
+	env.Engine.ChatRoomManager.JoinRoom(ctx, room.ID, aliceID)
+	env.Engine.ChatRoomManager.JoinRoom(ctx, room.ID, bobID)
+
+	// Start auto-chat scheduler with short timeouts for testing
+	acCfg := engine.DefaultAutoChatConfig()
+	acCfg.MaxTurns = 20
+	acCfg.ThinkTimeout = 10 * time.Second
+	acCfg.IdleTimeout = 5 * time.Minute
+	acCfg.StreamOutput = false // use whole-output for deterministic testing
+	acCfg.DegradationMode = engine.DegradeFull
+	env.Engine.StartAutoConversation(ctx, room.ID, acCfg)
+
+	// Verify scheduler is running
+	assert.True(t, env.Engine.IsSchedulerRunning(room.ID), "auto-chat scheduler should be running")
+
+	// Send a message with @mentions to trigger auto-chat perception pipeline
+	// The auto-chat scheduler uses perception scoring: @mention boosts the
+	// composite score above the ReplyNow threshold so agents actually respond.
+	_, err = env.Engine.ChatRoomManager.SendMessage(ctx, room.ID, "human", "@Alice @Bob What do you think about the project architecture?", repository.MessageTypeText)
+	require.NoError(t, err)
+
+	// Wait for agent responses (2 join system msgs + 1 human + at least 1 agent response)
+	WaitForCondition(t, 10*time.Second, 100*time.Millisecond, func() bool {
+		msgs, merr := env.Engine.ChatRoomManager.GetMessages(ctx, room.ID, 30)
+		if merr != nil {
+			return false
+		}
+		return len(msgs) >= 4
+	}, "at least 4 messages should appear in auto-chat room (2 join + 1 human + 1 agent)")
+
+	// Verify at least one agent responded
+	messages, err := env.Engine.ChatRoomManager.GetMessages(ctx, room.ID, 30)
+	require.NoError(t, err)
+
+	agentResponded := false
+	for _, msg := range messages {
+		if msg.SenderID != "system" && msg.SenderID != "human" {
+			agentResponded = true
+			break
+		}
+	}
+	assert.True(t, agentResponded, "at least one agent should have responded via auto-chat")
+
+	// Stop the scheduler
+	env.Engine.StopConversation(room.ID)
+	assert.False(t, env.Engine.IsSchedulerRunning(room.ID), "auto-chat scheduler should not be running after stop")
+}

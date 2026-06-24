@@ -1,7 +1,7 @@
 ---
 id: "20260523-cross-room-context"
 title: "跨聊天室上下文传递优化"
-status: pending
+status: done
 assignee: lead
 priority: P3
 created: "2026-05-23"

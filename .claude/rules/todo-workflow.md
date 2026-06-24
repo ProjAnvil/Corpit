@@ -66,26 +66,9 @@ pending → in-progress → review → done
 
 ### 看板视图
 
-使用 `docs/todos/KANBAN.md` 维护全局看板视图，格式：
+**不维护全局 `KANBAN.md` 文件。** 每个 TODO 文件**自身**维护其 kanban 状态——即文件内的 mermaid `kanban` 块（见 TODO 模板与各 TODO 顶部）。条目状态变更时，直接更新该 TODO 文件内的 kanban 块（卡片在「待办 / 进行中 / 待验证 / 阻塞 / 已完成」列间移动）以及对应条目的标记（`[ ]` / `[~]` / `[v]` / `[!]` / `[x]`）。
 
-```markdown
-## Kanban Board
-
-### Pending
-- [{task-id}] {title} @{assignee}
-
-### In Progress
-- [{task-id}] {title} @{assignee}
-
-### Review
-- [{task-id}] {title} @{assignee}
-
-### Blocked
-- [{task-id}] {title} @{assignee} - 原因
-
-### Done
-- [{task-id}] {title} @{assignee} ✓
-```
+如需跨 TODO 的全局进度总览，直接扫描 `docs/todos/` 下各 TODO 的 frontmatter `status` 字段与 kanban 块即可，无需汇总到单一文件。
 
 ## 工作流程
 

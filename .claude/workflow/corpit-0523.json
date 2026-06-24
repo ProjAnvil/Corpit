@@ -1,0 +1,317 @@
+{
+  "session_id": "corpit-0523",
+  "created_at": "2026-05-23T18:41:14.617808+00:00",
+  "updated_at": "2026-05-23T18:50:14.261902+00:00",
+  "batch_size": 8,
+  "parallel": true,
+  "fail_fast": false,
+  "tasks": [
+    {
+      "id": 0,
+      "name": "example-config",
+      "description": "完善 configs/example.yaml，添加中文注释，覆盖 server/storage/logging/frontend 四个配置段",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:43:23.156441+00:00",
+      "depends_on": [],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-example-config",
+        "priority": "P0",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 1,
+      "name": "project-readme",
+      "description": "创建项目根目录 README.md，包含项目简介、核心功能、快速开始、架构概览，中文撰写",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:44:09.095071+00:00",
+      "depends_on": [],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-project-readme",
+        "priority": "P0",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 2,
+      "name": "room-phase-auto",
+      "description": "验证 Room Phase 自动流转已实现（phase_evaluator.go），更新 TODO 状态为 done",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:44:35.032372+00:00",
+      "depends_on": [],
+      "assignee": "corpit-qa",
+      "metadata": {
+        "todo_id": "20260523-room-phase-auto",
+        "priority": "P0",
+        "type": "verification"
+      }
+    },
+    {
+      "id": 3,
+      "name": "task-orchestration",
+      "description": "验证任务全流程编排已实现（task_orchestrator.go），更新 TODO 状态为 done",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:46:04.318639+00:00",
+      "depends_on": [
+        "room-phase-auto"
+      ],
+      "assignee": "corpit-qa",
+      "metadata": {
+        "todo_id": "20260523-task-orchestration",
+        "priority": "P1",
+        "type": "verification"
+      }
+    },
+    {
+      "id": 4,
+      "name": "message-types",
+      "description": "验证消息类型丰富化已实现（message_types.go），更新 TODO 状态为 done",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:46:04.285488+00:00",
+      "depends_on": [],
+      "assignee": "corpit-qa",
+      "metadata": {
+        "todo_id": "20260523-message-types",
+        "priority": "P1",
+        "type": "verification"
+      }
+    },
+    {
+      "id": 5,
+      "name": "dashboard-view",
+      "description": "注册 DashboardView 路由、添加侧边栏导航入口、设置默认首页为 /dashboard",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:45:47.467037+00:00",
+      "depends_on": [],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-dashboard-view",
+        "priority": "P1",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 6,
+      "name": "docker-deploy",
+      "description": "创建多阶段 Dockerfile、docker-compose.yml、部署文档 docs/deploy.md",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:47:20.470866+00:00",
+      "depends_on": [],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-docker-deploy",
+        "priority": "P1",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 7,
+      "name": "relationship-graph-qa",
+      "description": "完成 relationship-graph-page 剩余 QA 验证（图谱渲染、交互、过滤、性能）",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:46:32.708832+00:00",
+      "depends_on": [],
+      "assignee": "corpit-qa",
+      "metadata": {
+        "todo_id": "20260523-relationship-graph-page",
+        "priority": "P1",
+        "type": "verification"
+      }
+    },
+    {
+      "id": 8,
+      "name": "thinking-process-qa",
+      "description": "完成 thinking-process-page 剩余 QA 验证（响应式布局、SSE 实时、筛选、详情展示）",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:46:32.742603+00:00",
+      "depends_on": [],
+      "assignee": "corpit-qa",
+      "metadata": {
+        "todo_id": "20260523-thinking-process-page",
+        "priority": "P1",
+        "type": "verification"
+      }
+    },
+    {
+      "id": 9,
+      "name": "audit-ui",
+      "description": "创建 AuditLogView.vue 审计日志查看页面，实现列表展示、筛选过滤、侧边栏入口和路由注册",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:50:14.261727+00:00",
+      "depends_on": [
+        "dashboard-view"
+      ],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-audit-ui",
+        "priority": "P2",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 10,
+      "name": "e2e-tests",
+      "description": "创建 E2E 测试套件，覆盖 init→start→agent 加载、创建房间→群聊、创建任务→协作三种流程",
+      "status": "pending",
+      "error": null,
+      "completed_at": null,
+      "depends_on": [
+        "room-phase-auto"
+      ],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-e2e-tests",
+        "priority": "P2",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 11,
+      "name": "cicd",
+      "description": "创建 .github/workflows/ci.yml，配置 Go 测试/lint + Vue 测试 + 构建验证",
+      "status": "pending",
+      "error": null,
+      "completed_at": null,
+      "depends_on": [
+        "e2e-tests"
+      ],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-cicd",
+        "priority": "P2",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 12,
+      "name": "work-cycle-auto",
+      "description": "实现调度器自动将任务分配给空闲 Agent（按技能匹配、负载均衡）并触发 WorkOnTask",
+      "status": "pending",
+      "error": null,
+      "completed_at": null,
+      "depends_on": [
+        "task-orchestration"
+      ],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-work-cycle-auto",
+        "priority": "P2",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 13,
+      "name": "cross-room-context",
+      "description": "设计并实现跨聊天室上下文传递策略，Agent 进入新房间时自动携带相关记忆摘要",
+      "status": "pending",
+      "error": null,
+      "completed_at": null,
+      "depends_on": [],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-cross-room-context",
+        "priority": "P3",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 14,
+      "name": "i18n",
+      "description": "引入 vue-i18n，提取界面文案为语言包（zh-CN + en），创建语言切换逻辑",
+      "status": "pending",
+      "error": null,
+      "completed_at": null,
+      "depends_on": [
+        "dashboard-view"
+      ],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-i18n",
+        "priority": "P3",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 15,
+      "name": "perf-monitor",
+      "description": "在 Web UI 中添加运行时性能监控面板，展示 Provider 响应时间、Agent 利用率等指标",
+      "status": "pending",
+      "error": null,
+      "completed_at": null,
+      "depends_on": [
+        "dashboard-view"
+      ],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-perf-monitor",
+        "priority": "P3",
+        "type": "engineering"
+      }
+    },
+    {
+      "id": 16,
+      "name": "personality-dynamic",
+      "description": "实现基于记忆和交互历史的 Agent 性格动态调整，将社交图谱状态映射到行为参数",
+      "status": "pending",
+      "error": null,
+      "completed_at": null,
+      "depends_on": [],
+      "assignee": "corpit-engineer",
+      "metadata": {
+        "todo_id": "20260523-personality-dynamic",
+        "priority": "P3",
+        "type": "engineering"
+      }
+    }
+  ],
+  "batches": [
+    {
+      "batch_num": 1,
+      "task_ids": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "status": "done"
+    },
+    {
+      "batch_num": 2,
+      "task_ids": [
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "status": "pending"
+    },
+    {
+      "batch_num": 3,
+      "task_ids": [
+        16
+      ],
+      "status": "pending"
+    }
+  ],
+  "current_batch_num": 1
+}

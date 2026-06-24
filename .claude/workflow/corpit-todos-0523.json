@@ -1,0 +1,132 @@
+{
+  "session_id": "corpit-todos-0523",
+  "created_at": "2026-05-23T18:53:47.525906+00:00",
+  "updated_at": "2026-05-23T19:09:29.754249+00:00",
+  "batch_size": 5,
+  "parallel": true,
+  "fail_fast": false,
+  "tasks": [
+    {
+      "id": 0,
+      "name": "work-cycle-auto",
+      "description": "TODO_20260523-work-cycle-auto: Agent 工作循环自动化。在调度器中实现任务分配策略（按技能匹配、负载均衡），实现空闲 Agent 检测和自动任务接收，实现自动触发 WorkOnTask 进入工作循环，任务完成后自动更新状态并通知相关方，编写测试。",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:57:39.794908+00:00",
+      "depends_on": [],
+      "assignee": null,
+      "metadata": {
+        "priority": "P2",
+        "todo_file": "docs/todos/TODO_20260523-work-cycle-auto.md"
+      }
+    },
+    {
+      "id": 1,
+      "name": "e2e-tests",
+      "description": "TODO_20260523-e2e-tests: E2E 测试套件。已有 5 个 E2E 测试。需要覆盖 Auto-Chat 调度器模式测试。验收标准: make test-e2e 通过，覆盖至少 3 个核心业务流程，三种调度器模式各有至少 1 个 E2E 测试。",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:59:07.949307+00:00",
+      "depends_on": [],
+      "assignee": null,
+      "metadata": {
+        "priority": "P2",
+        "todo_file": "docs/todos/TODO_20260523-e2e-tests.md"
+      }
+    },
+    {
+      "id": 2,
+      "name": "cicd",
+      "description": "TODO_20260523-cicd: CI/CD 配置（GitHub Actions）。创建 .github/workflows/ci.yml，配置 Go 单元测试步骤，配置 Go lint 步骤（golangci-lint），配置 Vue 前端测试步骤（vitest），配置构建验证步骤，可选：配置 E2E 测试在 CI 中运行。",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T18:59:52.657155+00:00",
+      "depends_on": [
+        "e2e-tests"
+      ],
+      "assignee": null,
+      "metadata": {
+        "priority": "P2",
+        "todo_file": "docs/todos/TODO_20260523-cicd.md"
+      }
+    },
+    {
+      "id": 3,
+      "name": "cross-room-context",
+      "description": "TODO_20260523-cross-room-context: 跨聊天室上下文传递优化。设计跨房间上下文传递策略，Agent 进入新房间时自动携带相关记忆摘要，实现房间间结论/决策的自动引用，编写测试。",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T19:01:11.055613+00:00",
+      "depends_on": [],
+      "assignee": null,
+      "metadata": {
+        "priority": "P3",
+        "todo_file": "docs/todos/TODO_20260523-cross-room-context.md"
+      }
+    },
+    {
+      "id": 4,
+      "name": "i18n",
+      "description": "TODO_20260523-i18n: Web UI 国际化支持。引入 vue-i18n 依赖，提取所有界面文案为语言包（中文 zh-CN + 英文 en），创建 i18n 配置和语言切换逻辑，Settings 页面添加语言切换选项，所有组件中的硬编码文案替换为 $t() 调用。",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T19:04:08.788622+00:00",
+      "depends_on": [],
+      "assignee": null,
+      "metadata": {
+        "priority": "P3",
+        "todo_file": "docs/todos/TODO_20260523-i18n.md"
+      }
+    },
+    {
+      "id": 5,
+      "name": "perf-monitor",
+      "description": "TODO_20260523-perf-monitor: 性能监控面板（Provider 响应时间、Agent 利用率）。设计指标收集模型（Provider 响应时间、Token 用量、错误率、Agent 利用率、任务吞吐量），后端实现指标收集和聚合 API，前端实现监控面板组件（图表、趋势线），集成到 Dashboard 或独立页面。",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T19:06:38.750705+00:00",
+      "depends_on": [],
+      "assignee": null,
+      "metadata": {
+        "priority": "P3",
+        "todo_file": "docs/todos/TODO_20260523-perf-monitor.md"
+      }
+    },
+    {
+      "id": 6,
+      "name": "personality-dynamic",
+      "description": "TODO_20260523-personality-dynamic: Agent 性格系统增强（基于记忆动态调整）。已有 dynamic_personality.go 和 social_graph.go 基础。需要将性格变化反映在 system prompt 中，将 DynamicOffsets 注入 PromptBuilder，编写集成测试。",
+      "status": "done",
+      "error": null,
+      "completed_at": "2026-05-23T19:09:29.754001+00:00",
+      "depends_on": [],
+      "assignee": null,
+      "metadata": {
+        "priority": "P3",
+        "todo_file": "docs/todos/TODO_20260523-personality-dynamic.md"
+      }
+    }
+  ],
+  "batches": [
+    {
+      "batch_num": 1,
+      "task_ids": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "status": "done"
+    },
+    {
+      "batch_num": 2,
+      "task_ids": [
+        5,
+        6
+      ],
+      "status": "pending"
+    }
+  ],
+  "current_batch_num": 1
+}

@@ -1,7 +1,7 @@
 ---
 id: "20260523-task-orchestration"
 title: "实现任务全流程自动化编排"
-status: pending
+status: done
 assignee: lead
 priority: P1
 created: "2026-05-23"

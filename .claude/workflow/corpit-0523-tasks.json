@@ -1,0 +1,121 @@
+[
+  {
+    "name": "example-config",
+    "description": "完善 configs/example.yaml，添加中文注释，覆盖 server/storage/logging/frontend 四个配置段",
+    "assignee": "corpit-engineer",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-example-config", "priority": "P0", "type": "engineering" }
+  },
+  {
+    "name": "project-readme",
+    "description": "创建项目根目录 README.md，包含项目简介、核心功能、快速开始、架构概览，中文撰写",
+    "assignee": "corpit-engineer",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-project-readme", "priority": "P0", "type": "engineering" }
+  },
+  {
+    "name": "room-phase-auto",
+    "description": "验证 Room Phase 自动流转已实现（phase_evaluator.go），更新 TODO 状态为 done",
+    "assignee": "corpit-qa",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-room-phase-auto", "priority": "P0", "type": "verification" }
+  },
+  {
+    "name": "task-orchestration",
+    "description": "验证任务全流程编排已实现（task_orchestrator.go），更新 TODO 状态为 done",
+    "assignee": "corpit-qa",
+    "depends_on": ["room-phase-auto"],
+    "metadata": { "todo_id": "20260523-task-orchestration", "priority": "P1", "type": "verification" }
+  },
+  {
+    "name": "message-types",
+    "description": "验证消息类型丰富化已实现（message_types.go），更新 TODO 状态为 done",
+    "assignee": "corpit-qa",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-message-types", "priority": "P1", "type": "verification" }
+  },
+  {
+    "name": "dashboard-view",
+    "description": "注册 DashboardView 路由、添加侧边栏导航入口、设置默认首页为 /dashboard",
+    "assignee": "corpit-engineer",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-dashboard-view", "priority": "P1", "type": "engineering" }
+  },
+  {
+    "name": "docker-deploy",
+    "description": "创建多阶段 Dockerfile、docker-compose.yml、部署文档 docs/deploy.md",
+    "assignee": "corpit-engineer",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-docker-deploy", "priority": "P1", "type": "engineering" }
+  },
+  {
+    "name": "relationship-graph-qa",
+    "description": "完成 relationship-graph-page 剩余 QA 验证（图谱渲染、交互、过滤、性能）",
+    "assignee": "corpit-qa",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-relationship-graph-page", "priority": "P1", "type": "verification" }
+  },
+  {
+    "name": "thinking-process-qa",
+    "description": "完成 thinking-process-page 剩余 QA 验证（响应式布局、SSE 实时、筛选、详情展示）",
+    "assignee": "corpit-qa",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-thinking-process-page", "priority": "P1", "type": "verification" }
+  },
+  {
+    "name": "audit-ui",
+    "description": "创建 AuditLogView.vue 审计日志查看页面，实现列表展示、筛选过滤、侧边栏入口和路由注册",
+    "assignee": "corpit-engineer",
+    "depends_on": ["dashboard-view"],
+    "metadata": { "todo_id": "20260523-audit-ui", "priority": "P2", "type": "engineering" }
+  },
+  {
+    "name": "e2e-tests",
+    "description": "创建 E2E 测试套件，覆盖 init→start→agent 加载、创建房间→群聊、创建任务→协作三种流程",
+    "assignee": "corpit-engineer",
+    "depends_on": ["room-phase-auto"],
+    "metadata": { "todo_id": "20260523-e2e-tests", "priority": "P2", "type": "engineering" }
+  },
+  {
+    "name": "cicd",
+    "description": "创建 .github/workflows/ci.yml，配置 Go 测试/lint + Vue 测试 + 构建验证",
+    "assignee": "corpit-engineer",
+    "depends_on": ["e2e-tests"],
+    "metadata": { "todo_id": "20260523-cicd", "priority": "P2", "type": "engineering" }
+  },
+  {
+    "name": "work-cycle-auto",
+    "description": "实现调度器自动将任务分配给空闲 Agent（按技能匹配、负载均衡）并触发 WorkOnTask",
+    "assignee": "corpit-engineer",
+    "depends_on": ["task-orchestration"],
+    "metadata": { "todo_id": "20260523-work-cycle-auto", "priority": "P2", "type": "engineering" }
+  },
+  {
+    "name": "cross-room-context",
+    "description": "设计并实现跨聊天室上下文传递策略，Agent 进入新房间时自动携带相关记忆摘要",
+    "assignee": "corpit-engineer",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-cross-room-context", "priority": "P3", "type": "engineering" }
+  },
+  {
+    "name": "i18n",
+    "description": "引入 vue-i18n，提取界面文案为语言包（zh-CN + en），创建语言切换逻辑",
+    "assignee": "corpit-engineer",
+    "depends_on": ["dashboard-view"],
+    "metadata": { "todo_id": "20260523-i18n", "priority": "P3", "type": "engineering" }
+  },
+  {
+    "name": "perf-monitor",
+    "description": "在 Web UI 中添加运行时性能监控面板，展示 Provider 响应时间、Agent 利用率等指标",
+    "assignee": "corpit-engineer",
+    "depends_on": ["dashboard-view"],
+    "metadata": { "todo_id": "20260523-perf-monitor", "priority": "P3", "type": "engineering" }
+  },
+  {
+    "name": "personality-dynamic",
+    "description": "实现基于记忆和交互历史的 Agent 性格动态调整，将社交图谱状态映射到行为参数",
+    "assignee": "corpit-engineer",
+    "depends_on": [],
+    "metadata": { "todo_id": "20260523-personality-dynamic", "priority": "P3", "type": "engineering" }
+  }
+]

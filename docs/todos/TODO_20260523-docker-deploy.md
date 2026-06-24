@@ -1,7 +1,7 @@
 ---
 id: "20260523-docker-deploy"
 title: "创建 Dockerfile 和部署文档"
-status: pending
+status: done
 assignee: lead
 priority: P1
 created: "2026-05-23"

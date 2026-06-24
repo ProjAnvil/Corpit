@@ -1,0 +1,15 @@
+services:
+  corpit:
+    build: .
+    container_name: corpit
+    ports:
+      - "8080:8080"
+    volumes:
+      - corpit-data:/data
+    environment:
+      - CORPIT_HOME=/data
+    restart: unless-stopped
+
+volumes:
+  corpit-data:
+    driver: local

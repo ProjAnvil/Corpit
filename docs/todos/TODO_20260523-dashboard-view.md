@@ -1,7 +1,7 @@
 ---
 id: "20260523-dashboard-view"
 title: "注册 DashboardView 路由并实现概览页"
-status: pending
+status: done
 assignee: lead
 priority: P1
 created: "2026-05-23"

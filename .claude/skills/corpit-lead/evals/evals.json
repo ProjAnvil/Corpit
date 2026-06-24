@@ -1,0 +1,26 @@
+{
+  "skill_name": "corpit-lead",
+  "evals": [
+    {
+      "id": 1,
+      "name": "new-feature-needs-dsn",
+      "prompt": "我想加一个『员工绩效排行榜』页面，展示每个 agent 的发言数、决策分布（REPLY/CONSIDER/SILENCE 占比）、活跃度排名，还能按周/月切换统计周期。",
+      "expected_output": "Lead 应识别这是需要 DSN 的新功能（新页面+可能的数据聚合）。应：先产出设计 brief（目标/范围/约束/需调研点/参考 DSN_22 和 decision_records），dispatch corpit-designer 写 DSN，明确不自己写设计；待 designer 呈报后做大方向审计；通过后分配 DSN 编号、更新 DSN_INDEX、再派 corpit-engineer 实施、最后 corpit-qa 验证。全程维护 todo 文件与看板状态。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "name": "bug-fix-no-dsn",
+      "prompt": "listDecisions 这个接口最近频繁超时，数据量大了之后明显变慢，帮我看看怎么修。",
+      "expected_output": "Lead 应判断这是 bug/性能修复（非新架构），通常不需要完整 DSN。应创建 todo，dispatch corpit-engineer 排查+修复（可能涉及索引/查询优化），完成后 dispatch corpit-qa 验证。不应陷入自己写代码细节，也不应过度设计。如果排查后发现需要重大改动（如换存储），才回头判断要不要走 DSN 流程。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "name": "tech-selection-research",
+      "prompt": "我们现在用 SQLite FTS5 做记忆检索，数据量上来之后语义搜索效果不好。要不要换成 PostgreSQL 的 pgvector 做向量检索？你怎么看。",
+      "expected_output": "Lead 应把这道技术选型题当作需要调研+设计把关的任务。应：用 WebSearch 调研 pgvector / SQLite 向量扩展（如 sqlite-vec）等方案的成熟度、性能、与现有架构的契合度，多源交叉验证并附来源链接；基于调研给出有依据的倾向性结论+理由（而非纯罗列）；如果结论是要改，则产出设计 brief 派 corpit-designer 写 DSN，自己审计。不应凭感觉拍板，也不应自己直接写实施代码。",
+      "files": []
+    }
+  ]
+}

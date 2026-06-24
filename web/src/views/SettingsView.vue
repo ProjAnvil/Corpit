@@ -1,44 +1,46 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { ArrowLeft, Building2, Server, Puzzle, Paintbrush, Cpu, Languages } from 'lucide-vue-next'
 import type { Component } from 'vue'
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 
 interface MenuItem {
   id: string
-  label: string
+  labelKey: string
   icon: Component
   route: string
 }
 
 interface MenuGroup {
-  label: string
+  labelKey: string
   items: MenuItem[]
 }
 
 const menuGroups: MenuGroup[] = [
   {
-    label: '组织',
+    labelKey: 'settings.organization',
     items: [
-      { id: 'org', label: '概览', icon: Building2, route: '/settings/org' },
+      { id: 'org', labelKey: 'settings.overview', icon: Building2, route: '/settings/org' },
     ],
   },
   {
-    label: 'AI',
+    labelKey: 'settings.ai',
     items: [
-      { id: 'providers', label: '模型服务', icon: Server, route: '/settings/providers' },
-      { id: 'skills', label: '技能', icon: Puzzle, route: '/settings/skills' },
-      { id: 'ai', label: 'AI 行为', icon: Cpu, route: '/settings/ai' },
+      { id: 'providers', labelKey: 'settings.modelServices', icon: Server, route: '/settings/providers' },
+      { id: 'skills', labelKey: 'settings.skills', icon: Puzzle, route: '/settings/skills' },
+      { id: 'ai', labelKey: 'settings.aiBehavior', icon: Cpu, route: '/settings/ai' },
     ],
   },
   {
-    label: '偏好设置',
+    labelKey: 'settings.preferences',
     items: [
-      { id: 'appearance', label: '外观', icon: Paintbrush, route: '/settings/appearance' },
-      { id: 'language', label: '语言', icon: Languages, route: '/settings/language' },
+      { id: 'appearance', labelKey: 'settings.appearance', icon: Paintbrush, route: '/settings/appearance' },
+      { id: 'language', labelKey: 'settings.language', icon: Languages, route: '/settings/language' },
     ],
   },
 ]
@@ -69,11 +71,11 @@ function navigateTo(item: MenuItem) {
         <button
           class="btn btn-ghost btn-xs btn-circle"
           @click="router.push('/')"
-          title="返回"
+          :title="t('settings.back')"
         >
           <ArrowLeft class="w-4 h-4" />
         </button>
-        <span class="text-sm font-bold">设置</span>
+        <span class="text-sm font-bold">{{ t('settings.title') }}</span>
       </div>
 
       <!-- Menu Groups -->
@@ -84,7 +86,7 @@ function navigateTo(item: MenuItem) {
             class="mx-3 my-1.5 border-t border-base-300"
           ></div>
           <div class="text-[10px] font-semibold text-base-content/30 uppercase tracking-widest px-4 pt-2 pb-1">
-            {{ group.label }}
+            {{ t(group.labelKey) }}
           </div>
           <button
             v-for="item in group.items"
@@ -96,7 +98,7 @@ function navigateTo(item: MenuItem) {
             @click="navigateTo(item)"
           >
             <component :is="item.icon" class="w-4 h-4 shrink-0" />
-            <span>{{ item.label }}</span>
+            <span>{{ t(item.labelKey) }}</span>
           </button>
         </div>
       </nav>

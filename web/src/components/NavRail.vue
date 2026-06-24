@@ -1,26 +1,33 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { BrainCircuit, Building2, ListTodo, MessageSquare, Network, Settings, Users } from 'lucide-vue-next'
+import { useI18n } from 'vue-i18n'
+import { BrainCircuit, Building2, FileText, LayoutDashboard, ListTodo, MessageSquare, Network, Settings, Users } from 'lucide-vue-next'
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 
 const navItems = [
-  { id: 'chat', icon: MessageSquare, label: '聊天', path: '/' },
-  { id: 'agents', icon: Users, label: '团队', path: '/agents' },
-  { id: 'tasks', icon: ListTodo, label: '任务', path: '/tasks' },
-  { id: 'relationships', icon: Network, label: '关系', path: '/relationships' },
-  { id: 'thinking', icon: BrainCircuit, label: '思考', path: '/thinking' },
+  { id: 'dashboard', icon: LayoutDashboard, labelKey: 'nav.dashboard', path: '/dashboard' },
+  { id: 'chat', icon: MessageSquare, labelKey: 'nav.chat', path: '/chat' },
+  { id: 'agents', icon: Users, labelKey: 'nav.agents', path: '/agents' },
+  { id: 'tasks', icon: ListTodo, labelKey: 'nav.tasks', path: '/tasks' },
+  { id: 'relationships', icon: Network, labelKey: 'nav.relationships', path: '/relationships' },
+  { id: 'thinking', icon: BrainCircuit, labelKey: 'nav.thinking', path: '/thinking' },
+  { id: 'audit', icon: FileText, labelKey: 'nav.audit', path: '/audit' },
 ]
 
 const activeTab = computed(() => {
+  if (route.path.startsWith('/dashboard')) return 'dashboard'
   if (route.path.startsWith('/settings')) return 'settings'
+  if (route.path.startsWith('/chat')) return 'chat'
   if (route.path.startsWith('/agents')) return 'agents'
   if (route.path.startsWith('/tasks')) return 'tasks'
   if (route.path.startsWith('/relationships')) return 'relationships'
   if (route.path.startsWith('/thinking')) return 'thinking'
-  return 'chat'
+  if (route.path.startsWith('/audit')) return 'audit'
+  return 'dashboard'
 })
 </script>
 
@@ -45,7 +52,7 @@ const activeTab = computed(() => {
         @click="router.push(item.path)"
       >
         <component :is="item.icon" class="w-4.5 h-4.5" />
-        <span class="text-[10px] leading-tight">{{ item.label }}</span>
+        <span class="text-[10px] leading-tight">{{ t(item.labelKey) }}</span>
       </button>
     </div>
 
@@ -59,7 +66,7 @@ const activeTab = computed(() => {
         @click="router.push('/settings')"
       >
         <Settings class="w-4.5 h-4.5" />
-        <span class="text-[10px] leading-tight">设置</span>
+        <span class="text-[10px] leading-tight">{{ t('nav.settings') }}</span>
       </button>
     </div>
   </nav>

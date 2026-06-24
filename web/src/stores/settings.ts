@@ -1,6 +1,7 @@
 import { ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { getAISettings, updateAISettings } from '@/api/client'
+import i18n from '@/i18n'
 
 export type AppLanguage = 'zh-CN' | 'en-US'
 
@@ -20,6 +21,8 @@ export const useSettingsStore = defineStore('settings', () => {
     language.value = next
     localStorage.setItem(languageKey, next)
     document.documentElement.lang = next
+    // Sync with vue-i18n
+    i18n.global.locale.value = next
   }
 
   async function fetchAISettings() {
@@ -41,6 +44,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   watch(language, (next) => {
     document.documentElement.lang = next
+    i18n.global.locale.value = next
   }, { immediate: true })
 
   return {

@@ -449,6 +449,11 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		builder.WithMemories(memContents)
 	}
 
+	// Inject dynamic personality offsets from social graph and memories
+	if offsets := e.ComputeDynamicPersonality(ctx, agentRec.ID); offsets != nil {
+		builder.WithDynamicPersonality(offsets)
+	}
+
 	systemPrompt := builder.Build()
 
 	// Initialize sandbox policy for this agent (creates defaults if missing)

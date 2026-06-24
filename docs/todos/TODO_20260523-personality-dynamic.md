@@ -1,7 +1,7 @@
 ---
 id: "20260523-personality-dynamic"
 title: "Agent 性格系统增强（基于记忆动态调整）"
-status: pending
+status: done
 assignee: lead
 priority: P3
 created: "2026-05-23"

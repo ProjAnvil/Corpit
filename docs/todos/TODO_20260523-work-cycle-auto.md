@@ -1,7 +1,7 @@
 ---
 id: "20260523-work-cycle-auto"
 title: "Agent 工作循环自动化（调度器驱动 WorkOnTask）"
-status: pending
+status: done
 assignee: lead
 priority: P2
 created: "2026-05-23"

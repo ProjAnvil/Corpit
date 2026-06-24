@@ -1,7 +1,7 @@
 ---
 id: "20260523-room-phase-auto"
 title: "实现 Room Phase 自动流转"
-status: pending
+status: done
 assignee: lead
 priority: P0
 created: "2026-05-23"

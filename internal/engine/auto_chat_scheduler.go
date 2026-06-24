@@ -632,7 +632,7 @@ func (s *AutoChatScheduler) generateReply(ctx context.Context, rt *agent.Runtime
 	for _, m := range contextMsgs {
 		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
 	}
-	sb.WriteString(fmt.Sprintf("\nRespond naturally to the conversation. Be concise.\n"))
+	sb.WriteString("\nRespond naturally to the conversation. Be concise.\n")
 
 	response, err := rt.Chat(ctx, sb.String())
 	if err != nil {

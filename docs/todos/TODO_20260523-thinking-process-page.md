@@ -1,7 +1,7 @@
 ---
 id: "20260523-thinking-process-page"
 title: "实现员工思考过程查看页面"
-status: review
+status: done
 assignee: qa
 priority: P1
 created: "2026-05-23"

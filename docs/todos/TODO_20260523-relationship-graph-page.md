@@ -1,7 +1,7 @@
 ---
 id: "20260523-relationship-graph-page"
 title: "实现员工关系图谱页面"
-status: review
+status: done
 assignee: qa
 priority: P1
 created: "2026-05-23"

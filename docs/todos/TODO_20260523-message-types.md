@@ -1,7 +1,7 @@
 ---
 id: "20260523-message-types"
 title: "消息类型丰富化（decision/artifact 自动识别）"
-status: pending
+status: done
 assignee: lead
 priority: P1
 created: "2026-05-23"

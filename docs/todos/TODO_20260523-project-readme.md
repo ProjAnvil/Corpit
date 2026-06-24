@@ -1,7 +1,7 @@
 ---
 id: "20260523-project-readme"
 title: "创建项目 README.md"
-status: pending
+status: done
 assignee: lead
 priority: P0
 created: "2026-05-23"

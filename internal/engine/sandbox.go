@@ -461,6 +461,73 @@ var builtinRiskMap = map[string]CommandRisk{
 	"eval":             RiskDangerous,
 	"exec":             RiskDangerous,
 	"source":           RiskDangerous,
+
+	// Shell interpreters (DSN_23 §18.2-A): invoking any shell directly can
+	// execute arbitrary input, so they are classified Dangerous. Covers both
+	// bare invocation (`sh script.sh`) and explicit -c (`bash -c '...'`),
+	// which the prefix matcher (:502-518) resolves via the two/three-word
+	// lookups below.
+	"sh":     RiskDangerous,
+	"bash":   RiskDangerous,
+	"zsh":    RiskDangerous,
+	"dash":   RiskDangerous,
+	"fish":   RiskDangerous,
+	"ksh":    RiskDangerous,
+	"ash":    RiskDangerous,
+	"csh":    RiskDangerous,
+	"tcsh":   RiskDangerous,
+	"sh -c":  RiskDangerous,
+	"bash -c": RiskDangerous,
+
+	// Other interpreters capable of running arbitrary code.
+	"perl":     RiskDangerous,
+	"perl -e":  RiskDangerous,
+	"ruby":     RiskDangerous,
+	"ruby -e":  RiskDangerous,
+	"node":     RiskDangerous,
+	"python":   RiskDangerous,
+}
+
+// aggregateRisk combines the per-segment risks of a command chain (split on
+// `|`, `&&`, or `;`) into a single risk level.
+//
+// Semantics (DSN_23 §18.2-C): among segments with a KNOWN risk (Safe /
+// Moderate / Dangerous) the maximum wins; an unknown segment is ignored
+// unless EVERY segment is unknown, in which case the result is RiskUnknown.
+// This prevents a single unrecognized command (e.g. `sh` before it was
+// registered, or some custom interpreter) from drowning out a known-dangerous
+// segment like `curl` in `echo foo | curl ... | sh`.
+//
+// Edge cases:
+//   - empty input → RiskSafe
+//   - single segment → that segment's risk (unchanged from prior behavior)
+//   - all unknown → RiskUnknown
+//   - mixed known/unknown → max of the known risks
+func aggregateRisk(risks []CommandRisk) CommandRisk {
+	if len(risks) == 0 {
+		return RiskSafe
+	}
+	maxKnown := RiskSafe
+	hasKnown := false
+	hasUnknown := false
+	for _, r := range risks {
+		if r == RiskUnknown {
+			hasUnknown = true
+			continue
+		}
+		hasKnown = true
+		if r > maxKnown {
+			maxKnown = r
+		}
+	}
+	switch {
+	case hasKnown:
+		return maxKnown
+	case hasUnknown:
+		return RiskUnknown
+	default:
+		return RiskSafe
+	}
 }
 
 // ClassifyCommand returns the risk level of a shell command.
@@ -470,30 +537,24 @@ func ClassifyCommand(command string) CommandRisk {
 		return RiskSafe
 	}
 
-	// Try progressively shorter prefixes for compound commands like "go test"
-	// First check against pipe chains — classify the riskiest segment
+	// Classify the riskiest segment across pipe / && / ; chains. All three
+	// separators use the same aggregation rule (aggregateRisk), which ensures
+	// an unknown segment never overrides a known-dangerous one (DSN_23 §18.2-C).
 	if strings.Contains(cmd, "|") {
-		maxRisk := RiskSafe
+		risks := make([]CommandRisk, 0, strings.Count(cmd, "|")+1)
 		for _, segment := range strings.Split(cmd, "|") {
-			r := ClassifyCommand(strings.TrimSpace(segment))
-			if r > maxRisk {
-				maxRisk = r
-			}
+			risks = append(risks, ClassifyCommand(strings.TrimSpace(segment)))
 		}
-		return maxRisk
+		return aggregateRisk(risks)
 	}
 
-	// Handle && and ; chains similarly
 	for _, sep := range []string{"&&", ";"} {
 		if strings.Contains(cmd, sep) {
-			maxRisk := RiskSafe
+			risks := make([]CommandRisk, 0, strings.Count(cmd, sep)+1)
 			for _, segment := range strings.Split(cmd, sep) {
-				r := ClassifyCommand(strings.TrimSpace(segment))
-				if r > maxRisk {
-					maxRisk = r
-				}
+				risks = append(risks, ClassifyCommand(strings.TrimSpace(segment)))
 			}
-			return maxRisk
+			return aggregateRisk(risks)
 		}
 	}
 

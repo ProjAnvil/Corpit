@@ -41,6 +41,8 @@
 | 20 | [DSN_20_agent_mcp_server.md](DSN_20_agent_mcp_server.md) | Agent MCP Server — Agent 自主操控聊天能力 |
 | 21 | [DSN_21_relationship_graph_page.md](DSN_21_relationship_graph_page.md) | 员工关系图谱页面设计（force-graph 可视化、社交图谱 API） |
 | 22 | [DSN_22_thinking_process_page.md](DSN_22_thinking_process_page.md) | 员工思考过程查看页面设计（决策记录时间线、实时思考流） |
+| 23 | [DSN_23_sandbox_enforcement.md](DSN_23_sandbox_enforcement.md) | 沙箱通电：SandboxManager.Evaluate 经 PreToolUse hook 接入执行路径（agentID 闭包绑定、与 CanUseTool/computeDisabledBuiltins 共存） |
+| 24 | [DSN_24_skill_registry.md](DSN_24_skill_registry.md) | Skill 系统注册化与注入管控（注册表、授权过滤、内容校验、审计、迁移兼容） |
 
 ### 附录
 

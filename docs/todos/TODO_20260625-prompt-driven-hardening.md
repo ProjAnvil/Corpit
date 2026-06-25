@@ -1,7 +1,7 @@
 ---
 id: "20260625-prompt-driven-hardening"
 title: "Prompt 软约束硬化：沙箱接入 / Skill 注册化 / 行为 guard"
-status: pending
+status: in-progress
 assignee: lead
 priority: P0
 created: "2026-06-25"
@@ -27,15 +27,15 @@ depends_on: []
 ```mermaid
 kanban
   todo[待办]
-    task_p0_1[P0-1: SandboxManager.Evaluate 接入执行路径]@{ priority: Very High }
-    task_p1_1[P1-1: Skill 系统注册化与注入管控]@{ priority: High }
     task_p1_2[P1-2: 行为约束 code 兜底（invite 部门/限流）]@{ priority: High }
     task_p2_1[P2-1: prompt.go 安全约束与行为规范分离]@{ priority: Medium }
-    task_p2_2[P2-2: 同步 04-10 TODO 状态 + 更新 DESIGN.md]@{ priority: Medium }
   inprogress[进行中]
+    task_p1_1[P1-1: Skill 系统注册化与注入管控（DSN 通过，排队 P0-1 后实施）]@{ priority: High }
   verify[待验证]
   blocked[阻塞]
   done[已完成]
+    task_p0_1[P0-1: 沙箱通电 ✅ AC1-18 全达成（真实 curl|sh deny）]@{ priority: Very High }
+    task_p2_2[P2-2: 同步 04-10 TODO 状态 + 更新 DESIGN.md ✅]@{ priority: Medium }
 ```
 
 **列定义**：
@@ -100,7 +100,7 @@ grep -n "PermissionModeDefault\|PermissionModeAcceptEdits\|acceptEdits" internal
 
 > P0 = 当前存在运行时安全洞：安全机制已实现但因未接入执行路径而形同虚设，Agent 可执行超出策略的操作。
 
-### [ ] P0-1: SandboxManager.Evaluate() 接入执行路径（沙箱引擎通电）
+### [x] P0-1: SandboxManager.Evaluate() 接入执行路径（沙箱引擎通电） ✅ FIXED (2026-06-25)
 
 - **实际现状**（源码核实）：
   - 文件：`internal/engine/sandbox.go`（574 行，完整实现）
@@ -137,7 +137,7 @@ grep -n "PermissionModeDefault\|PermissionModeAcceptEdits\|acceptEdits" internal
 
 > P1 = 安全机制缺失或仅 prompt 驱动，导致核心安全边界无法由代码兑现，存在 prompt 注入面。
 
-### [ ] P1-1: Skill 系统注册化与注入管控
+### [~] P1-1: Skill 系统注册化与注入管控
 
 - **实际现状**（源码核实）：
   - 文件：`internal/config/skill_scanner.go`（212 行）、`internal/agent/prompt.go`（285 行）
@@ -168,23 +168,23 @@ grep -n "PermissionModeDefault\|PermissionModeAcceptEdits\|acceptEdits" internal
 
 ---
 
-### [ ] P1-2: 行为约束 code 兜底（invite 部门约束 + 限流）
+### [ ] P1-2: 行为约束 code 兜底（关键写操作限流）
 
 - **实际现状**（源码核实）：
   - 文件：`internal/agent/prompt.go:229`、`internal/mcp/tool_permissions.go`
   - 已实现部分：`corpit_invite_agent` 已有 RBAC（`toolPermissionMap` 映射 `room:update`，IC 默认无）——**"谁能 invite"已被 P0-1(04-10) 覆盖**
   - **缺失部分**（仍纯 prompt）：
     1. `prompt.go:229` "Do NOT proactively invite" —— 仅 prompt，无频率/触发限制
-    2. invite 的同部门约束 —— IC 只能邀请同部门 agent（[[TODO_20260410-deterministic-enforcement]] P2-1 计划但未做）
-    3. create_room / transition_phase 的滥用无限流
-- **影响**：agent 忽略 prompt 即可无限 invite 跨部门 agent、批量建房，破坏组织边界与资源
+    2. ~~invite 的同部门约束~~ ✅ **已完成**（`tools_chat.go:183-189`，IC 跨部门 invite 返回 error；2026-06-25 P2-2 核实）
+    3. create_room / transition_phase / invite 的滥用**无限流** ← 唯一剩余缺口
+- **影响**：~~跨部门 invite~~（已封堵）；agent 忽略 prompt 仍可批量建房 / 超量 invite，耗尽资源
 - **目标**：
-  1. `corpit_invite_agent` handler 增加同部门检查（IC 角色）
-  2. 关键写操作（invite/create_room/transition_phase）增加限流（每 agent 每窗口次数上限）
+  1. ~~`corpit_invite_agent` handler 增加同部门检查（IC 角色）~~ ✅ 已完成（`tools_chat.go:183-189`）
+  2. 关键写操作（invite/create_room/transition_phase）增加限流（每 agent 每窗口次数上限）← **唯一剩余**
 - **验收标准**：
-  - IC 邀请跨部门 agent 返回权限拒绝
-  - 单 agent 短时间内超量 invite/create_room 被限流拒绝并审计
-  - `go test ./internal/mcp/...` 覆盖上述场景
+  - ~~IC 邀请跨部门 agent 返回权限拒绝~~ ✅ 已达成（`tools_chat.go:189`）
+  - 单 agent 短时间内超量 invite/create_room/transition_phase 被限流拒绝并审计
+  - `go test ./internal/mcp/...` 覆盖限流场景
 - **文件变更**：
   - `internal/mcp/tools_chat.go`（或对应 invite handler）：部门检查 + 限流
   - 可能复用 `internal/mcp/ratelimit.go`
@@ -211,7 +211,7 @@ grep -n "PermissionModeDefault\|PermissionModeAcceptEdits\|acceptEdits" internal
 
 ---
 
-### [ ] P2-2: 同步 04-10 TODO 状态 + 更新 DESIGN.md
+### [x] P2-2: 同步 04-10 TODO 状态 + 更新 DESIGN.md ✅ FIXED (2026-06-25)
 
 - **实际现状**（源码核实）：
   - [[TODO_20260410-deterministic-enforcement]] 所有条目标记 `[ ]`，但 P0-1(MCP 权限)、P1-1(ResourceFile→computeDisabledBuiltins)、P2-2(Runtime.Permissions 清理) 实际**已在源码落地**

@@ -60,6 +60,28 @@ type QueryOptions struct {
 	// The callback blocks until the human responds. It receives the tool
 	// name and input, and returns (allow bool, err error).
 	ToolApprovalCallback ToolApprovalCallback
+
+	// SandboxEnforcer, when non-nil, evaluates every Claude built-in tool
+	// call (Bash/Write/Edit/Read) against agent sandbox policy before the
+	// CLI executes it. A non-empty DenyReason blocks the call. It is
+	// implemented by the engine layer; the provider depends only on this
+	// abstraction (dependency inversion per DSN_9).
+	SandboxEnforcer ToolSandboxEnforcer
+}
+
+// ToolSandboxEnforcer evaluates a Claude built-in tool invocation against an
+// agent's sandbox policy.
+//
+// EvaluateTool returns a non-empty denyReason to block the tool call, or "" to
+// allow it. toolName is a Claude built-in (Bash/Write/Edit/Read); toolInput is
+// the tool's argument map (e.g. {"command": "..."}). The audited flag is true
+// when the call is allowed but recorded (e.g. a dangerous command that policy
+// permits only under audit).
+//
+// Implementations must be safe for concurrent use; the same enforcer is shared
+// across all tool calls of one provider instance.
+type ToolSandboxEnforcer interface {
+	EvaluateTool(ctx context.Context, toolName string, toolInput map[string]any) (denyReason string, audited bool)
 }
 
 // ToolDefinition defines a tool that can be called by the AI.

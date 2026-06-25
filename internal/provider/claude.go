@@ -132,6 +132,38 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 		}
 	}
 
+	// Wire up the PreToolUse sandbox hook (DSN_23). This runs before the CLI's
+	// permission-mode step, so it blocks dangerous tools in EVERY mode —
+	// including the default acceptEdits, which CanUseTool cannot cover (it
+	// only mounts under supervised). A deny reason turns into a
+	// permissionDecision "deny" that the model receives.
+	if opts.SandboxEnforcer != nil {
+		enforcer := opts.SandboxEnforcer // capture
+		claudeOpts.Hooks = map[claude.HookEvent][]claude.HookMatcher{
+			claude.HookEventPreToolUse: {
+				{
+					Matcher: "Bash|Write|Edit|Read",
+					Hooks: []claude.HookCallback{func(input claude.HookInput, _ string, _ claude.HookContext) (claude.HookOutput, error) {
+						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						defer cancel()
+						reason, _ := enforcer.EvaluateTool(ctx, input.ToolName, input.ToolInput)
+						if reason == "" {
+							return claude.HookOutput{}, nil // allow; CLI continues to permission mode
+						}
+						return claude.HookOutput{
+							HookSpecificOutput: map[string]any{
+								"hookEventName":            "PreToolUse",
+								"permissionDecision":       "deny",
+								"permissionDecisionReason": "sandbox: " + reason,
+							},
+						}, nil
+					}},
+					Timeout: 5 * time.Second, // CLI-side hard cap; > callback's 3s for translation margin
+				},
+			},
+		}
+	}
+
 	return &ClaudeProvider{
 		opts: claudeOpts,
 	}, nil

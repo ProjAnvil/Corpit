@@ -56,6 +56,15 @@ type Engine struct {
 	SandboxManager    *SandboxManager
 	AuditLogger       *AuditLogger
 
+	// EnableSandboxEnforcement toggles the PreToolUse sandbox hook. When true
+	// (default) every Claude built-in tool call (Bash/Write/Edit/Read) is
+	// evaluated by SandboxManager before execution. Operators may set this to
+	// false to disable enforcement for troubleshooting. See DSN_23.
+	EnableSandboxEnforcement bool
+	// SandboxReadMode governs only the Read path: ReadDeny (default) blocks
+	// out-of-zone reads; ReadAuditOnly allows them but logs an audit entry.
+	SandboxReadMode SandboxReadMode
+
 	// Artifact & strategy managers
 	ArtifactManager  *ArtifactManager
 	CorpManager      *CorpManager
@@ -536,6 +545,20 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 				opts.AddDirs = append(opts.AddDirs, z.ZonePath)
 			}
 		}
+	}
+
+	// Wire the sandbox enforcer so every Claude built-in tool call
+	// (Bash/Write/Edit/Read) is evaluated against agent sandbox policy before
+	// the CLI executes it. This is the production Evaluate() call path
+	// (DSN_23 §7). Defaults to enabled; disable via EnableSandboxEnforcement.
+	if e.EnableSandboxEnforcement && e.SandboxManager != nil {
+		readMode := e.SandboxReadMode
+		if readMode == 0 {
+			readMode = ReadDeny // default when zero-valued
+		}
+		opts.SandboxEnforcer = NewSandboxEnforcer(
+			e.SandboxManager, agentRec.ID, workingDir, e.AuditLogger, readMode,
+		)
 	}
 
 	// Inject decrypted API key from provider_configs (global DB).

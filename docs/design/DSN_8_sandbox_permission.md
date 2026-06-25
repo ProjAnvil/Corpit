@@ -109,6 +109,12 @@ SandboxAudit  // 允许但记录告警
 
 ### 8.7 生产环境集成
 
+> ⚠️ **实现状态（2026-06-25 源码核实）**：本节描述的是**当前已生效**的集成路径。
+> 注意：`SandboxManager.Evaluate()`（8.2-8.6 描述的评估流程）**已完整实现（`internal/engine/sandbox.go:162`）但尚未接入执行路径**——全项目零生产调用点（`grep -rn "\.Evaluate(" --include="*.go" internal/ | grep -vE "_test|sandbox.go:"` 无匹配）。当前仅 `InitAgentPolicy`(`engine.go:462`) 与 `ListTrustedZones`(`engine.go:533`) 被调用。因此：
+> - **命令风险分级（8.3）、网络出站策略（8.5 NetworkPolicy）、8.6 的"默认拒绝/路径遍历防护"等自动评估保障，实际均未生效**——这些依赖 Evaluate 接入执行路径才会触发。
+> - 当前生效的文件隔离仅靠下方 8.7.1（CWD+AcceptEdits）+ 8.7.2（TrustedZones→AddDirs）+ `computeDisabledBuiltins`(`engine.go:606`) 按 ResourceFile 权限整体禁 Bash/Edit/Write（粗粒度）。
+> - Evaluate 接入由 [[TODO_20260625-prompt-driven-hardening]] 的 P0-1 / [DSN_23_sandbox_enforcement.md](DSN_23_sandbox_enforcement.md) 接续。
+
 SandboxManager 通过以下路径与 Claude CLI Provider 集成，实现确定性的文件系统隔离：
 
 #### 8.7.1 CWD + AcceptEdits
@@ -130,11 +136,13 @@ SandboxManager.ListTrustedZones(agentID)
 
 #### 8.7.3 不变量
 
-| 保证 | 机制 |
-|------|------|
-| Agent 无法访问 CWD 和 TrustedZones 以外的文件 | AcceptEdits + AddDirs |
-| Agent 无法获得 BypassPermissions | 代码中已移除该选项 |
-| 新增信任区域需通过 SandboxManager API | TrustedZones 持久化在 DB |
+| 保证 | 机制 | 状态 |
+|------|------|------|
+| Agent 无法访问 CWD 和 TrustedZones 以外的文件 | AcceptEdits + AddDirs | ✅ 已生效（8.7.1/8.7.2） |
+| Agent 无法获得 BypassPermissions | 代码中已移除该选项 | ✅ 已生效 |
+| 新增信任区域需通过 SandboxManager API | TrustedZones 持久化在 DB | ✅ 已生效 |
+| 危险命令（rm/sudo/curl 等）被分级拦截 | Evaluate + ClassifyCommand | ❌ **未生效**（Evaluate 未接入，见上方实现状态） |
+| 网络出站受主机白/黑名单约束 | evaluateNetwork | ❌ **未生效**（同上） |
 
 ### 8.8 Supervised 模式（人工审批）
 
@@ -243,15 +251,18 @@ type SessionRule struct {
 
 Supervised 模式和 Zone-Based 沙箱是**互补**的两层防护：
 
-| 维度 | Zone-Based 沙箱 (8.1-8.7) | Supervised 模式 (8.8) |
+| 维度 | Zone-Based 沙箱 (8.1-8.6) | Supervised 模式 (8.8) |
 |------|--------------------------|----------------------|
 | 评估方式 | 自动（规则引擎） | 交互式（人工审批） |
 | 延迟 | 零延迟 | 阻塞等待人工决策 |
 | 适用场景 | 日常开发任务 | 高安全要求、关键操作审查 |
 | 配置粒度 | 全局 + 角色默认策略 | Per-Agent |
 | 实施层 | Corpit SandboxManager | Claude CLI PermissionMode + CanUseTool |
+| **实现状态（2026-06-25）** | ⚠️ **Evaluate 未接入执行路径**，仅 CLI allowed-dirs + DisabledBuiltinTools 生效 | ✅ 已接通（`claude.go:121` CanUseTool + `engine.go:518` RequestApproval） |
 
 两者可以同时启用：Zone-Based 沙箱在 Corpit 层限制文件/命令/网络访问范围；Supervised 模式在 Claude CLI 层对危险操作要求人工确认。
+
+> 注：当前 Zone-Based 沙箱的"自动评估"部分（命令分级/网络策略/默认拒绝）依赖 `Evaluate()` 接入执行路径才会生效，**截至 2026-06-25 此接入尚未完成**（见 8.7 实现状态说明）。文件路径隔离通过 8.7.1/8.7.2 的 CLI 机制已生效。
 
 ---
 

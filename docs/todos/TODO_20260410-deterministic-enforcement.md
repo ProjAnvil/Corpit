@@ -15,16 +15,16 @@
 ```mermaid
 kanban
   todo[待办]
-    task_p0_1[P0-1: MCP 工具角色权限检查]@{ priority: Very High }
-    task_p0_2[P0-2: SandboxManager 接入生产路径]@{ priority: Very High }
-    task_p1_1[P1-1: ResourceFile 权限激活]@{ priority: High }
-    task_p1_2[P1-2: QuerySync 动态 opts 支持]@{ priority: High }
-    task_p2_1[P2-1: 关键行为 Guard Code]@{ priority: Medium }
-    task_p2_2[P2-2: Runtime.Permissions 空壳清理]@{ priority: Medium }
+    task_p0_2[P0-2: SandboxManager 接入生产路径 — 转由 TODO_20260625 P0-1 接续]@{ priority: Very High }
   inprogress[进行中]
   verify[待验证]
   blocked[阻塞]
   done[已完成]
+    task_p0_1[P0-1: MCP 工具角色权限检查]@{ priority: Very High }
+    task_p1_1[P1-1: ResourceFile 权限激活]@{ priority: High }
+    task_p1_2[P1-2: QuerySync 动态 opts 支持]@{ priority: High }
+    task_p2_1[P2-1: 关键行为 Guard Code]@{ priority: Medium }
+    task_p2_2[P2-2: Runtime.Permissions 空壳清理]@{ priority: Medium }
 ```
 
 **列定义**：
@@ -86,12 +86,13 @@ grep -rn "Permissions\|WithPermissions" internal/agent/runtime.go internal/engin
 
 > P0 = 当前存在运行时安全问题、权限越界、Agent 可执行超出角色的操作，或核心安全机制未接入。
 
-### [ ] P0-1: MCP 工具角色权限检查 — 在 MCP bridge 层注入 RBAC
+### [x] P0-1: MCP 工具角色权限检查 — 在 MCP bridge 层注入 RBAC ✅ FIXED (2026-06-25)
 
 - **实际现状**（源码核实）：
-  - `engine/task_tools.go` 已使用 `WithPermission()` 包裹 4 个工具（create_subtask, assign_task, update_task_status, create_artifact）
-  - `internal/mcp/tools_chat.go` 有 10 个工具、`tools_task.go` 有 5 个工具、`tools_memory.go` 有 3 个工具 — 全部无权限检查
-  - MCP Server 构造时未接收 PermissionManager
+  - `engine/task_tools.go` 已使用 `WithPermission()` 包裹 4 个工具（create_subtask:29, assign_task:57, update_task_status:83, create_artifact:168）
+  - `internal/mcp/tool_permissions.go`（60 行）定义 `toolPermissionMap`（18 工具）与 `checkToolPermission()`(:46)
+  - MCP Server `handleToolsCall`(`server.go:228`) 与 `bridgeHandler`(`server.go:490`) 真实调用 `checkToolPermission(ctx, s.engine.PermissionManager, session.AgentID, toolName)` — bridge 层统一拦截已接通
+  - 调用点均有 `s.engine != nil && s.engine.PermissionManager != nil` 守卫（`server.go:227,489`）
 - **影响**：IC 角色可直接执行 transition_phase、remove_member 等管理操作，破坏组织结构和安全边界
 - **根因**：MCP 工具注册时未统一注入权限检查，仅在 engine 层部分工具使用了 WithPermission
 - **目标**：
@@ -141,11 +142,13 @@ grep -rn "Permissions\|WithPermissions" internal/agent/runtime.go internal/engin
 
 ### [ ] P0-2: SandboxManager 接入生产路径
 
-- **实际现状**（源码核实）：
-  - `engine/engine.go` 中 SandboxManager 已初始化，`bootAgent()` 时已调用 `InitAgentPolicy()`
-  - `Evaluate()` 方法完整实现了文件路径检查、命令风险分级、网络策略
-  - 但在 MCP bridge 和 provider 层没有任何调用点 — `Evaluate()` 仅在测试中调用
-  - Claude CLI 内置的 Read/Write/Edit/Bash 工具直接由 CLI 子进程执行，不经过 MCP 层
+> ⚠️ 未完成 — 由 [[TODO_20260625-prompt-driven-hardening]] 的 **P0-1** 接续。
+
+- **实际现状**（源码核实 2026-06-25）：
+  - `engine/engine.go:462` 调用 `SandboxManager.InitAgentPolicy()`、`engine.go:533` 调用 `ListTrustedZones()` — 仅这两处被调用
+  - `Evaluate()`(`sandbox.go:162`) 在全项目 **零生产调用点**（核实命令 `grep -rn "\.Evaluate(" --include="*.go" internal/ | grep -vE "_test|sandbox.go:"` 无匹配）
+  - 当前退化为 CLI 折中：`engine.go:533` 把 TrustedZones 转 Claude CLI `allowed-dirs`；`computeDisabledBuiltins` 按 ResourceFile 权限整体禁 Bash/Edit/Write（粗粒度）
+  - `ToolMode` 仍为 `open`，未按本条目标切到 `restricted`
 - **影响**：Agent 可读写任意路径文件、执行任意命令，文件沙箱形同虚设
 - **根因**：SandboxManager 设计完整但从未接入实际工具执行链；Claude CLI 内置工具绕过 MCP 层
 - **目标**：
@@ -168,12 +171,12 @@ grep -rn "Permissions\|WithPermissions" internal/agent/runtime.go internal/engin
 
 > P1 = 安全机制已定义但未激活，或核心 provider 能力不完整，导致安全约束无法兑现。
 
-### [ ] P1-1: ResourceFile 权限激活
+### [x] P1-1: ResourceFile 权限激活 ✅ FIXED (2026-06-25)
 
 - **实际现状**（源码核实）：
-  - `internal/engine/permission.go` 定义了 `ResourceFile` 及各级别权限（IC: Create/Read, Manager: Create/Read/Update, CEO: All）
-  - 无任何工具使用 `WithPermission(pm, agentID, ResourceFile, ...)`
-  - 权限矩阵定义完整但完全是死代码
+  - `internal/engine/engine.go:606` `computeDisabledBuiltins()` 完整实现：按 `PermissionManager.Check(agentID, ResourceFile, action)` 结果将 Write/Edit/Bash/Read 映射进 `DisabledBuiltinTools`
+  - 调用点 `engine.go:498`（`computeDisabledBuiltins(agentRec.ID, agentCfg.DisabledBuiltinTools)` → `:509` 写入 runtime）
+  - 粒度说明：仅做到「整体禁用某内置工具」（如 IC 无 Execute 权限则禁 Bash），非按路径细粒度拦截（细粒度仍属 P0-2 范畴）
 - **影响**：IC 角色理论上可执行 Bash 命令、修改任意文件，与权限设计意图矛盾
 - **根因**：Claude CLI 内置工具不经过 MCP，无法直接使用 WithPermission 拦截
 - **目标**：
@@ -195,16 +198,12 @@ grep -rn "Permissions\|WithPermissions" internal/agent/runtime.go internal/engin
 
 ---
 
-### [ ] P1-2: QuerySync 动态 opts 支持
+### [x] P1-2: QuerySync 动态 opts 支持 ✅ FIXED (2026-06-25)
 
 - **实际现状**（源码核实）：
-  - `ClaudeProvider.QuerySync()` 永远使用存储的 opts，忽略参数 opts：
-    ```go
-    func (p *ClaudeProvider) QuerySync(ctx, prompt, opts *QueryOptions) {
-        queryOpts := *p.opts  // 永远用存储的 opts，忽略参数 opts
-    }
-    ```
-  - 无法在运行时按 query 调整 SystemPrompt、MaxTurns、Temperature
+  - `internal/provider/claude.go:154` `mergeSafeOpts(dst, opts)` 实现：仅合并 `SystemPrompt`(:158) 与 `MaxTurns`(:161)，安全敏感字段（AllowedTools/CWD/PermissionMode）明确排除（注释 :150-153）
+  - `QuerySync`(:179 → :184-185) 与 `QueryStream`(:221 → :222-223) 均执行 `queryOpts := *p.opts; mergeSafeOpts(&queryOpts, opts)` — 已 merge 传入 opts，不再忽略
+  - 注：`QueryOptions` 无 `Temperature` 字段，故 Temperature 合并项未实现（不影响主目标）
 - **影响**：不同 phase/场景无法使用定制化的 prompt 参数，所有 query 被迫使用同一套配置
 - **目标**：
   1. 在 shallow copy 后 merge 传入的 opts 到 query opts
@@ -232,14 +231,12 @@ grep -rn "Permissions\|WithPermissions" internal/agent/runtime.go internal/engin
 
 > P2 = 功能存在但有明显短板（行为无 guard、空壳字段未清理），影响安全可靠性和代码可维护性。
 
-### [ ] P2-1: 关键行为 Guard Code
+### [x] P2-1: 关键行为 Guard Code ✅ FIXED (2026-06-25)
 
 - **实际现状**（源码核实）：
-  - `corpit_invite_agent`、`corpit_create_room`、`corpit_transition_phase` 等行为完全依赖 Prompt 约束
-  - 无代码级拦截 — Agent 忽略 Prompt 即可绕过
-- **缺失**：
-  - 代码级权限检查（已在 P0-1 的权限映射中覆盖）
-  - `corpit_invite_agent` 的部门检查 — IC 只能邀请同部门 agent
+  - 权限映射 guard：由 P0-1 的 `toolPermissionMap` 覆盖（create_room→room:create、transition_phase→room:update、remove_member→agent:delete、invite→room:update）
+  - **同部门邀请检查已落地**：`internal/mcp/tools_chat.go:183-189`，IC 角色邀请跨部门 agent 返回 `error: "IC-level agents can only invite agents from the same department"`
+  - 限流（invite/create_room 滥用）未做 — 属增量需求，已转由 [[TODO_20260625-prompt-driven-hardening]] 的 **P1-2** 接续
 - **目标**：
   1. 通过 Fix 1 的权限映射实现主要 guard：
      - `corpit_create_room` 需要 `room:create` 权限 → IC 角色默认无
@@ -257,14 +254,14 @@ grep -rn "Permissions\|WithPermissions" internal/agent/runtime.go internal/engin
 
 ---
 
-### [ ] P2-2: Runtime.Permissions 空壳清理
+### [x] P2-2: Runtime.Permissions 空壳清理 ✅ FIXED (2026-06-25)
 
-- **实际现状**（源码核实）：
-  - `internal/agent/runtime.go` 定义了 `Permissions []string` 字段
-  - `WithPermissions(perms)` setter 存在
-  - 无任何代码读取此字段
-  - `engine.go bootAgent()` 中从 DB 的 `Permissions JSON` 字段解析并设置
-  - 字段存在但从未被读取判断，纯属误导性代码
+- **实际现状**（源码核实 2026-06-25）：
+  - ✅ `internal/agent/runtime.go` 的 `Permissions` 字段与 `WithPermissions()` 方法 **已删除**（`grep -n "Permissions\|WithPermissions" internal/agent/runtime.go` 零匹配）
+  - ✅ `engine.go bootAgent()` 中 `WithPermissions()` 调用已移除
+  - ✅ `internal/mcp/session.go` 的 `Session.Permissions []string` 死字段已删除（2026-06-25 收尾清理）
+  - ✅ 验收 grep `grep -rn "WithPermissions\|Permissions \[\]string" internal/` 返回零匹配；`go build ./...` 通过
+  - 注：`internal/storage/repository/agent_repo.go` 中的 `a.Permissions` 是 DB Agent 表的独立列，与已删的 runtime/session 空壳字段不同，不在本条范围内
 - **缺失**：字段和 setter 应移除，避免新代码误以为权限检查已实现
 - **目标**：
   1. 删除 `Runtime.Permissions` 字段和 `WithPermissions()` 方法
@@ -329,17 +326,18 @@ Design 文档更新
 
 | 文件 | 说明 | 状态 |
 |------|------|------|
-| `internal/mcp/server.go` | MCP Server 定义及 bridge handler | ⚠️ 需新增 permMgr 字段和权限检查 |
-| `internal/mcp/tool_permissions.go` | 工具权限映射表（新文件） | ❌ 待创建 |
-| `internal/mcp/tools_chat.go` | Chat 相关 MCP 工具（10 个） | ⚠️ 需增加同部门邀请检查 |
-| `internal/mcp/tools_task.go` | Task 相关 MCP 工具（5 个） | ⚠️ 无权限检查 |
-| `internal/mcp/tools_memory.go` | Memory 相关 MCP 工具（3 个） | ⚠️ 无权限检查 |
-| `internal/engine/permission.go` | PermissionManager 及 ResourceFile 权限矩阵 | ⚠️ 定义完整但未全面使用 |
-| `internal/engine/engine.go` | Engine 核心（SandboxManager 初始化、bootAgent） | ⚠️ SandboxManager 未接入生产路径 |
+| `internal/mcp/server.go` | MCP Server 定义及 bridge handler | ✅ bridge 层已注入权限检查（:228,:490） |
+| `internal/mcp/tool_permissions.go` | 工具权限映射表 | ✅ 已创建（60 行，toolPermissionMap 18 工具） |
+| `internal/mcp/tools_chat.go` | Chat 相关 MCP 工具（10 个） | ✅ invite 已加同部门检查（:183-189） |
+| `internal/mcp/tools_task.go` | Task 相关 MCP 工具（5 个） | ✅ 经 bridge 层权限检查覆盖 |
+| `internal/mcp/tools_memory.go` | Memory 相关 MCP 工具（3 个） | ✅ 经 bridge 层权限检查覆盖 |
+| `internal/engine/permission.go` | PermissionManager 及 ResourceFile 权限矩阵 | ✅ Check deny-first，已被 MCP/engine 接通 |
+| `internal/engine/engine.go` | Engine 核心（SandboxManager 初始化、bootAgent） | ⚠️ SandboxManager 未接入生产路径（P0-2） |
 | `internal/engine/task_tools.go` | Task 工具 WithPermission 包裹 | ✅ 4 个工具已有权限检查 |
-| `internal/provider/claude.go` | ClaudeProvider 实现 | ⚠️ QuerySync 忽略 opts 参数 |
-| `internal/provider/provider.go` | Provider 接口和 QueryOptions | ⚠️ 缺少 DisallowedWritePatterns |
-| `internal/agent/runtime.go` | Agent Runtime 定义 | ⚠️ Permissions 空壳字段待删除 |
+| `internal/provider/claude.go` | ClaudeProvider 实现 | ✅ QuerySync/QueryStream 已 mergeSafeOpts（:154,:184,:222） |
+| `internal/provider/provider.go` | Provider 接口和 QueryOptions | ⚠️ 仍缺 DisallowedWritePatterns（P0-2 范畴） |
+| `internal/agent/runtime.go` | Agent Runtime 定义 | ✅ Permissions 空壳字段已删除 |
+| `internal/mcp/session.go` | MCP Session 定义 | ✅ Session.Permissions 死字段已删除（P2-2） |
 
 ---
 

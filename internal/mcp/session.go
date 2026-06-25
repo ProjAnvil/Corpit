@@ -15,7 +15,6 @@ type Session struct {
 	CorpID      string
 	CreatedAt   time.Time
 	LastActive  time.Time
-	Permissions []string
 }
 
 // SessionManager handles MCP session creation, validation and expiry.

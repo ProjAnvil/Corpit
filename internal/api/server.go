@@ -155,6 +155,10 @@ func (s *Server) setupRoutes() {
 	api.Post("/providers/:id/ping", h.PingProvider)
 	api.Post("/providers/ping-test", h.PingTestProvider)
 
+	// Security / encryption key management
+	api.Get("/security/encryption-status", h.GetEncryptionStatus)
+	api.Post("/security/encryption-key", h.GenerateEncryptionKey)
+
 	// Performance metrics
 	if s.engine.MetricsCollector != nil {
 		mh := handlers.NewMetricsHandler(s.engine.MetricsCollector)
@@ -193,6 +197,11 @@ func (s *Server) setupRoutes() {
 	api.Post("/tool-approvals/:id", h.ResolveToolApproval)
 	api.Get("/tool-approvals/rules", h.ListApprovalRules)
 	api.Delete("/tool-approvals/rules/:id", h.RemoveApprovalRule)
+
+	// TrustedZone (DSN_26 L3 boundary directories) — agent-scoped.
+	// GET lists all zones for an agent; DELETE removes one by ID.
+	api.Get("/agents/:id/trusted-zones", h.ListTrustedZones)
+	api.Delete("/agents/:id/trusted-zones/:zid", h.RemoveTrustedZone)
 
 	// MCP server routes
 	s.mcpServer.RegisterRoutes(s.app)

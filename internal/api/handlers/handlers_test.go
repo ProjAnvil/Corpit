@@ -104,6 +104,10 @@ func setupEnv(t *testing.T) *testEnv {
 	api.Get("/tool-approvals/rules", h.ListApprovalRules)
 	api.Delete("/tool-approvals/rules/:id", h.RemoveApprovalRule)
 
+	// TrustedZone routes (DSN_26 I7-followup: L3 boundary visualization)
+	api.Get("/agents/:id/trusted-zones", h.ListTrustedZones)
+	api.Delete("/agents/:id/trusted-zones/:zid", h.RemoveTrustedZone)
+
 	t.Cleanup(func() {
 		eng.Stop()
 		sdb.Close()

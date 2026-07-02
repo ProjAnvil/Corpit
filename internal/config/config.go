@@ -17,6 +17,21 @@ type Config struct {
 	Storage  StorageConfig  `mapstructure:"storage"`
 	Logging  LoggingConfig  `mapstructure:"logging"`
 	Frontend FrontendConfig `mapstructure:"frontend"`
+	Sandbox  SandboxConfig  `mapstructure:"sandbox"`
+}
+
+// SandboxConfig holds runtime toggles for the DSN_23/26 sandbox enforcement
+// layer. Today the only knob is the emergency-disable escape hatch; the
+// sandbox is ON by default so that production wirings (which construct the
+// Engine via cmd/corpit) get the PreToolUse hook attached without further
+// configuration.
+type SandboxConfig struct {
+	// EnforcementDisabled is the emergency kill-switch for the sandbox
+	// PreToolUse hook. When true, bootAgent skips wiring NewSandboxEnforcer
+	// into provider.QueryOptions even when SandboxManager is present. This is
+	// intended only for incident response (e.g. a sandbox bug blocking all
+	// tool use); the default false keeps the sandbox active in production.
+	EnforcementDisabled bool `mapstructure:"enforcement_disabled"`
 }
 
 type ServerConfig struct {

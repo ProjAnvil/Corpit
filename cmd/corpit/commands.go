@@ -126,6 +126,7 @@ var initCmd = &cobra.Command{
 		}
 
 		eng := engine.NewEngine(cfg, globalDB.DB, corpDB.DB)
+		applySandboxEnforcementFlag(eng, cfg)
 		if err := eng.SeedCorpFromWizard(ctx, initName, mission, claudeCfg); err != nil {
 			return fmt.Errorf("seed corp: %w", err)
 		}
@@ -265,6 +266,7 @@ var startCmd = &cobra.Command{
 		}
 
 		eng := engine.NewEngine(cfg, globalDB.DB, corpDB.DB)
+		applySandboxEnforcementFlag(eng, cfg)
 
 		// Create MCP server early so agents get MCP tools during boot
 		mcpSrv := mcp.NewServer(eng)
@@ -629,4 +631,30 @@ func setupLogger(level, format string) {
 		Logger: &zl,
 	}.NewZerologHandler()
 	slog.SetDefault(slog.New(handler))
+}
+
+// applySandboxEnforcementFlag wires the DSN_23/26 sandbox PreToolUse hook into
+// the engine unless the operator has explicitly disabled it via
+// sandbox.enforcement_disabled in the config file.
+//
+// This is the single production call site that flips
+// Engine.EnableSandboxEnforcement to true. Before this wiring existed the flag
+// was only ever read (never set), so its zero value false silently disabled
+// the entire sandbox layer in production — the PreToolUse hook was never
+// attached, meaning "open" permission tier agents ran with
+// bypassPermissions but no guardrails (DSN_26 Bug B). The default
+// (EnforcementDisabled == false) keeps the sandbox ON; the config knob is an
+// emergency escape hatch for incident response only.
+func applySandboxEnforcementFlag(eng *engine.Engine, cfg *config.Config) {
+	if cfg.Sandbox.EnforcementDisabled {
+		eng.EnableSandboxEnforcement = false
+		slog.Warn("sandbox enforcement explicitly disabled via config "+
+			"(sandbox.enforcement_disabled=true); PreToolUse hook will NOT be wired — "+
+			"this is an emergency kill-switch, not for routine use",
+			"component", "cmd")
+		return
+	}
+	eng.EnableSandboxEnforcement = true
+	slog.Info("sandbox enforcement enabled; PreToolUse hook will be wired at bootAgent",
+		"component", "cmd")
 }

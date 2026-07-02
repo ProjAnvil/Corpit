@@ -58,6 +58,17 @@ type SessionRule struct {
 	ToolName string           `json:"tool_name"` // exact tool name
 	Decision ApprovalDecision `json:"decision"`  // always_allow or always_deny
 	AgentID  string           `json:"agent_id"`  // empty = applies to all agents
+
+	// BoundaryKey narrows a rule to a specific boundary context (DSN_26 §8.2.1).
+	//
+	// When non-empty, matchBoundaryRule requires the incoming request's
+	// BoundaryKey (derived from the target path or command base) to equal this
+	// value, in addition to the ToolName match. This prevents a rule created
+	// for "/outside/A" from auto-allowing access to "/outside/B".
+	//
+	// When empty (the legacy supervised-tier usage), the rule degrades to a
+	// pure ToolName match — fully backward compatible with pre-DSN_26 callers.
+	BoundaryKey string `json:"boundary_key,omitempty"`
 }
 
 // Errors returned by ToolApprovalManager.
@@ -272,22 +283,110 @@ func (m *ToolApprovalManager) matchRule(agentID, toolName string) *SessionRule {
 
 // addSessionRule appends a new session rule.
 func (m *ToolApprovalManager) addSessionRule(agentID, toolName string, decision ApprovalDecision) {
+	m.addSessionRuleBoundary(agentID, toolName, "", decision)
+}
+
+// addSessionRuleBoundary appends a session rule carrying an optional
+// BoundaryKey (DSN_26 §8.2.1). When boundaryKey is empty the rule is a plain
+// ToolName-scoped rule (identical to addSessionRule). When non-empty, the rule
+// only matches requests whose own BoundaryKey equals boundaryKey.
+//
+// Deduplication considers (agentID, toolName, boundaryKey) as the identity of
+// a rule: a new rule with the same triple replaces any existing one.
+func (m *ToolApprovalManager) addSessionRuleBoundary(agentID, toolName, boundaryKey string, decision ApprovalDecision) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// Deduplicate: remove any existing rule for the same agent+tool.
+	// Deduplicate: remove any existing rule for the same agent+tool+boundaryKey.
 	filtered := m.sessionRules[:0]
 	for _, r := range m.sessionRules {
-		if r.AgentID == agentID && r.ToolName == toolName {
+		if r.AgentID == agentID && r.ToolName == toolName && r.BoundaryKey == boundaryKey {
 			continue
 		}
 		filtered = append(filtered, r)
 	}
 	m.sessionRules = append(filtered, SessionRule{
-		ID:       uuid.New().String(),
-		ToolName: toolName,
-		Decision: decision,
-		AgentID:  agentID,
+		ID:          uuid.New().String(),
+		ToolName:    toolName,
+		Decision:    decision,
+		AgentID:     agentID,
+		BoundaryKey: boundaryKey,
 	})
+}
+
+// BoundaryScope distinguishes the kind of boundary a SessionRule carries a key
+// for (DSN_26 §8.2.1). It selects how the request's BoundaryKey is derived.
+type BoundaryScope string
+
+const (
+	// ScopeZone means the request happened inside a known trusted zone (the
+	// Zone field of the SandboxResult is non-empty). The BoundaryKey is the
+	// matched zone path; this is the "work-product-dangerous inside zone"
+	// case (e.g. rm -rf in-zone).
+	ScopeZone BoundaryScope = "zone"
+	// ScopeOutOfBounds means the request fell outside any trusted zone. The
+	// BoundaryKey is the directory of the target path (file ops) or the
+	// command base (command ops).
+	ScopeOutOfBounds BoundaryScope = "out_of_bounds"
+)
+
+// DeriveBoundaryKey computes the BoundaryKey for a sandbox request under a
+// given scope (DSN_26 §8.2.1). Returns "" when no meaningful key can be
+// derived (callers should treat that as "no boundary narrowing" — the rule
+// will fall back to ToolName-only matching).
+//
+//   - ScopeZone: returns the zone path (caller supplies via zoneOverride; if
+//     empty the function returns "" since we cannot reconstruct the zone from
+//     the request alone).
+//   - ScopeOutOfBounds: for file operations returns the directory of the
+//     target path (cleaned); for command operations returns the executable
+//     base name.
+func DeriveBoundaryKey(req SandboxRequest, scope BoundaryScope, zoneOverride string) string {
+	switch scope {
+	case ScopeZone:
+		return zoneOverride
+	case ScopeOutOfBounds:
+		switch req.Operation {
+		case OpCommand:
+			return extractCommandBase(req.Command)
+		case OpFileRead, OpFileWrite, OpFileDelete:
+			if req.Path == "" {
+				return ""
+			}
+			return filepath.Dir(filepath.Clean(req.Path))
+		}
+	}
+	return ""
+}
+
+// matchBoundaryRule finds the first session rule matching the given agent,
+// tool name AND boundary key (DSN_26 §8.2.1). When boundaryKey is empty the
+// match degrades to the legacy ToolName-only behavior (via matchRule), so
+// pre-DSN_26 callers that never set a BoundaryKey continue to work.
+//
+// Returns nil when no rule matches.
+func (m *ToolApprovalManager) matchBoundaryRule(agentID, toolName, boundaryKey string) *SessionRule {
+	if boundaryKey == "" {
+		return m.matchRule(agentID, toolName)
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for i := range m.sessionRules {
+		r := &m.sessionRules[i]
+		if r.AgentID != "" && r.AgentID != agentID {
+			continue
+		}
+		if !matchToolName(r.ToolName, toolName) {
+			continue
+		}
+		// BoundaryKey-aware match: a rule with an empty BoundaryKey still
+		// matches (legacy rule applies to any boundary); a rule with a
+		// non-empty BoundaryKey only matches when keys are equal.
+		if r.BoundaryKey != "" && r.BoundaryKey != boundaryKey {
+			continue
+		}
+		return r
+	}
+	return nil
 }
 
 // removePending removes a pending approval by ID without resolving it.

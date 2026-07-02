@@ -141,7 +141,24 @@ export type Temperament = 'steady' | 'balanced' | 'lively'
 
 export type ToolMode = 'restricted' | 'open'
 
-export type PermissionMode = 'default' | 'supervised'
+/**
+ * PermissionTier (DSN_26) is the three-tier boundary-driven permission model.
+ *
+ * - `restricted`: sandbox in-zone by command risk (rm still blocked); out-of-zone asks.
+ * - `open`:       sandbox in-zone fully open; out-of-zone read is audit-only, write asks.
+ * - `supervised`: CLI per-tool human review + sandbox hook backstop.
+ *
+ * The legacy `default` value is an alias for `restricted` (see backend
+ * config.ResolvePermissionMode). New agents default to `restricted`.
+ */
+export type PermissionTier = 'restricted' | 'open' | 'supervised'
+
+/**
+ * PermissionMode is the raw value stored in agent config. It includes the
+ * legacy `default` alias so existing agents that still carry it load without
+ * error; the UI normalizes it to `restricted` for display and editing.
+ */
+export type PermissionMode = PermissionTier | 'default'
 
 export interface AgentSettings {
   personality: {
@@ -152,6 +169,8 @@ export interface AgentSettings {
   max_turns: number
   provider: string
   model: string
+  /** langchain-only: which partner backend to use (anthropic / openai / ollama) */
+  partner?: string
   external_skills: string[]
   tool_mode: ToolMode
   disabled_builtin_tools: string[]
@@ -195,9 +214,18 @@ export interface ProviderConfig {
   enabled: boolean
   model?: string
   base_url?: string
+  /** langchain-only: which partner this config corresponds to */
+  partner?: string
   api_key?: string
   has_api_key: boolean
   created_at: string
+}
+
+// Encryption key / security status reported by the security settings page.
+export interface EncryptionStatus {
+  initialized: boolean
+  has_encrypted_data: boolean
+  encrypted_count: number
 }
 
 // Paginated response — matches Go PageResponse (field: "items")
@@ -216,7 +244,7 @@ export interface SSEEvent {
   data?: unknown
 }
 
-// Tool approval types (supervised permission mode)
+// Tool approval types (supervised permission mode + DSN_26 boundary tiers)
 export interface ToolApproval {
   id: string
   agent_id: string
@@ -224,6 +252,8 @@ export interface ToolApproval {
   tool_name: string
   input: Record<string, unknown>
   created_at: string
+  /** DSN_26: boundary context (normalized target path / command base). Empty for legacy supervised flow. */
+  boundary_key?: string
 }
 
 export type ApprovalDecision = 'allow' | 'deny' | 'always_allow' | 'always_deny'
@@ -233,6 +263,26 @@ export interface SessionRule {
   tool_name: string
   decision: ApprovalDecision
   agent_id: string
+  /** DSN_26: boundary key this rule is scoped to. Empty = tool-only (legacy) scope. */
+  boundary_key?: string
+}
+
+/**
+ * TrustedZone (DSN_26 L3) is a persistent, agent-scoped directory the agent is
+ * authorized to operate within. Survives across sessions (sandbox_zones table).
+ *
+ * NOTE: as of I8 there is no dedicated HTTP endpoint for TrustedZones; the type
+ * is included so the visualization component and future endpoints have a stable
+ * shape. The SessionRule visualization (L2) is fully wired to the existing
+ * /tool-approvals/rules endpoint.
+ */
+export interface TrustedZone {
+  id: string
+  agent_id: string
+  zone_path: string
+  permissions: number
+  recursive: boolean
+  description?: string
 }
 
 export type EdgeType = 'INVITED' | 'INVITED_BY' | 'MENTIONED' | 'REPLIED_TO' | 'CO_DISCUSSED' | 'REACTED' | 'IGNORED'

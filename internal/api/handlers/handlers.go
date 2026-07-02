@@ -322,12 +322,16 @@ func (h *Handler) GetAgentStatus(c fiber.Ctx) error {
 }
 
 type createAgentReq struct {
-	Name                 string   `json:"name"`
-	Role                 string   `json:"role"`
-	Level                string   `json:"level"`
-	DeptID               string   `json:"dept_id"`
-	Provider             string   `json:"provider"`
-	Model                string   `json:"model"`
+	Name     string `json:"name"`
+	Role     string `json:"role"`
+	Level    string `json:"level"`
+	DeptID   string `json:"dept_id"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	// Partner is only meaningful for langchain agents; it is stored in the
+	// agent's config JSON under the "partner" key so that bootAgent can select
+	// the matching partner config. Aligned with agentSettingsDTO.
+	Partner              *string  `json:"partner,omitempty"`
 	Persona              string   `json:"persona"`
 	Temperament          string   `json:"temperament"`
 	ToolMode             string   `json:"tool_mode"`
@@ -369,6 +373,7 @@ func (h *Handler) CreateAgent(c fiber.Ctx) error {
 		DeptID:               req.DeptID,
 		Provider:             req.Provider,
 		Model:                req.Model,
+		Partner:              req.Partner,
 		Persona:              req.Persona,
 		Temperament:          req.Temperament,
 		ToolMode:             req.ToolMode,
@@ -1064,6 +1069,7 @@ type agentSettingsDTO struct {
 	MaxTurns             int            `json:"max_turns"`
 	Provider             string         `json:"provider"`
 	Model                string         `json:"model"`
+	Partner              string         `json:"partner,omitempty"`
 	ExternalSkills       []string       `json:"external_skills"`
 	ToolMode             string         `json:"tool_mode"`
 	DisabledBuiltinTools []string       `json:"disabled_builtin_tools"`
@@ -1097,6 +1103,7 @@ func (h *Handler) GetAgentSettings(c fiber.Ctx) error {
 		MaxTurns:             cfg.MaxTurns,
 		Provider:             a.Provider,
 		Model:                a.Model,
+		Partner:              cfg.Partner,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
 		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
@@ -1116,6 +1123,7 @@ type agentConfigJSON struct {
 	ToolMode             string   `json:"tool_mode"`
 	DisabledBuiltinTools []string `json:"disabled_builtin_tools"`
 	PermissionMode       string   `json:"permission_mode"`
+	Partner              string   `json:"partner,omitempty"`
 }
 
 type updateAgentSettingsReq struct {
@@ -1124,6 +1132,7 @@ type updateAgentSettingsReq struct {
 	MaxTurns             *int            `json:"max_turns,omitempty"`
 	Provider             string          `json:"provider,omitempty"`
 	Model                string          `json:"model,omitempty"`
+	Partner              *string         `json:"partner,omitempty"`
 	ExternalSkills       *[]string       `json:"external_skills,omitempty"`
 	ToolMode             *string         `json:"tool_mode,omitempty"`
 	DisabledBuiltinTools *[]string       `json:"disabled_builtin_tools,omitempty"`
@@ -1175,10 +1184,31 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 	}
 	if req.PermissionMode != nil {
 		mode := *req.PermissionMode
-		if mode != "default" && mode != "supervised" {
-			return fiber.NewError(fiber.StatusBadRequest, "permission_mode must be 'default' or 'supervised'")
+		// Accept the three DSN_26 tiers plus the legacy "default" alias (which
+		// config.ResolvePermissionMode maps to "restricted"). Reject anything
+		// else so typos cannot silently produce an unexpected runtime mode.
+		switch mode {
+		case config.PermissionModeRestricted, config.PermissionModeOpen,
+			config.PermissionModeSupervised, config.PermissionModeDefault:
+		default:
+			return fiber.NewError(fiber.StatusBadRequest,
+				"permission_mode must be one of: restricted, open, supervised")
 		}
 		cfg.PermissionMode = mode
+	}
+	if req.Partner != nil {
+		// Partner is only meaningful for langchain agents; for other providers
+		// the value is cleared. Validate against the known partner set so a
+		// typo cannot silently produce a runtime construction error.
+		partner := strings.TrimSpace(*req.Partner)
+		if partner != "" {
+			switch partner {
+			case "anthropic", "openai", "ollama":
+			default:
+				return fiber.NewError(fiber.StatusBadRequest, "partner must be one of: anthropic, openai, ollama")
+			}
+		}
+		cfg.Partner = partner
 	}
 
 	// Serialize back
@@ -1218,6 +1248,7 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		MaxTurns:             cfg.MaxTurns,
 		Provider:             a.Provider,
 		Model:                a.Model,
+		Partner:              cfg.Partner,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
 		DisabledBuiltinTools: cfg.DisabledBuiltinTools,

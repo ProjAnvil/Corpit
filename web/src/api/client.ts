@@ -15,6 +15,7 @@ import type {
   ToolInfo,
   RoleTemplate,
   ProviderConfig,
+  EncryptionStatus,
   PaginatedResponse,
   ToolApproval,
   ApprovalDecision,
@@ -87,6 +88,8 @@ export function createAgent(data: {
   dept_id: string
   provider: string
   model: string
+  /** langchain-only: which partner backend this agent uses */
+  partner?: string
   persona?: string
   temperament?: string
   tool_mode?: string
@@ -280,6 +283,8 @@ export function createProvider(data: {
   api_key?: string
   model?: string
   base_url?: string
+  /** langchain-only: which partner backend this config corresponds to */
+  partner?: string
   enabled?: boolean
 }): Promise<ProviderConfig> {
   return request<ProviderConfig>('/providers', {
@@ -325,11 +330,29 @@ export function pingTestProvider(data: {
   api_key?: string
   model?: string
   base_url?: string
+  /** langchain-only: which partner backend to ping */
+  partner?: string
 }): Promise<{ ok: boolean; error?: string }> {
   return request<{ ok: boolean; error?: string }>('/providers/ping-test', {
     method: 'POST',
     body: JSON.stringify(data),
   })
+}
+
+// --- Security / Encryption ---
+
+export function getEncryptionStatus(): Promise<EncryptionStatus> {
+  return request<EncryptionStatus>('/security/encryption-status')
+}
+
+export function generateEncryptionKey(): Promise<{
+  created: boolean
+  initialized: boolean
+}> {
+  return request<{ created: boolean; initialized: boolean }>(
+    '/security/encryption-key',
+    { method: 'POST' },
+  )
 }
 
 // --- Tasks ---
@@ -389,7 +412,7 @@ export function listLogs(filters?: AuditLogFilters): Promise<{ logs: AuditLog[] 
   return request<{ logs: AuditLog[] }>(`/logs${qs ? `?${qs}` : ''}`)
 }
 
-// --- Tool Approvals (supervised permission mode) ---
+// --- Tool Approvals (supervised permission mode + DSN_26 boundary tiers) ---
 
 export function listPendingApprovals(): Promise<{ approvals: ToolApproval[] }> {
   return request<{ approvals: ToolApproval[] }>('/tool-approvals')

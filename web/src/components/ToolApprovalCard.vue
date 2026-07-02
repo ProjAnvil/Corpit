@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { ToolApproval, ApprovalDecision } from '@/types'
 import { useCorpStore } from '@/stores/corp'
 import { agentColor, senderIcon } from '@/utils/agentColor'
@@ -15,6 +16,7 @@ const emit = defineEmits<{
   resolved: [id: string, decision: ApprovalDecision]
 }>()
 
+const { t } = useI18n()
 const corpStore = useCorpStore()
 const submitting = ref(false)
 
@@ -22,12 +24,14 @@ const senderName = computed(() => props.approval.agent_name || corpStore.agentNa
 
 const isResolved = computed(() => !!props.resolved)
 
-const decisionLabels: Record<ApprovalDecision, string> = {
-  allow: '允许',
-  deny: '拒绝',
-  always_allow: '始终允许',
-  always_deny: '始终拒绝',
-}
+// Resolved-state label lookup keyed by the raw decision value. Maps to the
+// i18n strings so the resolved indicator stays in sync with the button labels.
+const resolvedLabel = computed<Record<ApprovalDecision, string>>(() => ({
+  allow: t('permission.approvalResolvedAllow'),
+  deny: t('permission.approvalResolvedDeny'),
+  always_allow: t('permission.approvalResolvedAlwaysAllow'),
+  always_deny: t('permission.approvalResolvedAlwaysDeny'),
+}))
 
 const inputSummary = computed(() => {
   const input = props.approval.input
@@ -73,7 +77,7 @@ async function handleDecision(decision: ApprovalDecision) {
         <span class="text-xs font-medium text-base-content/50">{{ senderName }}</span>
         <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-warning/15 text-warning">
           <ShieldAlert class="w-3 h-3" />
-          请求权限
+          {{ t('permission.approvalRequestBadge') }}
         </span>
       </div>
 
@@ -89,12 +93,17 @@ async function handleDecision(decision: ApprovalDecision) {
           <span class="font-mono text-xs font-semibold text-warning">{{ approval.tool_name }}</span>
         </div>
 
+        <!-- Boundary key (DSN_26): shows the out-of-zone path / command base -->
+        <div v-if="approval.boundary_key" class="text-[10px] text-base-content/40 mb-1 font-mono break-all">
+          <span class="opacity-60">boundary:</span> {{ approval.boundary_key }}
+        </div>
+
         <!-- Input summary -->
         <div v-if="inputSummary" class="text-xs text-base-content/50 font-mono bg-base-300/50 rounded-lg px-2 py-1.5 mb-2 break-all whitespace-pre-wrap max-h-24 overflow-y-auto">
           {{ inputSummary }}
         </div>
 
-        <!-- Decision buttons (when pending) -->
+        <!-- Decision buttons (when pending) — DSN_26 §10.2 four-button layout -->
         <div v-if="!isResolved" class="flex flex-wrap gap-1.5">
           <button
             class="btn btn-success btn-xs gap-1"
@@ -102,7 +111,16 @@ async function handleDecision(decision: ApprovalDecision) {
             @click="handleDecision('allow')"
           >
             <Check class="w-3 h-3" />
-            允许
+            {{ t('permission.approvalAllowOnce') }}
+          </button>
+          <!-- "Allow & remember" is the recommended primary action (DSN_26 §10.2) -->
+          <button
+            class="btn btn-primary btn-xs gap-1"
+            :disabled="submitting"
+            @click="handleDecision('always_allow')"
+          >
+            <ShieldCheck class="w-3 h-3" />
+            {{ t('permission.approvalAlwaysAllow') }}
           </button>
           <button
             class="btn btn-error btn-xs gap-1"
@@ -110,15 +128,7 @@ async function handleDecision(decision: ApprovalDecision) {
             @click="handleDecision('deny')"
           >
             <X class="w-3 h-3" />
-            拒绝
-          </button>
-          <button
-            class="btn btn-outline btn-success btn-xs gap-1"
-            :disabled="submitting"
-            @click="handleDecision('always_allow')"
-          >
-            <ShieldCheck class="w-3 h-3" />
-            始终允许
+            {{ t('permission.approvalDenyOnce') }}
           </button>
           <button
             class="btn btn-outline btn-error btn-xs gap-1"
@@ -126,14 +136,14 @@ async function handleDecision(decision: ApprovalDecision) {
             @click="handleDecision('always_deny')"
           >
             <ShieldOff class="w-3 h-3" />
-            始终拒绝
+            {{ t('permission.approvalAlwaysDeny') }}
           </button>
         </div>
 
         <!-- Resolved indicator -->
         <div v-else class="flex items-center gap-1.5 text-xs text-base-content/40">
           <Check class="w-3.5 h-3.5" />
-          <span>用户选择了 <strong class="text-base-content/60">{{ decisionLabels[resolved!] }}</strong></span>
+          <span>{{ t('permission.approvalResolvedPrefix') }} <strong class="text-base-content/60">{{ resolvedLabel[resolved!] }}</strong></span>
         </div>
       </div>
     </div>

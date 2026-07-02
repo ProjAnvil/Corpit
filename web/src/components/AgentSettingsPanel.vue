@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useCorpStore } from '@/stores/corp'
-import { getAgentSettings, updateAgentSettings, listExternalSkills, listTools } from '@/api/client'
-import type { AgentSettings, Temperament, ToolMode, PermissionMode, ExternalSkill, ToolInfo } from '@/types'
-import { X, Save, Check, Bot, Wrench, Brain, Thermometer, FolderSearch, ShieldCheck, ShieldOff, Eye, EyeOff } from 'lucide-vue-next'
+import { getAgentSettings, updateAgentSettings, listExternalSkills, listTools, listProviders } from '@/api/client'
+import type { AgentSettings, Temperament, ToolMode, PermissionTier, PermissionMode, ExternalSkill, ToolInfo, ProviderConfig } from '@/types'
+import { X, Save, Check, Bot, Wrench, Brain, Thermometer, FolderSearch, ShieldCheck, ShieldOff, ShieldAlert, Eye, EyeOff, Lock, Unlock } from 'lucide-vue-next'
 import { agentColor, roleIcon } from '@/utils/agentColor'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   agentId: string
@@ -28,10 +31,112 @@ const allowedTools = ref<string[]>([])
 const maxTurns = ref(10)
 const provider = ref('')
 const model = ref('')
+const partner = ref('')
 const temperament = ref<Temperament>('balanced')
 const toolMode = ref<ToolMode>('restricted')
 const disabledBuiltinTools = ref<string[]>([])
-const permissionMode = ref<PermissionMode>('default')
+// permissionTier holds the canonical DSN_26 tier. The backend may return the
+// legacy "default" alias; we normalize it to "restricted" on load so the radio
+// group always reflects a real tier. New agents default to "restricted".
+const permissionTier = ref<PermissionTier>('restricted')
+// pendingOpenTier tracks whether the user is trying to switch to "open" and
+// must first pass the risk-confirmation modal (DSN_26 R5).
+const showOpenConfirm = ref(false)
+
+// Provider dropdown state (populated from listProviders).
+const availableTypes = ref<string[]>([])
+const providerConfigs = ref<ProviderConfig[]>([])
+
+// langchainPartners lists the partner values of already-configured langchain
+// provider configs (deduped). These are the only meaningful partner options —
+// selecting one without a config would leave the agent with no API key.
+const langchainPartners = computed(() => {
+  const set = providerConfigs.value
+    .filter((p) => p.type === 'langchain' && p.partner)
+    .map((p) => p.partner as string)
+  return [...new Set(set)]
+})
+
+// isProviderConfigured reports whether the given type has at least one enabled
+// config with an api key, used to flag unconfigured providers in the dropdown.
+function isProviderConfigured(t: string): boolean {
+  return providerConfigs.value.some((p) => p.type === t && p.has_api_key)
+}
+
+// isPartnerConfigured reports whether a langchain partner has a configured key.
+function isPartnerConfigured(p: string): boolean {
+  return providerConfigs.value.some((c) => c.type === 'langchain' && c.partner === p && c.has_api_key)
+}
+
+// configuredProviderConfigs lists only provider configs with an api key — the
+// only valid choices when binding an agent to a provider instance (DSN_25
+// provider-binding refactor).
+const configuredProviderConfigs = computed(() =>
+  providerConfigs.value.filter((c) => c.has_api_key),
+)
+
+// selectedProviderConfigId tracks which config instance matches the current
+// provider+partner combo (for editing existing agents it is resolved after
+// loadSettings; selecting a new config updates provider/model/partner).
+const selectedProviderConfigId = ref('')
+
+// providerConfigLabel renders "name (Type · partner)" for a config instance.
+function providerConfigLabel(c: ProviderConfig): string {
+  const typeLabel = providerLabel(c.type)
+  return c.type === 'langchain' && c.partner
+    ? `${c.name} (${typeLabel} · ${c.partner})`
+    : `${c.name} (${typeLabel})`
+}
+
+// onProviderConfigChange inherits provider/model/partner from the selected
+// config instance into the editable fields. model becomes read-only.
+function onProviderConfigChange(configId: string) {
+  const cfg = providerConfigs.value.find((c) => c.id === configId)
+  if (!cfg) {
+    provider.value = ''
+    model.value = ''
+    partner.value = ''
+    return
+  }
+  provider.value = cfg.type
+  model.value = cfg.model ?? ''
+  partner.value = cfg.type === 'langchain' ? (cfg.partner ?? '') : ''
+}
+
+// providerLabel renders a human-readable name for each engine type. langchain
+// is the new second engine alongside the existing providers.
+function providerLabel(t: string): string {
+  const labels: Record<string, string> = {
+    openai: 'OpenAI',
+    'claude-api': 'Claude API',
+    claude: 'Claude (Local)',
+    gemini: 'Google Gemini',
+    ollama: 'Ollama',
+    langchain: 'LangChain',
+  }
+  return labels[t] ?? t
+}
+
+// modelPlaceholder hints at valid model names based on the selected partner
+// (langchain) or provider type. Per DSN_25 design C: model stays a free text
+// field because model catalogs drift quickly; the placeholder just guides.
+const modelPlaceholder = computed(() => {
+  if (provider.value === 'langchain') {
+    switch (partner.value) {
+      case 'anthropic': return 'claude-sonnet-4-5'
+      case 'openai':    return 'gpt-4.1'
+      case 'ollama':    return 'llama3'
+      default:          return '先选择 partner'
+    }
+  }
+  switch (provider.value) {
+    case 'openai':      return 'gpt-4o'
+    case 'claude-api':  return 'claude-sonnet-4-6'
+    case 'gemini':      return 'gemini-2.5-flash'
+    case 'ollama':      return 'llama3'
+    default:            return 'claude-sonnet-4-20250514'
+  }
+})
 
 // Claude CLI built-in tools available in restricted mode
 const builtinTools: { name: string; label: string; desc: string }[] = [
@@ -58,25 +163,45 @@ async function loadSettings() {
   loading.value = true
   error.value = ''
   try {
-    const [settingsRes, skillsRes, toolsRes] = await Promise.all([
+    const [settingsRes, skillsRes, toolsRes, providersRes] = await Promise.all([
       getAgentSettings(props.agentId),
       listExternalSkills(),
       listTools(),
+      listProviders(),
     ])
     settings.value = settingsRes
     availableExternalSkills.value = skillsRes.skills ?? []
     availableTools.value = toolsRes.tools ?? []
+    availableTypes.value = providersRes.available_types ?? []
+    providerConfigs.value = providersRes.providers ?? []
     // Populate form
     persona.value = settingsRes.personality?.persona ?? ''
     allowedTools.value = settingsRes.allowed_tools ?? []
     maxTurns.value = settingsRes.max_turns || 10
     provider.value = settingsRes.provider ?? ''
     model.value = settingsRes.model ?? ''
+    partner.value = settingsRes.partner ?? ''
     temperament.value = settingsRes.personality?.temperament || 'balanced'
     selectedExternalSkills.value = settingsRes.external_skills ?? []
     toolMode.value = settingsRes.tool_mode || 'restricted'
     disabledBuiltinTools.value = settingsRes.disabled_builtin_tools ?? []
-    permissionMode.value = settingsRes.permission_mode || 'default'
+    // Normalize the stored permission_mode to a canonical DSN_26 tier. The
+    // legacy "default" value (and empty string) alias to "restricted"; any
+    // other unknown value also falls back to "restricted" (safe default).
+    const storedMode = settingsRes.permission_mode
+    permissionTier.value =
+      storedMode === 'open' ? 'open'
+      : storedMode === 'supervised' ? 'supervised'
+      : 'restricted'
+    // Resolve the provider config instance that matches this agent's current
+    // provider+partner so the selector shows the bound instance. For langchain
+    // agents we match on both type and partner; otherwise just on type.
+    selectedProviderConfigId.value = ''
+    const matchCfg = providerConfigs.value.find((c) =>
+      c.type === provider.value &&
+      (provider.value !== 'langchain' || c.partner === partner.value),
+    )
+    if (matchCfg) selectedProviderConfigId.value = matchCfg.id
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -115,6 +240,52 @@ function isBuiltinEnabled(name: string): boolean {
   return !disabledBuiltinTools.value.includes(name)
 }
 
+// Tier metadata for the three-way selector (DSN_26 §3.1). Icons and colors
+// match the existing visual language of the panel.
+const tierOptions = computed(() => [
+  {
+    value: 'restricted' as PermissionTier,
+    icon: Lock,
+    label: t('permission.tierRestrictedName'),
+    desc: t('permission.tierRestrictedDesc'),
+  },
+  {
+    value: 'open' as PermissionTier,
+    icon: Unlock,
+    label: t('permission.tierOpenName'),
+    desc: t('permission.tierOpenDesc'),
+  },
+  {
+    value: 'supervised' as PermissionTier,
+    icon: Eye,
+    label: t('permission.tierSupervisedName'),
+    desc: t('permission.tierSupervisedDesc'),
+  },
+])
+
+// selectTier is invoked when the user clicks a tier radio. Switching TO "open"
+// requires a second confirmation (DSN_26 R5: open-tier misuse risk). Switching
+// away from "open" (or to restricted/supervised) applies immediately.
+function selectTier(tier: PermissionTier) {
+  if (tier === 'open' && permissionTier.value !== 'open') {
+    // Queue the switch behind the confirmation modal.
+    showOpenConfirm.value = true
+    return
+  }
+  permissionTier.value = tier
+}
+
+// confirmOpenTier is called when the user acknowledges the risk in the modal.
+function confirmOpenTier() {
+  permissionTier.value = 'open'
+  showOpenConfirm.value = false
+}
+
+// cancelOpenTier dismisses the modal without changing the tier.
+function cancelOpenTier() {
+  showOpenConfirm.value = false
+}
+
 async function handleSave() {
   saving.value = true
   error.value = ''
@@ -129,10 +300,15 @@ async function handleSave() {
       max_turns: maxTurns.value,
       provider: provider.value,
       model: model.value,
+      // partner is only meaningful for langchain; clear it otherwise so the
+      // backend never sees a stale partner on a non-langchain provider.
+      partner: provider.value === 'langchain' ? partner.value : '',
       external_skills: selectedExternalSkills.value,
       tool_mode: toolMode.value,
       disabled_builtin_tools: disabledBuiltinTools.value,
-      permission_mode: permissionMode.value,
+      // Always send the canonical tier. Even if the stored value was the
+      // legacy "default", we persist "restricted" so the config migrates.
+      permission_mode: permissionTier.value,
     })
     settings.value = updated
     success.value = '保存成功'
@@ -303,49 +479,35 @@ watch(() => props.agentId, () => {
         </div>
       </div>
 
-      <!-- Permission Mode section -->
+      <!-- Permission Tier section (DSN_26 three-tier selector) -->
       <div>
         <div class="flex items-center gap-1.5 mb-2">
-          <Eye class="w-3.5 h-3.5 text-error" />
-          <span class="text-xs font-semibold uppercase tracking-wider text-base-content/50">权限模式</span>
+          <ShieldAlert class="w-3.5 h-3.5 text-error" />
+          <span class="text-xs font-semibold uppercase tracking-wider text-base-content/50">{{ t('permission.sectionTitle') }}</span>
         </div>
+        <p class="text-[10px] text-base-content/40 mb-2">{{ t('permission.sectionDesc') }}</p>
         <div class="flex flex-col gap-1">
           <label
+            v-for="opt in tierOptions"
+            :key="opt.value"
             class="flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-colors"
-            :class="permissionMode === 'default' ? 'bg-error/10' : 'hover:bg-base-300'"
+            :class="permissionTier === opt.value ? 'bg-error/10' : 'hover:bg-base-300'"
+            @click.prevent="selectTier(opt.value)"
           >
             <input
-              v-model="permissionMode"
               type="radio"
-              name="permissionMode"
-              value="default"
+              name="permissionTier"
+              :value="opt.value"
+              :checked="permissionTier === opt.value"
               class="radio radio-error radio-xs"
+              @click.prevent="selectTier(opt.value)"
             />
             <div>
               <div class="text-xs font-medium flex items-center gap-1">
-                <EyeOff class="w-3 h-3" />
-                自动模式
+                <component :is="opt.icon" class="w-3 h-3" />
+                {{ opt.label }}
               </div>
-              <div class="text-[10px] text-base-content/40">工具调用自动批准，无需人工确认</div>
-            </div>
-          </label>
-          <label
-            class="flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-colors"
-            :class="permissionMode === 'supervised' ? 'bg-error/10' : 'hover:bg-base-300'"
-          >
-            <input
-              v-model="permissionMode"
-              type="radio"
-              name="permissionMode"
-              value="supervised"
-              class="radio radio-error radio-xs"
-            />
-            <div>
-              <div class="text-xs font-medium flex items-center gap-1">
-                <Eye class="w-3 h-3" />
-                监督模式
-              </div>
-              <div class="text-[10px] text-base-content/40">Agent 执行工具前需要人工审批确认</div>
+              <div class="text-[10px] text-base-content/40">{{ opt.desc }}</div>
             </div>
           </label>
         </div>
@@ -420,22 +582,46 @@ watch(() => props.agentId, () => {
           <span class="text-xs font-semibold uppercase tracking-wider text-base-content/50">模型</span>
         </div>
         <div class="space-y-2">
-          <div>
-            <label class="text-[11px] text-base-content/40 mb-0.5 block">Provider</label>
-            <input
-              v-model="provider"
-              type="text"
-              class="input input-bordered input-sm w-full text-xs"
-              placeholder="claude"
-            />
+          <!-- Provider config selector: bind to a pre-configured instance.
+               provider/model/partner are inherited from the chosen config;
+               model is read-only (DSN_25 provider-binding refactor). -->
+          <div v-if="configuredProviderConfigs.length === 0" class="p-2 rounded-lg bg-warning/10 border border-warning/30">
+            <p class="text-[10px] text-warning">
+              尚未配置任何可用的 Provider（带 API key）。请先到
+              <router-link to="/settings/providers" class="link link-hover">Provider 设置页</router-link>
+              配置一个 provider。
+            </p>
           </div>
+          <div>
+            <label class="text-[11px] text-base-content/40 mb-0.5 block">Provider 配置</label>
+            <select
+              v-model="selectedProviderConfigId"
+              class="select select-bordered select-sm w-full text-xs"
+              :disabled="configuredProviderConfigs.length === 0"
+              @change="onProviderConfigChange(selectedProviderConfigId)"
+            >
+              <option value="" disabled>选择已配置的 provider…</option>
+              <option
+                v-for="c in configuredProviderConfigs"
+                :key="c.id"
+                :value="c.id"
+              >
+                {{ providerConfigLabel(c) }}
+              </option>
+            </select>
+            <p v-if="provider === 'langchain' && partner" class="text-[10px] text-base-content/40 mt-1">
+              partner: {{ partner }}（来自 provider 配置）
+            </p>
+          </div>
+
           <div>
             <label class="text-[11px] text-base-content/40 mb-0.5 block">Model</label>
             <input
-              v-model="model"
+              :value="model"
               type="text"
-              class="input input-bordered input-sm w-full text-xs"
-              placeholder="claude-sonnet-4-20250514"
+              class="input input-bordered input-sm w-full text-xs opacity-70"
+              placeholder="选择 provider 配置后自动填入"
+              readonly
             />
           </div>
           <div>
@@ -469,6 +655,40 @@ watch(() => props.agentId, () => {
         {{ saving ? '保存中...' : '保存设置' }}
       </button>
     </div>
+
+    <!-- open-tier confirmation modal (DSN_26 R5: misuse risk) -->
+    <Teleport to="body">
+      <Transition name="fade">
+        <div
+          v-if="showOpenConfirm"
+          class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          @click.self="cancelOpenTier"
+        >
+          <div class="bg-base-100 rounded-2xl shadow-xl max-w-sm w-full p-5 border border-error/30">
+            <div class="flex items-start gap-3 mb-3">
+              <div class="w-9 h-9 rounded-lg bg-error/15 text-error flex items-center justify-center shrink-0">
+                <ShieldAlert class="w-5 h-5" />
+              </div>
+              <div>
+                <div class="text-sm font-semibold">{{ t('permission.openConfirmTitle') }}</div>
+              </div>
+            </div>
+            <p class="text-xs text-base-content/60 leading-relaxed mb-4">
+              {{ t('permission.openConfirmBody') }}
+            </p>
+            <div class="flex justify-end gap-2">
+              <button class="btn btn-ghost btn-sm" @click="cancelOpenTier">
+                {{ t('common.cancel') }}
+              </button>
+              <button class="btn btn-error btn-sm gap-1" @click="confirmOpenTier">
+                <Unlock class="w-3.5 h-3.5" />
+                {{ t('permission.openConfirmAck') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
   </aside>
 </template>
 

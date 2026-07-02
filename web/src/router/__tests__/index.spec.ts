@@ -32,9 +32,17 @@ describe('router', () => {
     expect(route!.path).toBe('/settings/language')
   })
 
+  it('has a permission boundary settings route', () => {
+    const route = router.getRoutes().find((r) => r.name === 'settings-permissions')
+    expect(route).toBeDefined()
+    expect(route!.path).toBe('/settings/permissions')
+  })
+
   it('has expected number of routes', () => {
-    // top-level + settings children + redirect
-    expect(router.getRoutes().length).toBe(15)
+    // top-level + settings children + redirect. Update this count when
+    // adding/removing a route — the assertion guards against accidental
+    // route regressions.
+    expect(router.getRoutes().length).toBe(21)
   })
 
   it('uses web history mode', () => {

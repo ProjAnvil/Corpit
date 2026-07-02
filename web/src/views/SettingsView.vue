@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, Building2, Server, Puzzle, Paintbrush, Cpu, Languages } from 'lucide-vue-next'
+import { ArrowLeft, Building2, Server, Puzzle, Paintbrush, Cpu, Languages, ShieldCheck, ShieldAlert } from 'lucide-vue-next'
 import type { Component } from 'vue'
 
 const route = useRoute()
@@ -32,6 +32,8 @@ const menuGroups: MenuGroup[] = [
     labelKey: 'settings.ai',
     items: [
       { id: 'providers', labelKey: 'settings.modelServices', icon: Server, route: '/settings/providers' },
+      { id: 'security', labelKey: 'settings.security', icon: ShieldCheck, route: '/settings/security' },
+      { id: 'permissions', labelKey: 'settings.permissionBoundary', icon: ShieldAlert, route: '/settings/permissions' },
       { id: 'skills', labelKey: 'settings.skills', icon: Puzzle, route: '/settings/skills' },
       { id: 'ai', labelKey: 'settings.aiBehavior', icon: Cpu, route: '/settings/ai' },
     ],
@@ -80,7 +82,7 @@ function navigateTo(item: MenuItem) {
 
       <!-- Menu Groups -->
       <nav class="flex-1 overflow-y-auto py-2">
-        <div v-for="(group, gi) in menuGroups" :key="group.label">
+        <div v-for="(group, gi) in menuGroups" :key="group.labelKey">
           <div
             v-if="gi > 0"
             class="mx-3 my-1.5 border-t border-base-300"

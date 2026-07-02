@@ -76,6 +76,16 @@ const router = createRouter({
           component: () => import('@/views/settings/ProvidersSettings.vue'),
         },
         {
+          path: 'security',
+          name: 'settings-security',
+          component: () => import('@/views/settings/SecuritySettings.vue'),
+        },
+        {
+          path: 'permissions',
+          name: 'settings-permissions',
+          component: () => import('@/views/settings/PermissionBoundarySettings.vue'),
+        },
+        {
           path: 'skills',
           name: 'settings-skills',
           component: () => import('@/views/settings/SkillsSettings.vue'),

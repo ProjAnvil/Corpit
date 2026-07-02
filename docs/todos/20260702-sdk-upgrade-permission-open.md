@@ -27,7 +27,7 @@ kanban
     task_qa[QA: 三档行为矩阵验证+回归]@{ priority: High }
 ```
 
-> Kanban 状态（2026-07-03 更新）：task_p0 / task_spike1 / task_spike2 / task_i1..i7 → **done**；task_i8 / task_i9 / task_qa → **todo**。详细 checklist 见下方"实施阶段"。
+> Kanban 状态（2026-07-03 更新）：task_p0 / task_spike1 / task_spike2 / task_i1..i8 → **done**；task_i9 / task_qa → **todo**。详细 checklist 见下方"实施阶段"。
 
 ## 背景
 
@@ -56,7 +56,7 @@ kanban
 - [x] **I5** `internal/provider/claude.go`：三档→SDK PermissionMode 映射（:74-77）；hook CLI 侧 Timeout 调到 5min30s（:161）。依赖 Spike-2 ✅ — 2026-07-03 完成，4 新测 + 91 provider 回归全绿
 - [x] **I6** `internal/engine/engine.go` `bootAgent`：把 `permissionTier`/`approvalMgr`/`agentName` 传给 `NewSandboxEnforcer`（:559-561）。依赖 I4、I5 — 2026-07-03 完成（与 I4 合并 commit 以保持构建可过）
 - [x] **I7** `internal/api/handlers/`：tool-approval endpoint 接受 boundary 扩展字段。依赖 I3 — 2026-07-03 完成，boundary_key JSON 契约锁定（3 新测）
-- [ ] **I8** 前端：`PermissionTier` 类型 + 档位选择器（二次确认+风险提示）+ TrustedZone/SessionRule 可视化 + 审批卡片四按钮（复用 supervised 气泡）+ i18n。依赖后端 API 定型
+- [x] **I8** 前端：`PermissionTier` 类型 + 档位选择器（二次确认+风险提示）+ TrustedZone/SessionRule 可视化 + 审批卡片四按钮（复用 supervised 气泡）+ i18n。依赖后端 API 定型 — 2026-07-03 完成，196 测全绿（唯一失败为 pre-existing router test），vue-tsc exit 0，vite build 成功。含后端 validation 修正（UpdateAgentSettings 接受三档）
 - [ ] **I9** 端到端集成测试：open 档越界写→审批→允许并记住→当前 session 不再问→重启后 AddDirs 注入不问
 
 ### QA

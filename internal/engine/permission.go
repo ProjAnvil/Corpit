@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
+	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -101,7 +102,13 @@ func NewPermissionManager(
 }
 
 // Check evaluates whether an agent has permission to perform the given action on the resource.
-// Evaluation order: 1) Custom deny policies  2) Custom allow policies  3) Role defaults
+// Evaluation order:
+//  1. Custom deny policies (explicit prohibitions always win, even on the open tier).
+//  2. Custom allow policies (explicit grants).
+//  3. Open-tier bypass: an agent configured with permission_mode="open" skips the
+//     role-default matrix — every resource/action pair is allowed for every level.
+//     This is what makes "open" actually reach the RBAC layer (not only the sandbox).
+//  4. Role defaults (the level-based matrix below).
 func (pm *PermissionManager) Check(ctx context.Context, agentID string, resource ResourceType, action ActionType) PermissionResult {
 	ag, err := pm.agentRepo.GetByID(ctx, agentID)
 	if err != nil {
@@ -132,7 +139,19 @@ func (pm *PermissionManager) Check(ctx context.Context, agentID string, resource
 		}
 	}
 
-	// Step 3: Check role defaults
+	// Step 3: Open-tier bypass. When the agent's resolved permission_mode is
+	// "open", the role-default matrix is skipped entirely — every level gets
+	// every resource/action. This runs AFTER custom deny (Step 1), so an
+	// explicit deny policy still wins even under open (targeted-prohibition
+	// escape hatch). Absolute-blacklist/sandbox enforcement is a separate
+	// layer (DSN_23/26) and is unaffected here.
+	if resolveAgentPermissionMode(ag.Config) == config.PermissionModeOpen {
+		reason := "allowed: open-tier bypasses role default"
+		pm.emitAllowed(ag.ID, resource, action, reason)
+		return PermissionResult{Allowed: true, Reason: reason}
+	}
+
+	// Step 4: Check role defaults
 	if levelPerms, ok := defaultPermissions[level]; ok {
 		if resourcePerms, ok := levelPerms[resource]; ok {
 			if allowed, ok := resourcePerms[action]; ok && allowed {
@@ -156,6 +175,37 @@ func (pm *PermissionManager) emitDenied(agentID string, resource ResourceType, a
 			"reason":   reason,
 		},
 	})
+}
+
+// emitAllowed publishes a permission.allowed audit event. Used when the
+// open-tier bypass fires so the decision is traceable.
+func (pm *PermissionManager) emitAllowed(agentID string, resource ResourceType, action ActionType, reason string) {
+	pm.eventBus.Publish(Event{
+		Type:    EventPermissionAllowed,
+		AgentID: agentID,
+		Data: map[string]string{
+			"resource": string(resource),
+			"action":   string(action),
+			"reason":   reason,
+		},
+	})
+}
+
+// resolveAgentPermissionMode parses the agent's Config JSON (a
+// config.AgentConfig blob) and returns the resolved permission tier via
+// config.ResolvePermissionMode. A missing/unparseable config resolves to
+// "restricted" (the safe default), so an absent permission_mode never
+// accidentally triggers the open bypass.
+func resolveAgentPermissionMode(agentConfigJSON string) string {
+	if agentConfigJSON == "" {
+		return config.PermissionModeRestricted
+	}
+	var cfg config.AgentConfig
+	if err := json.Unmarshal([]byte(agentConfigJSON), &cfg); err != nil {
+		// Malformed config: never treat as open. Fall back to the safe tier.
+		return config.PermissionModeRestricted
+	}
+	return config.ResolvePermissionMode(cfg.PermissionMode)
 }
 
 // WithPermission wraps a tool handler with permission checking.

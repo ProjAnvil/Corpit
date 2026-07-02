@@ -31,6 +31,7 @@ const (
 	EventTaskAssigned         EventType = "task.assigned"
 	EventTaskDepResolved      EventType = "task.dependency_resolved"
 	EventPermissionDenied     EventType = "permission.denied"
+	EventPermissionAllowed    EventType = "permission.allowed"
 	EventTopicShifted         EventType = "room.topic_shifted"
 	EventGroupSilence         EventType = "room.group_silence"
 	EventAgentMentioned       EventType = "agent.mentioned"
@@ -156,6 +157,7 @@ func (eb *EventBus) SubscribeAll(handler EventHandler) []Subscription {
 		EventTaskCreated, EventTaskUpdated, EventTaskCompleted,
 		EventTaskAssigned, EventTaskDepResolved,
 		EventPermissionDenied,
+		EventPermissionAllowed,
 	}
 	subs := make([]Subscription, 0, len(types))
 	for _, t := range types {

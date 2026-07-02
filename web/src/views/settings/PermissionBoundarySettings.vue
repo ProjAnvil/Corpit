@@ -29,7 +29,7 @@ function loadAgents() {
 watch(agents, (list) => {
   // Auto-select the first agent if nothing is chosen yet.
   if (!selectedAgentId.value && list.length > 0) {
-    selectedAgentId.value = list[0].id
+    selectedAgentId.value = list[0]?.id ?? ''
   }
 }, { immediate: true })
 

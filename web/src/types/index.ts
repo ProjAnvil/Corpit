@@ -271,9 +271,8 @@ export interface SessionRule {
  * TrustedZone (DSN_26 L3) is a persistent, agent-scoped directory the agent is
  * authorized to operate within. Survives across sessions (sandbox_zones table).
  *
- * NOTE: as of I8 there is no dedicated HTTP endpoint for TrustedZones; the type
- * is included so the visualization component and future endpoints have a stable
- * shape. The SessionRule visualization (L2) is fully wired to the existing
+ * Wired to GET/DELETE /api/v1/agents/:id/trusted-zones (landed in commit
+ * 16f61d5). The SessionRule visualization (L2) is served by the global
  * /tool-approvals/rules endpoint.
  */
 export interface TrustedZone {

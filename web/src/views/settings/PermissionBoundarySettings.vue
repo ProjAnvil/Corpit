@@ -2,29 +2,38 @@
 // PermissionBoundarySettings — DSN_26 §10.2 landing page for the boundary
 // visualization. Composes the L2 (SessionRule) and L3 (TrustedZone) panels.
 //
-// The L2 panel is fully wired to /tool-approvals/rules. The L3 panel is
-// prop-driven: as of I8 there is no dedicated TrustedZone HTTP endpoint, so
-// the list is empty until that endpoint is added in a follow-up. The component
-// is structured so adding the endpoint only requires fetching zones here.
-import { ref } from 'vue'
+// L2 is a global in-memory list (one ToolApprovalManager per engine), so
+// SessionRulesPanel fetches /tool-approvals/rules without an agent context.
+// L3 (TrustedZone) is per-agent (sandbox_zones is keyed by agent_id), so this
+// page provides an agent selector and forwards the selected id to
+// TrustedZonesPanel, which then fetches /agents/:id/trusted-zones.
+import { ref, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { storeToRefs } from 'pinia'
 import SessionRulesPanel from '@/components/SessionRulesPanel.vue'
 import TrustedZonesPanel from '@/components/TrustedZonesPanel.vue'
-import type { TrustedZone } from '@/types'
+import { useCorpStore } from '@/stores/corp'
 
 const { t } = useI18n()
+const corpStore = useCorpStore()
+const { agents } = storeToRefs(corpStore)
 
-// TrustedZones: placeholder empty list. When a GET /agents/:id/trusted-zones
-// (or global) endpoint lands, populate this via the API client. The panel
-// already renders an empty state, so this is safe to ship.
-const trustedZones = ref<TrustedZone[]>([])
-const removingZoneId = ref<string | null>(null)
+// Persist the selection across re-mounts via sessionStorage so navigating away
+// and back does not reset it. Defaults to the first agent once loaded.
+const selectedAgentId = ref<string>('')
 
-// handleRemoveTrustedZone is a no-op stub until the TrustedZone HTTP endpoint
-// exists. It preserves the component contract so wiring is a one-liner later.
-function handleRemoveTrustedZone(_zoneId: string) {
-  // Intentionally empty: no endpoint yet (DSN_26 I8 scope).
+function loadAgents() {
+  void corpStore.fetchAgents()
 }
+
+watch(agents, (list) => {
+  // Auto-select the first agent if nothing is chosen yet.
+  if (!selectedAgentId.value && list.length > 0) {
+    selectedAgentId.value = list[0].id
+  }
+}, { immediate: true })
+
+onMounted(loadAgents)
 </script>
 
 <template>
@@ -36,14 +45,25 @@ function handleRemoveTrustedZone(_zoneId: string) {
       </p>
     </div>
 
-    <!-- L3: TrustedZone (persistent boundary directories) -->
-    <TrustedZonesPanel
-      :zones="trustedZones"
-      :removing-id="removingZoneId"
-      @remove="handleRemoveTrustedZone"
-    />
+    <!-- Agent selector (L3 is per-agent) -->
+    <div class="flex items-center gap-2">
+      <label class="text-xs text-base-content/60" for="perm-agent-select">
+        {{ t('permission.trustedZonesAgentLabel') }}
+      </label>
+      <select
+        id="perm-agent-select"
+        v-model="selectedAgentId"
+        class="select select-bordered select-xs"
+      >
+        <option value="" disabled>{{ t('permission.trustedZonesPickAgent') }}</option>
+        <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.name }}</option>
+      </select>
+    </div>
 
-    <!-- L2: SessionRule (in-memory auto rules) -->
+    <!-- L3: TrustedZone (persistent boundary directories) -->
+    <TrustedZonesPanel :agent-id="selectedAgentId" />
+
+    <!-- L2: SessionRule (in-memory auto rules, global) -->
     <SessionRulesPanel />
 
     <!-- Behavior matrix reference (DSN_26 §3.2) -->

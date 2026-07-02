@@ -20,6 +20,7 @@ import type {
   ToolApproval,
   ApprovalDecision,
   SessionRule,
+  TrustedZone,
   SSEEvent,
   DecisionListResponse,
   DecisionRecordDetail,
@@ -437,6 +438,34 @@ export function removeApprovalRule(id: string): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(`/tool-approvals/rules/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   })
+}
+
+// --- TrustedZone (DSN_26 L3 boundary directories, agent-scoped) ---
+
+/**
+ * listTrustedZones fetches the L3 trusted-zone list for an agent. These are the
+ * persistent boundary directories (sandbox_zones table) the agent is authorized
+ * to operate in, including the auto-created workspace and any user-approved
+ * out-of-bounds paths.
+ */
+export function listTrustedZones(
+  agentID: string,
+): Promise<{ zones: TrustedZone[]; permission_label: Record<string, string> }> {
+  return request<{ zones: TrustedZone[]; permission_label: Record<string, string> }>(
+    `/agents/${encodeURIComponent(agentID)}/trusted-zones`,
+  )
+}
+
+/**
+ * removeTrustedZone deletes a single trusted zone. The agent's sandbox cache is
+ * invalidated server-side, so subsequent tool calls to that path will once again
+ * be treated as out-of-bounds.
+ */
+export function removeTrustedZone(agentID: string, zoneID: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    `/agents/${encodeURIComponent(agentID)}/trusted-zones/${encodeURIComponent(zoneID)}`,
+    { method: 'DELETE' },
+  )
 }
 
 // --- SSE ---

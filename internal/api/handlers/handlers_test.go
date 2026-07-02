@@ -94,6 +94,16 @@ func setupEnv(t *testing.T) *testEnv {
 	api.Post("/providers/:id/ping", h.PingProvider)
 	api.Post("/providers/ping-test", h.PingTestProvider)
 
+	// Security routes
+	api.Get("/security/encryption-status", h.GetEncryptionStatus)
+	api.Post("/security/encryption-key", h.GenerateEncryptionKey)
+
+	// Tool approval routes (DSN_26 I7: boundary context passthrough)
+	api.Get("/tool-approvals", h.ListPendingApprovals)
+	api.Post("/tool-approvals/:id/resolve", h.ResolveToolApproval)
+	api.Get("/tool-approvals/rules", h.ListApprovalRules)
+	api.Delete("/tool-approvals/rules/:id", h.RemoveApprovalRule)
+
 	t.Cleanup(func() {
 		eng.Stop()
 		sdb.Close()
@@ -659,6 +669,48 @@ func TestCreateAgent_WithPersona(t *testing.T) {
 	settings := readBody(t, resp2)
 	personality := settings["personality"].(map[string]any)
 	assert.Equal(t, "I am a meticulous QA engineer.", personality["persona"])
+}
+
+// TestCreateAgent_LangChainPartnerStored verifies that a partner supplied at
+// create time is persisted into the agent's config JSON under the "partner"
+// key, which is what bootAgent reads to select the matching partner config.
+func TestCreateAgent_LangChainPartnerStored(t *testing.T) {
+	env := setupEnv(t)
+	ctx := context.Background()
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+
+	body := `{"name":"LC","role":"Dev","level":"IC","dept_id":"` + dept.ID + `","provider":"langchain","model":"claude-sonnet-4-5","partner":"anthropic"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/agents", body)
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	created := readBody(t, resp)
+	agentID := created["id"].(string)
+
+	// Settings endpoint surfaces the partner back.
+	resp2 := doGet(t, env.app, "/api/v1/agents/"+agentID+"/settings")
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	settings := readBody(t, resp2)
+	assert.Equal(t, "anthropic", settings["partner"])
+
+	// And the raw agent record carries it in config JSON.
+	ag, err := env.eng.OrgManager.GetAgent(ctx, agentID)
+	require.NoError(t, err)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal([]byte(ag.Config), &raw))
+	assert.Equal(t, "anthropic", raw["partner"])
+}
+
+// TestCreateAgent_InvalidPartnerRejected verifies the partner whitelist
+// validation fires at create time.
+func TestCreateAgent_InvalidPartnerRejected(t *testing.T) {
+	env := setupEnv(t)
+	ctx := context.Background()
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+
+	body := `{"name":"Bad","role":"Dev","level":"IC","dept_id":"` + dept.ID + `","provider":"langchain","model":"x","partner":"nope"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/agents", body)
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 }
 
 func TestCreateAgent_MaxCountEnforced(t *testing.T) {

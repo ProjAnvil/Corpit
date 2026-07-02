@@ -1,8 +1,10 @@
 package config
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -130,4 +132,57 @@ func TestDefaultWorkspaceDir(t *testing.T) {
 func TestEnsureHomeDir(t *testing.T) {
 	err := EnsureHomeDir()
 	assert.NoError(t, err)
+}
+
+// ---------------------------------------------------------------------------
+// DSN_26 I1: ResolvePermissionMode — three-tier constants + alias
+// ---------------------------------------------------------------------------
+
+func TestResolvePermissionMode_CanonicalTiersReturnedAsIs(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"restricted", "restricted", "restricted"},
+		{"open", "open", "open"},
+		{"supervised", "supervised", "supervised"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolvePermissionMode(tc.in)
+			assert.Equal(t, tc.want, got, "canonical tier must be returned as-is")
+		})
+	}
+}
+
+func TestResolvePermissionMode_DeprecatedDefaultAliasesToRestricted(t *testing.T) {
+	cases := []string{"default", ""}
+	for _, in := range cases {
+		t.Run("value="+in, func(t *testing.T) {
+			got := ResolvePermissionMode(in)
+			assert.Equal(t, "restricted", got, "default/empty must alias to restricted")
+		})
+	}
+}
+
+func TestResolvePermissionMode_UnknownDefaultsToRestricted(t *testing.T) {
+	got := ResolvePermissionMode("yolo")
+	assert.Equal(t, "restricted", got, "unknown value must default to restricted")
+}
+
+// Deprecation / unknown-value warnings must be observable. We capture slog
+// output via a text handler into a buffer.
+func TestResolvePermissionMode_EmitsDeprecationWarning(t *testing.T) {
+	var buf strings.Builder
+	prev := slog.Default()
+	defer slog.SetDefault(prev)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+
+	_ = ResolvePermissionMode("default")
+
+	out := buf.String()
+	assert.Contains(t, out, "level=WARN", "deprecation must be a warning")
+	assert.Contains(t, out, "deprecated_value=default")
+	assert.Contains(t, out, "resolved_value=restricted")
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -54,12 +55,68 @@ const (
 )
 
 // Agent permission modes control how tool-use requests are authorized.
+//
+// DSN_26 introduces the three-tier boundary-driven model:
+//   - PermissionModeRestricted (default): sandbox in-zone by command risk; out-of-zone asks.
+//   - PermissionModeOpen (main): sandbox in-zone fully open; out-of-zone read audit, write asks.
+//   - PermissionModeSupervised (niche): CLI per-tool human review + sandbox hook backstop.
+//
+// The legacy PermissionModeDefault ("default") is retained only as an alias for
+// backward compatibility; ResolvePermissionMode maps it (and the empty string)
+// to PermissionModeRestricted with a deprecation warning.
 const (
-	// PermissionModeDefault auto-approves edits within CWD (maps to SDK acceptEdits).
-	PermissionModeDefault = "default"
-	// PermissionModeSupervised requires human approval for every tool-use request.
+	// PermissionModeRestricted is the safe default: sandbox commands classified
+	// by risk (rm still blocked in-zone); out-of-zone goes to the ask loop.
+	// This is the renamed successor to the legacy "default" value (DSN_26 §4).
+	PermissionModeRestricted = "restricted"
+
+	// PermissionModeOpen is the main recommended tier: sandbox in-zone fully
+	// open (bypassPermissions); out-of-zone read is audit-only, write/execute
+	// goes through the ask loop. Absolute blacklist and work-product-dangerous
+	// commands still Ask in every tier (DSN_26 §3.2, §5.2).
+	PermissionModeOpen = "open"
+
+	// PermissionModeSupervised keeps the high-security niche tier: CLI
+	// per-tool human review (Default mode + CanUseTool) plus the sandbox hook
+	// as a boundary backstop (DSN_26 §4).
 	PermissionModeSupervised = "supervised"
+
+	// PermissionModeDefault is the legacy alias retained for backward
+	// compatibility. ResolvePermissionMode maps it (and the empty string) to
+	// PermissionModeRestricted with a deprecation warning. New code should
+	// use PermissionModeRestricted directly.
+	PermissionModeDefault = "default"
 )
+
+// ResolvePermissionMode normalizes an agent's configured permission mode to one
+// of the three DSN_26 tiers ("restricted" / "open" / "supervised").
+//
+// The legacy "default" value and the empty string are aliased to "restricted"
+// (behavior-preserving rename of the old "default" tier) and a deprecation
+// warning is logged via slog so operators can migrate their configs.
+//
+// The three canonical tiers are returned as-is. An unknown value is treated as
+// "restricted" (safe default) with a warning.
+func ResolvePermissionMode(mode string) string {
+	switch mode {
+	case PermissionModeRestricted, PermissionModeOpen, PermissionModeSupervised:
+		return mode
+	case PermissionModeDefault, "":
+		slog.Warn("permission_mode uses deprecated value; aliasing to restricted",
+			"deprecated_value", mode,
+			"resolved_value", PermissionModeRestricted,
+			"hint", "update config to \"restricted\" (DSN_26)",
+		)
+		return PermissionModeRestricted
+	default:
+		slog.Warn("permission_mode has unknown value; defaulting to restricted",
+			"unknown_value", mode,
+			"resolved_value", PermissionModeRestricted,
+			"valid_values", []string{PermissionModeRestricted, PermissionModeOpen, PermissionModeSupervised},
+		)
+		return PermissionModeRestricted
+	}
+}
 
 // DefaultBuiltinTools are the Claude CLI built-in tools enabled by default in restricted mode.
 var DefaultBuiltinTools = []string{"Read", "Write", "Edit", "Bash"}

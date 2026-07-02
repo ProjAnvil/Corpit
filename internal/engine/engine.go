@@ -507,14 +507,21 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	disabledBuiltins := e.computeDisabledBuiltins(agentRec.ID, agentCfg.DisabledBuiltinTools)
 
 	opts := &provider.QueryOptions{
-		SystemPrompt:         systemPrompt,
-		Model:                agentRec.Model,
-		MaxTurns:             maxTurns,
-		Tools:                tools,
-		WorkingDir:           workingDir,
-		AllowedTools:         profile.AllowedTools,
-		Temperature:          profile.Personality.Temperament.Temperature(),
-		ToolMode:             agentCfg.ToolMode,
+		SystemPrompt: systemPrompt,
+		Model:        agentRec.Model,
+		MaxTurns:     maxTurns,
+		Tools:        tools,
+		WorkingDir:   workingDir,
+		AllowedTools: profile.AllowedTools,
+		Temperature:  profile.Personality.Temperament.Temperature(),
+		ToolMode:     agentCfg.ToolMode,
+		// Resolve the configured permission_mode to a canonical DSN_26 tier
+		// (restricted/open/supervised) and forward it to the provider. This
+		// MUST happen here rather than only in the supervised branch below,
+		// otherwise DB-configured "open" agents leave PermissionMode as the
+		// zero value "" and the Claude provider falls through its tier switch
+		// to AcceptEdits instead of BypassPermissions (DSN_26 Bug A).
+		PermissionMode:       config.ResolvePermissionMode(agentCfg.PermissionMode),
 		DisabledBuiltinTools: disabledBuiltins,
 	}
 

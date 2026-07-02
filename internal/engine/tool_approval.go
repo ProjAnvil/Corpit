@@ -43,6 +43,11 @@ type PendingApproval struct {
 	Input     map[string]any `json:"input"`
 	CreatedAt time.Time      `json:"created_at"`
 
+	// BoundaryKey (DSN_26) carries the boundary context so Resolve can persist
+	// a boundary-scoped SessionRule when the user picks "always". Empty for the
+	// legacy supervised-tier flow.
+	BoundaryKey string `json:"boundary_key,omitempty"`
+
 	decision chan ApprovalResponse // internal, never serialized
 }
 
@@ -116,23 +121,36 @@ func (m *ToolApprovalManager) SetTimeout(d time.Duration) {
 // This method is intended to be called from within a CanUseTool callback,
 // which runs in the SDK's goroutine. Blocking here pauses the single
 // agent's conversation but does not affect other agents.
+//
+// The legacy fast path checks matchRule (ToolName-only); for the DSN_26
+// boundary-aware path use RequestApprovalBoundary instead.
 func (m *ToolApprovalManager) RequestApproval(agentID, agentName, toolName string, input map[string]any) ApprovalResponse {
+	return m.RequestApprovalBoundary(agentID, agentName, toolName, "", input)
+}
+
+// RequestApprovalBoundary is the DSN_26 boundary-aware variant: it accepts an
+// optional BoundaryKey and consults matchBoundaryRule for the fast path so a
+// rule created for boundary "/outside/A" does NOT auto-allow a request for
+// "/outside/B" (DSN_26 §8.2.1). When boundaryKey is empty it behaves
+// identically to RequestApproval (legacy ToolName-only matching).
+func (m *ToolApprovalManager) RequestApprovalBoundary(agentID, agentName, toolName, boundaryKey string, input map[string]any) ApprovalResponse {
 	// 1. Check session rules first (fast path, no blocking).
-	if rule := m.matchRule(agentID, toolName); rule != nil {
+	if rule := m.matchBoundaryRule(agentID, toolName, boundaryKey); rule != nil {
 		m.logger.Info("session rule matched",
-			"agent", agentID, "tool", toolName, "decision", rule.Decision)
+			"agent", agentID, "tool", toolName, "decision", rule.Decision, "boundary_key", boundaryKey)
 		return ApprovalResponse{Decision: rule.Decision}
 	}
 
 	// 2. Create pending approval.
 	approval := &PendingApproval{
-		ID:        uuid.New().String(),
-		AgentID:   agentID,
-		AgentName: agentName,
-		ToolName:  toolName,
-		Input:     sanitizeInput(input),
-		CreatedAt: time.Now(),
-		decision:  make(chan ApprovalResponse, 1),
+		ID:          uuid.New().String(),
+		AgentID:     agentID,
+		AgentName:   agentName,
+		ToolName:    toolName,
+		Input:       sanitizeInput(input),
+		CreatedAt:   time.Now(),
+		BoundaryKey: boundaryKey,
+		decision:    make(chan ApprovalResponse, 1),
 	}
 
 	m.mu.Lock()
@@ -145,16 +163,17 @@ func (m *ToolApprovalManager) RequestApproval(agentID, agentName, toolName strin
 		Type:    EventToolApprovalNeeded,
 		AgentID: agentID,
 		Data: map[string]any{
-			"approval_id": approval.ID,
-			"agent_name":  agentName,
-			"tool_name":   toolName,
-			"input":       approval.Input,
-			"created_at":  approval.CreatedAt.Format(time.RFC3339),
+			"approval_id":  approval.ID,
+			"agent_name":   agentName,
+			"tool_name":    toolName,
+			"input":        approval.Input,
+			"boundary_key": boundaryKey,
+			"created_at":   approval.CreatedAt.Format(time.RFC3339),
 		},
 	})
 
 	m.logger.Info("awaiting human approval",
-		"approval_id", approval.ID, "agent", agentID, "tool", toolName)
+		"approval_id", approval.ID, "agent", agentID, "tool", toolName, "boundary_key", boundaryKey)
 
 	// 4. Block until resolved or timed out.
 	timer := time.NewTimer(timeout)
@@ -191,9 +210,11 @@ func (m *ToolApprovalManager) Resolve(approvalID string, resp ApprovalResponse) 
 		return ErrApprovalNotFound
 	}
 
-	// If this is an "always" decision, record a session rule.
+	// If this is an "always" decision, record a session rule. The rule carries
+	// the pending approval's BoundaryKey (empty for the legacy supervised flow)
+	// so boundary-scoped decisions are persisted boundary-scoped (DSN_26 §8.2.1).
 	if resp.Decision == DecisionAlwaysAllow || resp.Decision == DecisionAlwaysDeny {
-		m.addSessionRule(approval.AgentID, approval.ToolName, resp.Decision)
+		m.addSessionRuleBoundary(approval.AgentID, approval.ToolName, approval.BoundaryKey, resp.Decision)
 	}
 
 	// Unblock the waiting goroutine.
@@ -224,12 +245,13 @@ func (m *ToolApprovalManager) ListPending() []PendingApproval {
 	result := make([]PendingApproval, 0, len(m.pending))
 	for _, p := range m.pending {
 		result = append(result, PendingApproval{
-			ID:        p.ID,
-			AgentID:   p.AgentID,
-			AgentName: p.AgentName,
-			ToolName:  p.ToolName,
-			Input:     p.Input,
-			CreatedAt: p.CreatedAt,
+			ID:          p.ID,
+			AgentID:     p.AgentID,
+			AgentName:   p.AgentName,
+			ToolName:    p.ToolName,
+			Input:       p.Input,
+			CreatedAt:   p.CreatedAt,
+			BoundaryKey: p.BoundaryKey,
 		})
 	}
 	return result

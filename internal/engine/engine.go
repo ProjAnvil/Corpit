@@ -550,20 +550,92 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	// Wire the sandbox enforcer so every Claude built-in tool call
 	// (Bash/Write/Edit/Read) is evaluated against agent sandbox policy before
 	// the CLI executes it. This is the production Evaluate() call path
-	// (DSN_23 §7). Defaults to enabled; disable via EnableSandboxEnforcement.
+	// (DSN_23 §7, evolved by DSN_26 §6). Defaults to enabled; disable via
+	// EnableSandboxEnforcement.
+	//
+	// DSN_26 wiring: the enforcer carries the agent's permission tier
+	// (restricted/open/supervised — resolved through ResolvePermissionMode so
+	// legacy "default"/"" configs keep working) and the shared
+	// ToolApprovalManager so the Ask loop can prompt + persist. When
+	// ToolApproval is nil the enforcer degrades to a hard Deny on the Ask path
+	// (never silently bypasses the sandbox).
 	if e.EnableSandboxEnforcement && e.SandboxManager != nil {
 		readMode := e.SandboxReadMode
 		if readMode == 0 {
 			readMode = ReadDeny // default when zero-valued
 		}
+		permissionTier := config.ResolvePermissionMode(agentCfg.PermissionMode)
 		opts.SandboxEnforcer = NewSandboxEnforcer(
 			e.SandboxManager, agentRec.ID, workingDir, e.AuditLogger, readMode,
+			e.ToolApproval, agentRec.Name, permissionTier,
 		)
 	}
 
-	// Inject decrypted API key from provider_configs (global DB).
-	if apiKey, err := e.resolveProviderAPIKey(context.Background(), agentRec.Provider); err == nil && apiKey != "" {
+	// Inject decrypted API key and base_url from provider_configs (global DB).
+	// For langchain agents, the partner is read from the agent's config JSON
+	// ("partner" key) and passed to resolveProviderCredentials so it selects the
+	// matching partner config. Non-langchain providers ignore the partner
+	// parameter entirely.
+	partner := ""
+	if agentRec.Provider == "langchain" && agentRec.Config != "" {
+		var raw map[string]any
+		if json.Unmarshal([]byte(agentRec.Config), &raw) == nil {
+			if v, ok := raw["partner"].(string); ok {
+				partner = v
+			}
+		}
+	}
+	opts.Partner = partner
+
+	// Surface the langchain missing-partner footgun: this is the real-world
+	// failure mode where agents created by an older binary lack the "partner"
+	// key in their config JSON. Without a partner, NewLangChainProvider rejects
+	// the boot downstream, but the resulting error message ("partner field
+	// required") gives no hint about WHY partner is empty. Logging a dedicated
+	// warning here makes the root cause immediately diagnosable.
+	if agentRec.Provider == "langchain" && partner == "" {
+		e.logger.Warn(
+			"langchain agent config has empty partner; boot will fail unless partner is set "+
+				"(agent may have been created by an older binary that did not write the \"partner\" key)",
+			"agent_id", agentRec.ID,
+			"agent_name", agentRec.Name,
+			"provider", agentRec.Provider,
+		)
+	}
+
+	apiKey, baseURL, credErr := e.resolveProviderCredentials(context.Background(), agentRec.Provider, partner)
+	if credErr != nil {
+		// Credential resolution failed (decryption error, DB error, etc.).
+		// Previously this err was swallowed by an `if err == nil` guard,
+		// leaving opts.APIKey empty and producing a context-free upstream
+		// "401 invalid x-api-key". Fail fast here instead: a partner that
+		// expected to resolve a key but could not decrypt it should not boot
+		// an agent that will silently send empty credentials upstream.
+		//
+		// Keyless / env-fallback providers are NOT affected: those paths
+		// return ("", "", nil) from resolveProviderCredentials and skip this
+		// branch entirely (legitimate empty resolution is not an error).
+		e.logger.Error(
+			"resolve provider credentials failed; aborting agent boot "+
+				"(decryption failure or DB error while reading provider_configs)",
+			"agent_id", agentRec.ID,
+			"agent_name", agentRec.Name,
+			"provider", agentRec.Provider,
+			"partner", partner,
+			"error", credErr,
+		)
+		return fmt.Errorf("boot agent %q: resolve provider credentials for provider=%q partner=%q: %w",
+			agentRec.Name, agentRec.Provider, partner, credErr)
+	}
+	if apiKey != "" {
 		opts.APIKey = apiKey
+	}
+	// base_url is plaintext (not encrypted) and applies to every provider
+	// that reads opts.BaseURL (langchain/openai/ollama/claude_api). It is
+	// read from the SAME config row that produced the api_key, so partner
+	// consistency is guaranteed.
+	if baseURL != "" {
+		opts.BaseURL = baseURL
 	}
 
 	prov, err := e.ProviderRegistry.Create(agentRec.Provider, tools, opts)
@@ -585,16 +657,29 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	return e.AgentRegistry.Register(rt)
 }
 
-// resolveProviderAPIKey looks up the first enabled provider config matching
-// the given type, decrypts its stored API key, and returns it.
-// Returns ("", nil) if no config or no key is stored — callers fall back to env vars.
-func (e *Engine) resolveProviderAPIKey(ctx context.Context, providerType string) (string, error) {
+// resolveProviderCredentials looks up an enabled provider config matching the
+// given type and returns both the decrypted API key and the plaintext base_url
+// from the SAME config row. Returns ("", "", nil) if no config is stored —
+// callers fall back to env vars.
+//
+// The partner parameter is only meaningful for the langchain provider, which
+// supports multiple partner backends (anthropic / openai / ollama) distinguished
+// by the "partner" key in the config JSON. For any other providerType, partner
+// is ignored and the first enabled config of that type is used (behavior is
+// unchanged from before the partner parameter was added).
+//
+// base_url is NOT encrypted (unlike api_key_encrypted); it is read directly
+// from configData["base_url"]. When a matched config has no api_key_encrypted
+// (e.g. ollama), the loop still considers it a match if it carries a base_url,
+// so that proxy endpoints for keyless providers also work. Otherwise the row is
+// skipped and the search continues.
+func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, partner string) (apiKey, baseURL string, err error) {
 	if e.EncryptionKeyRepo == nil {
-		return "", nil
+		return "", "", nil
 	}
 	configs, err := e.ProviderRegistry.ListConfigs(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for _, pc := range configs {
 		if pc.Type != providerType || !pc.Enabled {
@@ -604,17 +689,39 @@ func (e *Engine) resolveProviderAPIKey(ctx context.Context, providerType string)
 		if err := json.Unmarshal([]byte(pc.Config), &configData); err != nil {
 			continue
 		}
-		encrypted, ok := configData["api_key_encrypted"]
-		if !ok || encrypted == "" {
+		// langchain selects among multiple partner configs by matching the
+		// "partner" key. Non-langchain types fall through and ignore partner.
+		if providerType == "langchain" {
+			if configData["partner"] != partner {
+				continue
+			}
+		}
+		// Capture base_url (plaintext) for every matched row regardless of
+		// whether an api_key is present, so keyless providers (ollama) with
+		// a custom endpoint still get their proxy wired up.
+		rowBaseURL := configData["base_url"]
+
+		encrypted, hasKey := configData["api_key_encrypted"]
+		if !hasKey || encrypted == "" {
+			// Keyless match: only return if we have a base_url to contribute.
+			// Otherwise keep scanning (a later row for the same partner might
+			// carry the key).
+			if rowBaseURL != "" {
+				return "", rowBaseURL, nil
+			}
 			continue
 		}
 		encKey, err := e.EncryptionKeyRepo.Get(ctx)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		return crypto.Decrypt(encKey.PrivateKey, encrypted)
+		decrypted, err := crypto.Decrypt(encKey.PrivateKey, encrypted)
+		if err != nil {
+			return "", "", err
+		}
+		return decrypted, rowBaseURL, nil
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // computeDisabledBuiltins merges explicit config-level disabled tools with

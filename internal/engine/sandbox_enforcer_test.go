@@ -16,7 +16,21 @@ import (
 // setupEnforcerTest builds a real SandboxManager (in-memory repo) + an agent
 // with an initialized policy, returning an enforcer bound to that agent plus
 // the audit repo to inspect recorded entries.
+//
+// The DSN_26 enforcer accepts an approval manager and a permission tier; this
+// helper passes nil and "restricted" so the legacy tests (which only exercise
+// the Deny path) keep their original assertions. Tests that need the Ask path
+// should use setupEnforcerTestWithApproval instead.
 func setupEnforcerTest(t *testing.T, level agent.OrgLevel, readMode engine.SandboxReadMode) (*repository.AuditLogRepo, *engine.SandboxEnforcer, *repository.Agent, string) {
+	t.Helper()
+	auditRepo, enforcer, ag, wsDir := setupEnforcerTestWithApproval(t, level, readMode, nil, "restricted")
+	return auditRepo, enforcer, ag, wsDir
+}
+
+// setupEnforcerTestWithApproval is the DSN_26-aware variant: it wires an
+// approval manager (may be nil) and a permission tier ("restricted"/"open"/
+// "supervised") into the enforcer so tests can exercise the Ask loop.
+func setupEnforcerTestWithApproval(t *testing.T, level agent.OrgLevel, readMode engine.SandboxReadMode, approvalMgr *engine.ToolApprovalManager, tier string) (*repository.AuditLogRepo, *engine.SandboxEnforcer, *repository.Agent, string) {
 	t.Helper()
 	db, corp := setupChatTestDB(t)
 	ctx := context.Background()
@@ -42,7 +56,7 @@ func setupEnforcerTest(t *testing.T, level agent.OrgLevel, readMode engine.Sandb
 	wsDir := t.TempDir()
 	require.NoError(t, mgr.InitAgentPolicy(ctx, ag.ID, level, wsDir, ""))
 
-	enforcer := engine.NewSandboxEnforcer(mgr, ag.ID, wsDir, auditLogger, readMode)
+	enforcer := engine.NewSandboxEnforcer(mgr, ag.ID, wsDir, auditLogger, readMode, approvalMgr, ag.Name, tier)
 	return auditRepo, enforcer, ag, wsDir
 }
 
@@ -180,7 +194,7 @@ func TestSandboxEnforcer_AuditLog(t *testing.T) {
 	pol.AllowDangerous = true
 	require.NoError(t, mgr.UpdateCommandPolicy(ctx, pol))
 
-	enforcer := engine.NewSandboxEnforcer(mgr, ag.ID, wsDir, auditLogger, engine.ReadDeny)
+	enforcer := engine.NewSandboxEnforcer(mgr, ag.ID, wsDir, auditLogger, engine.ReadDeny, nil, ag.Name, "restricted")
 
 	reason, audited := enforcer.EvaluateTool(ctx, "Bash", map[string]any{"command": "rm -rf /tmp/x"})
 	assert.Empty(t, reason, "dangerous-but-allowed command must pass")

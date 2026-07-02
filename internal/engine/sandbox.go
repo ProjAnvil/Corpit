@@ -328,7 +328,17 @@ func (sm *SandboxManager) evaluateCommand(cp *cachedPolicy, command, workDir str
 		if cmdPolicy.AllowDangerous {
 			return SandboxResult{Decision: SandboxAudit, Reason: "dangerous command allowed (audit)", Risk: risk}
 		}
-		return SandboxResult{Decision: SandboxDeny, Reason: "dangerous command blocked", Risk: risk}
+		// DSN_26: populate Zone so the enforcer can classify this as a
+		// "work-product-dangerous" denial (in-zone) vs an out-of-zone command.
+		// We check whether the command's working directory is inside a trusted
+		// zone without changing the deny decision.
+		zone := ""
+		if workDir != "" {
+			if fr := sm.evaluateFilePath(cp, workDir, ZoneExecute); fr.Decision == SandboxAllow {
+				zone = fr.Zone
+			}
+		}
+		return SandboxResult{Decision: SandboxDeny, Reason: "dangerous command blocked", Risk: risk, Zone: zone}
 	default:
 		// Unknown commands: treat as moderate
 		if cmdPolicy.AllowModerate {

@@ -67,12 +67,25 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 		}
 	}
 
-	// Choose permission mode based on PermissionMode config.
-	// "supervised" → use PermissionModeDefault so the CLI triggers can_use_tool
-	//   callbacks for dangerous operations, letting humans decide.
-	// Otherwise → AcceptEdits which auto-approves file operations within CWD.
+	// Choose the SDK PermissionMode based on the resolved permission tier
+	// (DSN_26 §4). The caller (engine.bootAgent) passes the already-resolved
+	// tier through opts.PermissionMode via ResolvePermissionMode, so the three
+	// canonical values arrive here:
+	//   - "restricted" → AcceptEdits: CLI auto-approves file edits in CWD;
+	//     the sandbox hook classifies commands and guards the boundary.
+	//   - "open"       → BypassPermissions: CLI does not prompt at all; the
+	//     sandbox hook is the sole authority (in-zone free, out-of-zone Ask).
+	//   - "supervised" → Default: CLI prompts per-tool (CanUseTool), and the
+	//     sandbox hook acts as a boundary backstop.
+	//
+	// Legacy "default"/"" values are aliased to "restricted" upstream by
+	// ResolvePermissionMode, so this switch never sees them in production; the
+	// fallback below keeps the mapping safe if a raw value leaks through.
 	permMode := claude.PermissionModeAcceptEdits
-	if opts.PermissionMode == "supervised" {
+	switch opts.PermissionMode {
+	case "open":
+		permMode = claude.PermissionModeBypassPermissions
+	case "supervised":
 		permMode = claude.PermissionModeDefault
 	}
 
@@ -132,19 +145,32 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 		}
 	}
 
-	// Wire up the PreToolUse sandbox hook (DSN_23). This runs before the CLI's
-	// permission-mode step, so it blocks dangerous tools in EVERY mode —
-	// including the default acceptEdits, which CanUseTool cannot cover (it
-	// only mounts under supervised). A deny reason turns into a
-	// permissionDecision "deny" that the model receives.
+	// Wire up the PreToolUse sandbox hook (DSN_23, evolved by DSN_26 §6). This
+	// runs before the CLI's permission-mode step, so it blocks dangerous tools
+	// in EVERY mode — including open (BypassPermissions) and restricted
+	// (acceptEdits), which CanUseTool cannot cover (it only mounts under
+	// supervised). A deny reason turns into a permissionDecision "deny" that
+	// the model receives.
+	//
+	// DSN_26 §6.4: the CLI-side hook Timeout must exceed the Ask-loop timeout
+	// (5min) + a buffer, otherwise the CLI kills the hook mid-approval. We set
+	// it to 5min30s across all tiers (restricted/supervised also go through the
+	// Ask loop on out-of-bounds). Spike-2 verified the CLI honors this value.
 	if opts.SandboxEnforcer != nil {
 		enforcer := opts.SandboxEnforcer // capture
+		// hookAskTimeout is the CLI-side hard cap. It must be ≥ the Ask timeout
+		// (5min) + buffer. The internal ctx is shorter so translation overhead
+		// never bumps against the CLI wall.
+		const hookAskTimeout = 5*time.Minute + 30*time.Second
 		claudeOpts.Hooks = map[claude.HookEvent][]claude.HookMatcher{
 			claude.HookEventPreToolUse: {
 				{
 					Matcher: "Bash|Write|Edit|Read",
 					Hooks: []claude.HookCallback{func(input claude.HookInput, _ string, _ claude.HookContext) (claude.HookOutput, error) {
-						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						// The internal ctx is the Ask-loop budget (5min). The
+						// CLI-side Timeout (hookAskTimeout) is 30s longer so
+						// the hook can finish translating the decision.
+						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 						defer cancel()
 						reason, _ := enforcer.EvaluateTool(ctx, input.ToolName, input.ToolInput)
 						if reason == "" {
@@ -158,7 +184,7 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 							},
 						}, nil
 					}},
-					Timeout: 5 * time.Second, // CLI-side hard cap; > callback's 3s for translation margin
+					Timeout: hookAskTimeout,
 				},
 			},
 		}

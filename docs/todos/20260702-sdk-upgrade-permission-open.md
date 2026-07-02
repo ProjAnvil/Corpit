@@ -27,7 +27,7 @@ kanban
     task_qa[QA: 三档行为矩阵验证+回归]@{ priority: High }
 ```
 
-> Kanban 状态（2026-07-03 更新）：task_p0 / task_spike1 / task_spike2 / task_i1..i8 → **done**；task_i9 / task_qa → **todo**。详细 checklist 见下方"实施阶段"。
+> Kanban 状态（2026-07-03 更新）：task_p0 / task_spike1 / task_spike2 / task_i1..i9 → **done**；task_qa → **todo**。详细 checklist 见下方"实施阶段"。
 
 ## 背景
 
@@ -57,7 +57,7 @@ kanban
 - [x] **I6** `internal/engine/engine.go` `bootAgent`：把 `permissionTier`/`approvalMgr`/`agentName` 传给 `NewSandboxEnforcer`（:559-561）。依赖 I4、I5 — 2026-07-03 完成（与 I4 合并 commit 以保持构建可过）
 - [x] **I7** `internal/api/handlers/`：tool-approval endpoint 接受 boundary 扩展字段。依赖 I3 — 2026-07-03 完成，boundary_key JSON 契约锁定（3 新测）
 - [x] **I8** 前端：`PermissionTier` 类型 + 档位选择器（二次确认+风险提示）+ TrustedZone/SessionRule 可视化 + 审批卡片四按钮（复用 supervised 气泡）+ i18n。依赖后端 API 定型 — 2026-07-03 完成，196 测全绿（唯一失败为 pre-existing router test），vue-tsc exit 0，vite build 成功。含后端 validation 修正（UpdateAgentSettings 接受三档）
-- [ ] **I9** 端到端集成测试：open 档越界写→审批→允许并记住→当前 session 不再问→重启后 AddDirs 注入不问
+- [x] **I9** 端到端集成测试：open 档越界写→审批→允许并记住→当前 session 不再问→重启后 AddDirs 注入不问 — 2026-07-03 完成，`internal/engine/sandbox_enforcer_dsn26_e2e_test.go` 单测串联验证四步链路（越界 Ask → 双写 L2+L3 → session 内 L2 fast path → 重启后 L3 持久化让 sm.Evaluate 返回 Allow 且 enforcer 不 Ask），engine+api 全量 565 run / 567 pass / 0 fail
 
 ### QA
 - [ ] **QA** 三档 × 操作行为矩阵验证（DSN §3.2 每格）；绝对禁区三档一致 Deny；双写原子性；回归 supervised 老行为不变吵

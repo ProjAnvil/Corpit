@@ -463,6 +463,13 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		builder.WithDynamicPersonality(offsets)
 	}
 
+	// Resolve the agent's DSN_26 permission tier once and reuse it for both
+	// the system prompt (PROD P2-1) and the SandboxEnforcer below. Resolving
+	// here (rather than only in the sandbox branch) keeps a single source of
+	// truth for the agent's capabilities.
+	permissionTier := config.ResolvePermissionMode(agentCfg.PermissionMode)
+	builder.WithPermissionTier(permissionTier)
+
 	systemPrompt := builder.Build()
 
 	// Initialize sandbox policy for this agent (creates defaults if missing)
@@ -571,7 +578,6 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		if readMode == 0 {
 			readMode = ReadDeny // default when zero-valued
 		}
-		permissionTier := config.ResolvePermissionMode(agentCfg.PermissionMode)
 		opts.SandboxEnforcer = NewSandboxEnforcer(
 			e.SandboxManager, agentRec.ID, workingDir, e.AuditLogger, readMode,
 			e.ToolApproval, agentRec.Name, permissionTier,

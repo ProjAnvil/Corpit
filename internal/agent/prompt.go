@@ -15,6 +15,7 @@ type PromptBuilder struct {
 	corpName       string
 	corpMission    string
 	toolPrefix     string // e.g. "mcp__corp__" — prepended to tool names in guidelines
+	permissionTier string // DSN_26 tier: "restricted" | "open" | "supervised"
 }
 
 // SkillContent holds parsed skill file content for injection.
@@ -73,6 +74,15 @@ func (b *PromptBuilder) WithDynamicPersonality(offsets *DynamicOffsets) *PromptB
 	return b
 }
 
+// WithPermissionTier injects the agent's current DSN_26 permission tier
+// (restricted/open/supervised) so the system prompt can state the agent's
+// execution capabilities as ground truth (PROD P2-1). Empty/unrecognized
+// values are ignored and produce no permission-context layer.
+func (b *PromptBuilder) WithPermissionTier(tier string) *PromptBuilder {
+	b.permissionTier = tier
+	return b
+}
+
 // Build assembles the five-layer system prompt.
 func (b *PromptBuilder) Build() string {
 	var sb strings.Builder
@@ -98,6 +108,14 @@ func (b *PromptBuilder) Build() string {
 	// Layer 4.5: Dynamic personality adjustments
 	if dynLayer := b.buildDynamicLayer(); dynLayer != "" {
 		sb.WriteString(dynLayer)
+		sb.WriteString("\n\n")
+	}
+
+	// Layer 4.6: Permission context (PROD P2-1) — tells the agent its current
+	// execution capabilities as ground truth, so it does not guess or
+	// hallucinate permission requests.
+	if permLayer := b.buildPermissionLayer(); permLayer != "" {
+		sb.WriteString(permLayer)
 		sb.WriteString("\n\n")
 	}
 
@@ -181,6 +199,35 @@ func (b *PromptBuilder) buildDynamicLayer() string {
 	return fmt.Sprintf("# Relationship Context\n\n%s", b.dynamicOffsets.ContextSnippet)
 }
 
+// buildPermissionLayer renders the agent's current permission tier as an
+// explicit, ground-truth statement injected into the system prompt (PROD P2-1).
+// This eliminates the agent's need to guess whether it may execute commands,
+// which was the root cause of fabricated "permission request" text.
+//
+// The tier strings align with config.PermissionMode* constants
+// ("restricted"/"open"/"supervised"). An empty or unrecognized tier produces
+// no layer (the caller is expected to pass a resolved tier).
+func (b *PromptBuilder) buildPermissionLayer() string {
+	switch b.permissionTier {
+	case "open":
+		return "# Your Execution Permission\n\n" +
+			"你当前拥有 **open（开放）** 权限：在沙箱工作区内你可以直接执行命令（包括 Bash），" +
+			"**无需请求用户批准**。请直接调用工具执行命令，拿到结果后报告给用户。" +
+			"不要在回复里描述或模拟权限请求/批准流程——权限由系统处理，你只需调用工具并报告结果。\n"
+	case "restricted":
+		return "# Your Execution Permission\n\n" +
+			"你当前拥有 **restricted（受限）** 权限：在沙箱内按命令风险分级执行。" +
+			"已授权的命令可以直接执行；越界（危险）命令会触发审批流程，由系统处理。" +
+			"请直接调用工具执行命令并报告结果；不要在回复文本里编造或描述权限请求/批准流程。\n"
+	case "supervised":
+		return "# Your Execution Permission\n\n" +
+			"你当前拥有 **supervised（托管）** 权限：工具调用需用户逐个批准。" +
+			"调用工具后请如实报告等待审批的状态；不要在回复文本里编造审批结果或权限请求流程。\n"
+	default:
+		return ""
+	}
+}
+
 // tn returns the prefixed tool name for use in the guidelines prompt.
 func (b *PromptBuilder) tn(name string) string {
 	return b.toolPrefix + name
@@ -234,10 +281,11 @@ In group discussions, behave like a real professional in a meeting:
 6. Use **%s** for 1-on-1 conversations and **%s** for group collaboration
 7. Record important decisions and learnings using **%s**
 8. Search your memories before starting new work using **%s**
-9. Stay within your authorized permissions and role boundaries
+9. **Act within your current execution permission.** See the "Your Execution Permission" section above for your exact tier (open/restricted/supervised) and what you may execute directly.
 10. Report progress and results to your supervisor when tasks are complete
 11. **Manage task lifecycle actively.** When working on tasks, always follow this workflow: use **%s** to check your task board → update status to "in_progress" via **%s** when starting → update to "completed" via **%s** when done. Never leave tasks in a stale status.
-12. **Check your task board regularly.** Before starting new work or when idle, use **%s** to see if you have pending tasks that need attention.`,
+12. **Check your task board regularly.** Before starting new work or when idle, use **%s** to see if you have pending tasks that need attention.
+13. **Never fabricate permission requests or approval flows.** When a task requires executing a command, call the appropriate tool directly and report the result. If a tool call does not return a result, do not assume it was approved or denied — truthfully report that you are waiting for a result. Do NOT write text describing or simulating a permission/approval flow (e.g. "permission request triggered, click to allow 🔐"). Permissions are handled by the system; your job is to call tools and report their output.`,
 		// Tool list
 		t("corpit_whoami"),
 		t("corpit_list_colleagues"),

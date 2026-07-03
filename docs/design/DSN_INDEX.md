@@ -43,6 +43,8 @@
 | 22 | [DSN_22_thinking_process_page.md](DSN_22_thinking_process_page.md) | 员工思考过程查看页面设计（决策记录时间线、实时思考流） |
 | 23 | [DSN_23_sandbox_enforcement.md](DSN_23_sandbox_enforcement.md) | 沙箱通电：SandboxManager.Evaluate 经 PreToolUse hook 接入执行路径（agentID 闭包绑定、与 CanUseTool/computeDisabledBuiltins 共存） |
 | 24 | [DSN_24_skill_registry.md](DSN_24_skill_registry.md) | Skill 系统注册化与注入管控（注册表、授权过滤、内容校验、审计、迁移兼容） |
+| 25 | [DSN_25_langchain_engine.md](DSN_25_langchain_engine.md) | LangChain Agent Engine 接入（可切换底层 engine、AIProvider 第二实现、类型转换层、API key 加密存储复用、partner 选择机制） |
+| 26 | [DSN_26_sandbox_boundary_permission.md](DSN_26_sandbox_boundary_permission.md) | 沙箱边界驱动权限模型：三档体系(restricted/open/supervised)、SandboxEnforcer 从 deny即止改造为 deny→询问→记忆回路、绝对禁区护栏、记忆三层(L1当次/L2 SessionRule/L3 TrustedZone)、open档越界读降级审计。**含实施增量(§17)**：open 覆盖 RBAC 角色权限层 / 接线修复(bootAgent 漏传 PermissionMode + EnableSandboxEnforcement 从未置 true) / prompt 注入权限档位+反编造准则 / @ 排他群聊语义 |
 
 ### 附录
 

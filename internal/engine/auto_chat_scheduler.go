@@ -22,6 +22,7 @@ type AutoChatConfig struct {
 	MaxRepliesPerTrigger int           // max agent replies per trigger message (default 2)
 	DegradationMode      string        // "FULL" | "REDUCED" | "MINIMAL" (default "FULL")
 	StreamOutput         bool          // true = stream response tokens, false = whole output (default true)
+	MentionMode          string        // "exclusive" | "priority" — how @mentions gate other agents (default "exclusive")
 }
 
 // DegradationMode constants.
@@ -29,6 +30,21 @@ const (
 	DegradeFull    = "FULL"    // full three-layer filtering + deep reasoning
 	DegradeReduced = "REDUCED" // skip semantic score, use graph + topic only
 	DegradeMinimal = "MINIMAL" // only respond to @mentions, all others silence
+)
+
+// MentionMode constants (PROD P1-1/P1-2).
+//
+// These control how @mentions gate agent participation in group chats when the
+// message contains at least one @mention. Messages without any @mention always
+// use broadcast mode (every agent goes through the normal scoring pipeline).
+const (
+	// MentionModeExclusive (default): when a message contains @mentions, only
+	// the mentioned agents may speak; all others are silenced for that trigger.
+	MentionModeExclusive = "exclusive"
+	// MentionModePriority: mentioned agents must reply (REPLY_NOW), but
+	// non-mentioned agents still go through the normal FULL scoring pipeline
+	// and may supplement. Power-user escape hatch, not the default.
+	MentionModePriority = "priority"
 )
 
 // DefaultAutoChatConfig returns sensible defaults.
@@ -41,6 +57,7 @@ func DefaultAutoChatConfig() AutoChatConfig {
 		MaxRepliesPerTrigger: 2,
 		DegradationMode:      DegradeFull,
 		StreamOutput:         true,
+		MentionMode:          MentionModeExclusive,
 	}
 }
 
@@ -88,6 +105,9 @@ func NewAutoChatScheduler(
 ) *AutoChatScheduler {
 	if config.DegradationMode == "" {
 		config.DegradationMode = DegradeFull
+	}
+	if config.MentionMode == "" {
+		config.MentionMode = MentionModeExclusive
 	}
 	return &AutoChatScheduler{
 		roomID:           roomID,
@@ -305,6 +325,27 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 
 	// Degradation: MINIMAL mode only responds to @mentions
 	if s.config.DegradationMode == DegradeMinimal && !mentioned {
+		return
+	}
+
+	// PROD P1-1/P1-2: @ exclusive mode. When the message carries at least one
+	// @mention and the scheduler is in exclusive mode (the default), any agent
+	// that is NOT mentioned is silenced for this trigger. The mentioned agents
+	// fall through to the normal Perceive pipeline (which marks them as
+	// mentioned=true → REPLY_NOW). This turns "@A" into a directional call:
+	// only A speaks, even if B/C would score highly on the broadcast pipeline.
+	// In priority mode, non-mentioned agents are NOT silenced here — they
+	// continue through the FULL scoring pipeline and may supplement.
+	if len(mentionedIDs) > 0 && s.config.MentionMode == MentionModeExclusive && !mentioned {
+		s.logger.Debug("exclusive mention mode silences non-mentioned agent",
+			"agent", rt.Profile.Name,
+			"agent_id", agentID,
+			"mention_count", len(mentionedIDs))
+		s.logCorp(slog.LevelDebug, "exclusive_silence",
+			"agent", rt.Profile.Name,
+			"agent_id", agentID,
+			"reason", "not_in_mentions",
+			"mention_count", len(mentionedIDs))
 		return
 	}
 

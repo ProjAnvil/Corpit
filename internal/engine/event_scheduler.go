@@ -36,6 +36,7 @@ type EventDrivenScheduler struct {
 	cancel     context.CancelFunc
 	mu         sync.Mutex
 	done       chan struct{}
+	doneOnce   sync.Once
 	subs       []Subscription
 	logger     *slog.Logger
 	corpLogger *slog.Logger // corp-level scheduler file log
@@ -137,9 +138,15 @@ func (s *EventDrivenScheduler) Stop() {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	close(s.done)
+	s.closeDoneOnce()
 	s.logger.Info("event-driven scheduler stopped")
-	s.logCorp(slog.LevelInfo, "stopped", "turns", s.turnCount)
+	s.logCorp(slog.LevelInfo, "stopped", "turns", s.TurnCount())
+}
+
+// closeDoneOnce closes the done channel exactly once (idempotent across
+// concurrent or repeated Stop calls). Mirrors OrchestrationScheduler.closeDoneOnce.
+func (s *EventDrivenScheduler) closeDoneOnce() {
+	s.doneOnce.Do(func() { close(s.done) })
 }
 
 // Done returns a channel closed when the scheduler finishes.

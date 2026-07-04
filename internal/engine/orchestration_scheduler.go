@@ -183,7 +183,7 @@ func (s *OrchestrationScheduler) Stop() {
 		s.coordinator.Stop()
 	}
 	s.closeDoneOnce()
-	s.logger.Info("orchestration scheduler stopped", "turns", s.turnCount, "rounds", s.roundCount)
+	s.logger.Info("orchestration scheduler stopped", "turns", s.TurnCount(), "rounds", s.RoundCount())
 }
 
 // Done returns a channel that's closed when the scheduler fully stops.
@@ -199,6 +199,13 @@ func (s *OrchestrationScheduler) TurnCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.turnCount
+}
+
+// RoundCount returns the current round count (thread-safe).
+func (s *OrchestrationScheduler) RoundCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.roundCount
 }
 
 // ---------------------------------------------------------------------------

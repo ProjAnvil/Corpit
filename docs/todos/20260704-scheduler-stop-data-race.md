@@ -1,7 +1,7 @@
 ---
 id: "20260704-scheduler-stop-data-race"
 title: "修复 Scheduler.Stop() 中 turnCount/roundCount 的 DATA RACE（日志裸读未持锁）"
-status: pending
+status: done
 assignee: lead
 priority: P2
 created: "2026-07-04"
@@ -63,13 +63,31 @@ race trace 指向两条 Read/Write 对：
 
 ## 验收标准
 
-- [ ] `go test -race -count=1 -run 'TestEventDrivenScheduler|TestOrchHandoff_StopClosesDone' ./internal/engine/` 全绿
-- [ ] `go test -race ./internal/engine/...` 零 `WARNING: DATA RACE`
-- [ ] 现有非 `-race` 全套回归零修改通过
-- [ ] EventDrivenScheduler.done 的 close 加了 `sync.Once` 防御
+- [x] `go test -race -count=1 -run 'TestEventDrivenScheduler|TestOrchHandoff_StopClosesDone' ./internal/engine/` 全绿
+- [x] `go test -race ./internal/engine/...` 零 `WARNING: DATA RACE`
+- [x] 现有非 `-race` 全套回归零修改通过
+- [x] EventDrivenScheduler.done 的 close 加了 `sync.Once` 防御
 
 ## 备注
 
 - **优先级 P2**：非阻塞生产，但建议在启用 `-race` CI 前治理。
 - engineer 在 flaky 治理时初判为 panic/double-close，被 qa 纠正——本 todo 沿用 qa 的准确根因。
 - 关联：flaky 治理验收报告（[20260704-baseline-flaky-tests.md](20260704-baseline-flaky-tests.md) 验收结论节）。
+
+## 验收结论（Lead 2026-07-04 关闭）
+
+**修复落地**：
+- EventDrivenScheduler：结构体加 `doneOnce sync.Once`，Stop() 的 `close(s.done)` → 新增 `closeDoneOnce()`
+  （对齐 OrchestrationScheduler，防御 double-Stop）；停止日志裸读 → `TurnCount()`。
+- OrchestrationScheduler：停止日志两个裸读 → `TurnCount()` + 新增对称 `RoundCount()` 加锁访问器。
+- 红线守住：Stop 的 cancel/unsubscribe/coordinator.Stop/drain 均不持 `s.mu`，仅访问器内部短锁读标量。
+
+**Lead 亲自 -race 核实**（不信汇总）：4 个原失败测试全绿；全包 `WARNING: DATA RACE` 计数 = 0。
+
+**QA 独立验收**：code review 通过；`-race` 全包 601 passed + `-count=3` 加强 180 passed 零 race；
+非 race 全套 678 passed；死锁红线复核通过；todo 清单 4/4 ✅。
+
+**防御性扫描发现（同族隐患）**：qa grep 发现 [orchestration_scheduler.go:672](../../internal/engine/orchestration_scheduler.go#L672)
+`recordFanoutDecision` 内 `s.turnCount` 裸读（从 `onMessageFanout` 多 goroutine 并发调用）严格构成 DATA RACE，
+仅因现有测试单消息/单 fanout goroutine 未触发。已新建 P3 follow-up
+[20260704-scheduler-fanout-turnid-race.md](20260704-scheduler-fanout-turnid-race.md)（同时修 turn ID 语义不准）。

@@ -30,6 +30,7 @@ func NewRegistry(configRepo *repository.ProviderConfigRepo) *Registry {
 	r.Register("openai", NewOpenAIProvider)
 	r.Register("gemini", NewGeminiProvider)
 	r.Register("ollama", NewOllamaProvider)
+	r.Register("langchain", NewLangChainProvider)
 	return r
 }
 

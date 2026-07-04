@@ -53,6 +53,7 @@ type QueryOptions struct {
 	AddDirs                 []string // additional directories the agent can access beyond CWD
 	APIKey                  string   // runtime-decrypted API key, takes priority over env vars
 	BaseURL                 string   // custom API endpoint (e.g. for proxies)
+	Partner                 string   // langchain-only: which partner backend ("anthropic" / "openai" / "ollama"); ignored by other providers
 	PermissionMode          string   // "default" or "supervised"
 
 	// ToolApprovalCallback is called when the Claude CLI requests permission

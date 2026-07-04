@@ -3,12 +3,13 @@ module github.com/ProjAnvil/Corpit
 go 1.26.1
 
 require (
-	github.com/ProjAnvil/claude-agent-sdk-golang v0.1.55
+	github.com/ProjAnvil/claude-agent-sdk-golang v0.2.110
 	github.com/anthropics/anthropic-sdk-go v1.32.0
 	github.com/gofiber/fiber/v3 v3.1.0
 	github.com/google/uuid v1.6.0
 	github.com/oklog/ulid/v2 v2.1.1
 	github.com/openai/openai-go/v3 v3.30.0
+	github.com/projanvil/langchain-golang v0.1.0
 	github.com/rs/zerolog v1.35.0
 	github.com/samber/slog-zerolog/v2 v2.9.2
 	github.com/spf13/cobra v1.10.2
@@ -74,5 +75,3 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
-
-replace github.com/ProjAnvil/claude-agent-sdk-golang => ../claude_agent_sdk_port/claude-agent-sdk-go

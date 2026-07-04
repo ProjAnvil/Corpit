@@ -1,0 +1,236 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/projanvil/langchain-golang/core/messages"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestConvertToolDefinition_RoundTrip(t *testing.T) {
+	called := false
+	td := ToolDefinition{
+		Name:        "echo",
+		Description: "echoes the input",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"msg": map[string]any{"type": "string"},
+			},
+			"required": []string{"msg"},
+		},
+		Handler: func(ctx context.Context, args map[string]any) (map[string]any, error) {
+			called = true
+			return map[string]any{"reply": args["msg"]}, nil
+		},
+	}
+
+	tool, err := convertToolDefinition(td)
+	require.NoError(t, err)
+	require.NotNil(t, tool)
+	assert.Equal(t, "echo", tool.Name())
+	assert.Equal(t, "echoes the input", tool.Description())
+
+	res, err := tool.Invoke(context.Background(), map[string]any{"msg": "hi"})
+	require.NoError(t, err)
+	require.True(t, called, "handler should have been invoked")
+
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(res.Content), &payload))
+	assert.Equal(t, "hi", payload["reply"])
+}
+
+func TestConvertToolDefinition_HandlerError_Propagates(t *testing.T) {
+	sentinel := errors.New("boom")
+	td := ToolDefinition{
+		Name:        "failing",
+		Description: "always fails",
+		Handler: func(ctx context.Context, args map[string]any) (map[string]any, error) {
+			return nil, sentinel
+		},
+	}
+	tool, err := convertToolDefinition(td)
+	require.NoError(t, err)
+
+	_, err = tool.Invoke(context.Background(), map[string]any{})
+	assert.ErrorIs(t, err, sentinel)
+}
+
+func TestConvertToolDefinition_EmptyName_Rejected(t *testing.T) {
+	_, err := convertToolDefinition(ToolDefinition{Description: "x", Handler: func(context.Context, map[string]any) (map[string]any, error) { return nil, nil }})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "name")
+}
+
+func TestConvertToolDefinition_NilHandler_Rejected(t *testing.T) {
+	_, err := convertToolDefinition(ToolDefinition{Name: "x", Description: "x"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "handler")
+}
+
+func TestConvertTools_EmptyReturnsNil(t *testing.T) {
+	out, err := convertTools(nil)
+	require.NoError(t, err)
+	assert.Nil(t, out)
+}
+
+// TestFromLangChainMessages_TextOnly verifies that a pure AI text reply is
+// converted faithfully. Note: HumanMessage inputs are filtered out by
+// fromLangChainMessages (see TestFromLangChainMessages_FiltersInputRoles), so
+// this test only feeds AI messages.
+func TestFromLangChainMessages_TextOnly(t *testing.T) {
+	msgs := []messages.Message{
+		messages.AI("world"),
+	}
+	out := fromLangChainMessages(msgs)
+	require.Len(t, out, 1)
+	assert.Equal(t, RoleAssistant, out[0].Role)
+	require.Len(t, out[0].Content, 1)
+	assert.Equal(t, ContentText, out[0].Content[0].Type)
+	assert.Equal(t, "world", out[0].Content[0].Text)
+}
+
+// TestFromLangChainMessages_FiltersInputRoles is the regression test for the
+// prompt-echo bug: langchain-golang's Agent.Invoke returns the full trajectory
+// (state["messages"]), which includes the input HumanMessage(prompt) and any
+// SystemMessage. fromLangChainMessages MUST drop both, otherwise the prompt
+// text is emitted back into the chat reply bubble.
+//
+// This constructs a realistic post-Invoke trajectory — SystemMessage +
+// HumanMessage(prompt) + AI(tool_call) + ToolMessage(result) + AI(reply) —
+// and asserts:
+//   - no RoleUser / RoleSystem in the output
+//   - the prompt text does not appear anywhere in the output
+//   - AI text, tool_use and tool_result are all preserved
+func TestFromLangChainMessages_FiltersInputRoles(t *testing.T) {
+	const promptText = "[Current Room: \"\"] [Direct Conversation] user: hi — SECRET PROMPT TEXT"
+	const systemText = "you are helpful — SECRET SYSTEM TEXT"
+
+	msgs := []messages.Message{
+		messages.System(systemText),
+		messages.Human(promptText),
+		{
+			Role:    messages.RoleAI,
+			Content: "let me check",
+			ToolCalls: []messages.ToolCall{
+				{ID: "call_1", Name: "search", Args: map[string]any{"q": "go"}},
+			},
+		},
+		{
+			Role:       messages.RoleTool,
+			ToolCallID: "call_1",
+			Content:    `{"hits": 3}`,
+		},
+		messages.AI("final answer"),
+	}
+
+	out := fromLangChainMessages(msgs)
+
+	// (a) No input roles survive.
+	for i, pm := range out {
+		assert.NotEqual(t, RoleUser, pm.Role, "output[%d] must not be RoleUser (input prompt leaked)", i)
+		assert.NotEqual(t, RoleSystem, pm.Role, "output[%d] must not be RoleSystem (system prompt leaked)", i)
+	}
+
+	// (b) The prompt/system text does not appear in any content block.
+	for i, pm := range out {
+		for j, b := range pm.Content {
+			assert.NotContains(t, b.Text, "SECRET PROMPT TEXT",
+				"output[%d].Content[%d] text must not contain prompt", i, j)
+			assert.NotContains(t, b.Text, "SECRET SYSTEM TEXT",
+				"output[%d].Content[%d] text must not contain system prompt", i, j)
+		}
+	}
+
+	// (c) AI text + tool_use + tool_result are preserved.
+	require.Len(t, out, 3, "expected AI(tool_call) + Tool(result) + AI(reply); input msgs dropped")
+
+	// First AI: text + tool_use.
+	assert.Equal(t, RoleAssistant, out[0].Role)
+	require.Len(t, out[0].Content, 2)
+	assert.Equal(t, ContentText, out[0].Content[0].Type)
+	assert.Equal(t, "let me check", out[0].Content[0].Text)
+	assert.Equal(t, ContentToolUse, out[0].Content[1].Type)
+	assert.Equal(t, "search", out[0].Content[1].ToolName)
+
+	// Tool result.
+	assert.Equal(t, RoleTool, out[1].Role)
+	require.Len(t, out[1].Content, 1)
+	assert.Equal(t, ContentToolResult, out[1].Content[0].Type)
+	assert.Equal(t, "call_1", out[1].Content[0].ToolName)
+	assert.Equal(t, `{"hits": 3}`, out[1].Content[0].Text)
+
+	// Final AI reply.
+	assert.Equal(t, RoleAssistant, out[2].Role)
+	require.Len(t, out[2].Content, 1)
+	assert.Equal(t, "final answer", out[2].Content[0].Text)
+}
+
+// TestFromLangChainMessages_DropsAllInputReturnsNil covers the edge case where
+// the trajectory contains only input messages (e.g. an agent that produced no
+// output): the result should be nil, not a slice of empty ProviderMessages.
+func TestFromLangChainMessages_DropsAllInputReturnsNil(t *testing.T) {
+	msgs := []messages.Message{
+		messages.System("sys"),
+		messages.Human("prompt"),
+	}
+	out := fromLangChainMessages(msgs)
+	assert.Nil(t, out)
+}
+
+func TestFromLangChainMessages_ToolUseAndResult(t *testing.T) {
+	msgs := []messages.Message{
+		{
+			Role:    messages.RoleAI,
+			Content: "thinking",
+			ToolCalls: []messages.ToolCall{
+				{ID: "c1", Name: "search", Args: map[string]any{"q": "go"}},
+			},
+		},
+		{
+			Role:       messages.RoleTool,
+			ToolCallID: "c1",
+			Content:    `{"hits": 3}`,
+		},
+	}
+	out := fromLangChainMessages(msgs)
+	require.Len(t, out, 2)
+
+	// AI message: text + tool_use block.
+	assert.Equal(t, RoleAssistant, out[0].Role)
+	require.Len(t, out[0].Content, 2)
+	assert.Equal(t, ContentText, out[0].Content[0].Type)
+	assert.Equal(t, ContentToolUse, out[0].Content[1].Type)
+	assert.Equal(t, "search", out[0].Content[1].ToolName)
+	assert.Equal(t, "go", out[0].Content[1].ToolArgs["q"])
+
+	// Tool result message.
+	assert.Equal(t, RoleTool, out[1].Role)
+	require.Len(t, out[1].Content, 1)
+	assert.Equal(t, ContentToolResult, out[1].Content[0].Type)
+	assert.Equal(t, "c1", out[1].Content[0].ToolName)
+	assert.Equal(t, `{"hits": 3}`, out[1].Content[0].Text)
+}
+
+func TestFromLangChainRole_MapsAllRoles(t *testing.T) {
+	cases := map[messages.Role]MessageRole{
+		messages.RoleSystem: RoleSystem,
+		messages.RoleHuman:  RoleUser,
+		messages.RoleAI:     RoleAssistant,
+		messages.RoleTool:   RoleTool,
+	}
+	for in, want := range cases {
+		assert.Equal(t, want, fromLangChainRole(in))
+	}
+}
+
+func TestToLangChainMessages_ProducesHumanMessage(t *testing.T) {
+	out := toLangChainMessages("hello")
+	require.Len(t, out, 1)
+	assert.Equal(t, messages.RoleHuman, out[0].Role)
+	assert.Equal(t, "hello", out[0].Content)
+}

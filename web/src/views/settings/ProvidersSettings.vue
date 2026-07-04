@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref, reactive, computed } from 'vue'
-import { Server, Plus, Pencil, Trash2, Eye, EyeOff, Wifi, Loader2 } from 'lucide-vue-next'
+import { onMounted, ref, reactive, computed, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { Server, Plus, Pencil, Trash2, Eye, EyeOff, Wifi, Loader2, ShieldAlert } from 'lucide-vue-next'
 import {
   listProviders,
   createProvider,
@@ -9,12 +10,21 @@ import {
   getProviderAPIKey,
   pingProvider,
   pingTestProvider,
+  getEncryptionStatus,
 } from '@/api/client'
 import type { ProviderConfig } from '@/types'
+
+const router = useRouter()
 
 const providers = ref<ProviderConfig[]>([])
 const availableTypes = ref<string[]>([])
 const loading = ref(false)
+
+// Encryption readiness: when the key pair has not been generated, saving a
+// provider with an API key fails on the backend. We surface this proactively
+// at the top of the page and route the user to Security settings.
+const encryptionReady = ref(true)
+const encryptionStatusLoading = ref(true)
 
 // Revealed API keys cache: provider id -> decrypted key
 const revealedKeys = ref<Record<string, string>>({})
@@ -33,6 +43,7 @@ const form = reactive({
   api_key: '',
   model: '',
   base_url: '',
+  partner: '',
   enabled: true,
 })
 
@@ -42,13 +53,28 @@ const dialogPingResult = ref<{ ok: boolean; error?: string } | null>(null)
 
 // Whether the selected type needs an API key
 const needsApiKey = computed(() => {
+  // langchain-ollama (like ollama) needs no key; langchain-anthropic/openai do.
+  if (form.type === 'langchain') return form.partner !== 'ollama'
   return form.type !== 'claude' && form.type !== 'ollama'
 })
 
 // Whether the selected type supports base_url
 const supportsBaseUrl = computed(() => {
+  if (form.type === 'langchain') return true // all three partners accept a custom endpoint
   return ['ollama', 'openai', 'claude-api'].includes(form.type)
 })
+
+// Validation error surfaced inline in the dialog
+const formError = ref('')
+
+// Whether the currently selected langchain partner already has a config.
+// Per DSN_25 design D: same partner should not have two langchain configs.
+function partnerAlreadyExists(): boolean {
+  if (form.type !== 'langchain' || !form.partner) return false
+  return providers.value.some(
+    (p) => p.type === 'langchain' && p.partner === form.partner && p.id !== editingId.value,
+  )
+}
 
 async function load() {
   loading.value = true
@@ -61,7 +87,28 @@ async function load() {
   }
 }
 
-onMounted(load)
+async function loadEncryptionStatus() {
+  encryptionStatusLoading.value = true
+  try {
+    const s = await getEncryptionStatus()
+    encryptionReady.value = s.initialized
+  } catch {
+    // If the status endpoint itself fails, assume ready so we don't block the
+    // UI; the backend save() path will still surface the real error.
+    encryptionReady.value = true
+  } finally {
+    encryptionStatusLoading.value = false
+  }
+}
+
+onMounted(() => {
+  void load()
+  void loadEncryptionStatus()
+})
+
+function goToSecurity() {
+  router.push('/settings/security')
+}
 
 function openAdd() {
   editingId.value = null
@@ -70,7 +117,9 @@ function openAdd() {
   form.api_key = ''
   form.model = ''
   form.base_url = ''
+  form.partner = ''
   form.enabled = true
+  formError.value = ''
   dialogPingResult.value = null
   showDialog.value = true
 }
@@ -82,36 +131,72 @@ function openEdit(p: ProviderConfig) {
   form.api_key = ''
   form.model = p.model ?? ''
   form.base_url = p.base_url ?? ''
+  form.partner = p.partner ?? ''
   form.enabled = p.enabled
+  formError.value = ''
   dialogPingResult.value = null
   showDialog.value = true
 }
 
 async function save() {
-  if (editingId.value) {
-    await updateProvider(editingId.value, {
-      api_key: form.api_key || undefined,
-      model: form.model || undefined,
-      base_url: form.base_url || undefined,
-      enabled: form.enabled,
-    })
-  } else {
-    await createProvider({
-      name: form.name,
-      type: form.type,
-      api_key: form.api_key || undefined,
-      model: form.model || undefined,
-      base_url: form.base_url || undefined,
-      enabled: form.enabled,
-    })
+  // langchain requires a partner, and the same partner must not be configured twice.
+  if (form.type === 'langchain') {
+    if (!form.partner) {
+      formError.value = 'langchain 必须选择一个 partner'
+      return
+    }
+    if (partnerAlreadyExists()) {
+      formError.value = `partner "${form.partner}" 已有 langchain 配置，请编辑那条记录而非新建`
+      return
+    }
+  }
+  formError.value = ''
+  try {
+    if (editingId.value) {
+      await updateProvider(editingId.value, {
+        api_key: form.api_key || undefined,
+        model: form.model || undefined,
+        base_url: form.base_url || undefined,
+        enabled: form.enabled,
+      })
+    } else {
+      await createProvider({
+        name: form.name,
+        type: form.type,
+        api_key: form.api_key || undefined,
+        model: form.model || undefined,
+        base_url: form.base_url || undefined,
+        // Only send partner for langchain; backend stores it in the config JSON.
+        partner: form.type === 'langchain' ? form.partner : undefined,
+        enabled: form.enabled,
+      })
+    }
+  } catch (err: unknown) {
+    // Keep the dialog open so the user can see why it failed and retry.
+    formError.value = extractErrorMessage(err)
+    return
   }
   showDialog.value = false
   await load()
 }
 
+// extractErrorMessage coerces an unknown thrown value into a human-readable
+// string. The API client throws `new Error(body?.error?.message ?? 'HTTP x')`,
+// so `err.message` already carries the backend message when available.
+function extractErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message
+  if (typeof err === 'string') return err
+  return '操作失败，请重试'
+}
+
 async function remove(id: string) {
   if (!confirm('确定删除此供应商配置？')) return
-  await deleteProvider(id)
+  try {
+    await deleteProvider(id)
+  } catch (err: unknown) {
+    alert(`删除失败：${extractErrorMessage(err)}`)
+    return
+  }
   await load()
 }
 
@@ -124,6 +209,11 @@ async function toggleReveal(id: string) {
   try {
     const res = await getProviderAPIKey(id, true)
     revealedKeys.value[id] = res.api_key
+  } catch (err: unknown) {
+    // Key reveal is a best-effort UX feature; surface the failure rather
+    // than silently leaving the spinner resolved with no key shown.
+    console.error('reveal API key failed:', err)
+    alert(`查看密钥失败：${extractErrorMessage(err)}`)
   } finally {
     revealLoading.value[id] = false
   }
@@ -150,6 +240,7 @@ async function doDialogPingTest() {
       api_key: form.api_key || undefined,
       model: form.model || undefined,
       base_url: form.base_url || undefined,
+      partner: form.type === 'langchain' ? form.partner : undefined,
     })
   } catch (err: unknown) {
     dialogPingResult.value = { ok: false, error: String(err) }
@@ -165,9 +256,27 @@ function typeLabel(t: string) {
     claude: 'Claude (Local)',
     gemini: 'Google Gemini',
     ollama: 'Ollama',
+    langchain: 'LangChain',
   }
   return labels[t] ?? t
 }
+
+// Auto-fill name as "langchain-<partner>" when adding a new langchain config,
+// to reduce accidental name collisions (the DB name column is UNIQUE).
+// Only auto-fill when the user hasn't customized the name away from the
+// langchain-prefix pattern.
+watch(
+  () => form.partner,
+  (newPartner) => {
+    if (editingId.value) return
+    if (form.type !== 'langchain' || !newPartner) return
+    const suggested = `langchain-${newPartner}`
+    // Either empty, or still matching a previous langchain-* suggestion.
+    if (form.name === '' || /^langchain-/.test(form.name)) {
+      form.name = suggested
+    }
+  },
+)
 </script>
 
 <template>
@@ -180,6 +289,23 @@ function typeLabel(t: string) {
       <button class="btn btn-primary btn-sm gap-1.5" @click="openAdd">
         <Plus class="w-4 h-4" />
         添加供应商
+      </button>
+    </div>
+
+    <!-- Encryption not initialized warning -->
+    <div
+      v-if="!encryptionStatusLoading && !encryptionReady"
+      class="border border-warning/40 bg-warning/5 rounded-xl p-4 flex items-start gap-3"
+    >
+      <ShieldAlert class="w-5 h-5 text-warning shrink-0 mt-0.5" />
+      <div class="flex-1">
+        <div class="text-sm font-semibold text-warning">加密未初始化</div>
+        <p class="text-xs text-base-content/60 mt-1">
+          尚未生成加密密钥，保存带 API Key 的供应商配置会失败。请先前往安全设置生成密钥。
+        </p>
+      </div>
+      <button class="btn btn-warning btn-xs gap-1" @click="goToSecurity">
+        前往安全设置
       </button>
     </div>
 
@@ -211,6 +337,7 @@ function typeLabel(t: string) {
               </div>
               <div class="text-xs text-base-content/40 mt-0.5">
                 {{ typeLabel(p.type) }}
+                <span v-if="p.partner" class="badge badge-xs badge-outline ml-1">partner: {{ p.partner }}</span>
                 <span v-if="p.model" class="font-mono ml-1">· {{ p.model }}</span>
                 <span v-if="p.base_url" class="font-mono ml-1">· {{ p.base_url }}</span>
               </div>
@@ -313,6 +440,25 @@ function typeLabel(t: string) {
             />
           </label>
 
+          <!-- langchain-only: partner selection (DSN_25 design D). Each
+               langchain config corresponds to exactly one partner. -->
+          <label v-if="form.type === 'langchain'" class="form-control w-full">
+            <div class="label"><span class="label-text">Partner</span></div>
+            <select
+              v-model="form.partner"
+              class="select select-bordered w-full select-sm"
+              :required="form.type === 'langchain'"
+            >
+              <option value="" disabled>选择 partner…</option>
+              <option value="anthropic">Anthropic (Claude)</option>
+              <option value="openai">OpenAI (GPT)</option>
+              <option value="ollama">Ollama (本地)</option>
+            </select>
+            <div class="label-text-alt text-xs text-base-content/50">
+              每条 langchain config 对应一个 partner；为不同 partner 创建不同 config（如 langchain-anthropic）。
+            </div>
+          </label>
+
           <label class="form-control w-full">
             <div class="label"><span class="label-text">模型</span></div>
             <input
@@ -333,6 +479,9 @@ function typeLabel(t: string) {
             <span v-if="dialogPingResult.ok" class="text-success">✓ 连接成功</span>
             <span v-else class="text-error">✗ {{ dialogPingResult.error ?? '连接失败' }}</span>
           </div>
+
+          <!-- Inline validation error -->
+          <div v-if="formError" class="text-xs text-error mt-1">{{ formError }}</div>
 
           <div class="modal-action mt-2">
             <button type="button" class="btn btn-ghost btn-sm" @click="showDialog = false">

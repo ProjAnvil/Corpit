@@ -20,6 +20,7 @@ type providerConfigDTO struct {
 	Enabled   bool   `json:"enabled"`
 	Model     string `json:"model,omitempty"`
 	BaseURL   string `json:"base_url,omitempty"`
+	Partner   string `json:"partner,omitempty"`
 	APIKey    string `json:"api_key,omitempty"` // masked by default
 	HasAPIKey bool   `json:"has_api_key"`
 	CreatedAt string `json:"created_at"`
@@ -31,6 +32,7 @@ type createProviderRequest struct {
 	APIKey  string `json:"api_key"`
 	Model   string `json:"model,omitempty"`
 	BaseURL string `json:"base_url,omitempty"`
+	Partner string `json:"partner,omitempty"`
 	Enabled *bool  `json:"enabled,omitempty"`
 }
 
@@ -56,6 +58,7 @@ func toProviderDTO(pc *repository.ProviderConfig) providerConfigDTO {
 	if json.Unmarshal([]byte(pc.Config), &configMap) == nil {
 		dto.Model = configMap["model"]
 		dto.BaseURL = configMap["base_url"]
+		dto.Partner = configMap["partner"]
 		if _, ok := configMap["api_key_encrypted"]; ok {
 			dto.HasAPIKey = true
 		}
@@ -143,6 +146,9 @@ func (h *Handler) CreateProvider(c fiber.Ctx) error {
 	}
 	if req.BaseURL != "" {
 		configData["base_url"] = req.BaseURL
+	}
+	if req.Partner != "" {
+		configData["partner"] = req.Partner
 	}
 
 	if req.APIKey != "" {
@@ -375,7 +381,11 @@ func (h *Handler) PingProvider(c fiber.Ctx) error {
 		model = providerDefaultModel(existing.Type)
 	}
 
-	opts := &provider.QueryOptions{Model: model, BaseURL: configData["base_url"]}
+	opts := &provider.QueryOptions{
+		Model:   model,
+		BaseURL: configData["base_url"],
+		Partner: configData["partner"],
+	}
 
 	// Decrypt API key and inject via QueryOptions (thread-safe).
 	if encrypted, ok := configData["api_key_encrypted"]; ok {
@@ -421,6 +431,7 @@ func (h *Handler) PingTestProvider(c fiber.Ctx) error {
 		APIKey  string `json:"api_key"`
 		Model   string `json:"model"`
 		BaseURL string `json:"base_url"`
+		Partner string `json:"partner"`
 	}
 	if err := c.Bind().JSON(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -445,7 +456,7 @@ func (h *Handler) PingTestProvider(c fiber.Ctx) error {
 		model = providerDefaultModel(req.Type)
 	}
 
-	opts := &provider.QueryOptions{Model: model, BaseURL: req.BaseURL, APIKey: req.APIKey}
+	opts := &provider.QueryOptions{Model: model, BaseURL: req.BaseURL, APIKey: req.APIKey, Partner: req.Partner}
 
 	ctx := c.Context()
 	p, err := h.eng.ProviderRegistry.Create(req.Type, nil, opts)

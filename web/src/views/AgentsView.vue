@@ -4,11 +4,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { useCorpStore } from '@/stores/corp'
 import { useAgentActions } from '@/composables/useAgentActions'
 import {
-  getAgentSettings, updateAgentSettings, listExternalSkills, listTools,
+  getAgentSettings, updateAgentSettings, listExternalSkills, listTools, listProviders,
   createAgent, deleteAgent, batchDeleteAgents, listRoleTemplates,
   listApprovalRules, removeApprovalRule,
 } from '@/api/client'
-import type { AgentSettings, Temperament, ToolMode, ExternalSkill, ToolInfo, RoleTemplate, SessionRule } from '@/types'
+import type { AgentSettings, Temperament, ToolMode, ExternalSkill, ToolInfo, RoleTemplate, SessionRule, ProviderConfig } from '@/types'
 import { agentColor, roleIcon } from '@/utils/agentColor'
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
@@ -37,10 +37,71 @@ const allowedTools = ref<string[]>([])
 const maxTurns = ref(10)
 const provider = ref('')
 const model = ref('')
+const partner = ref('')
 const temperament = ref<Temperament>('balanced')
 const selectedExternalSkills = ref<string[]>([])
 const toolMode = ref<ToolMode>('restricted')
 const disabledBuiltinTools = ref<string[]>([])
+
+// Provider dropdown state (populated from listProviders per DSN_25 design A).
+const availableTypes = ref<string[]>([])
+const providerConfigs = ref<ProviderConfig[]>([])
+
+const langchainPartners = computed(() => {
+  const set = providerConfigs.value
+    .filter((p) => p.type === 'langchain' && p.partner)
+    .map((p) => p.partner as string)
+  return [...new Set(set)]
+})
+
+function isProviderConfigured(t: string): boolean {
+  return providerConfigs.value.some((p) => p.type === t && p.has_api_key)
+}
+
+function isPartnerConfigured(p: string): boolean {
+  return providerConfigs.value.some((c) => c.type === 'langchain' && c.partner === p && c.has_api_key)
+}
+
+// configuredProviderConfigs lists only provider configs that have an api key
+// set — these are the only valid choices when binding a new agent to a
+// provider instance (DSN_25 provider-binding refactor).
+const configuredProviderConfigs = computed(() =>
+  providerConfigs.value.filter((c) => c.has_api_key),
+)
+
+// providerConfigLabel renders a human-readable label for a provider config
+// instance, annotating type (and partner for langchain), e.g.
+// "langchain-anthropic (LangChain · anthropic)".
+function providerConfigLabel(c: ProviderConfig): string {
+  const typeLabel = providerLabel(c.type)
+  return c.type === 'langchain' && c.partner
+    ? `${c.name} (${typeLabel} · ${c.partner})`
+    : `${c.name} (${typeLabel})`
+}
+
+// onProviderConfigChange inherits provider/model/partner from the selected
+// provider config instance into the newAgent form. The model field becomes
+// read-only / inherited (no longer hand-typed).
+function onProviderConfigChange(configId: string) {
+  const cfg = providerConfigs.value.find((c) => c.id === configId)
+  if (!cfg) {
+    newAgent.value.provider = ''
+    newAgent.value.model = ''
+    newAgent.value.partner = ''
+    return
+  }
+  newAgent.value.provider = cfg.type
+  newAgent.value.model = cfg.model ?? ''
+  newAgent.value.partner = cfg.type === 'langchain' ? (cfg.partner ?? '') : ''
+}
+
+function providerLabel(t: string): string {
+  const labels: Record<string, string> = {
+    openai: 'OpenAI', 'claude-api': 'Claude API', claude: 'Claude (Local)',
+    gemini: 'Google Gemini', ollama: 'Ollama', langchain: 'LangChain',
+  }
+  return labels[t] ?? t
+}
 
 // Settings tab navigation
 type SettingsTab = 'profile' | 'personality' | 'tools' | 'skills' | 'model' | 'permissions'
@@ -78,19 +139,23 @@ async function loadSettings() {
   loading.value = true
   error.value = ''
   try {
-    const [settingsRes, skillsRes, toolsRes] = await Promise.all([
+    const [settingsRes, skillsRes, toolsRes, providersRes] = await Promise.all([
       getAgentSettings(agentId.value),
       listExternalSkills(),
       listTools(),
+      listProviders(),
     ])
     settings.value = settingsRes
     availableExternalSkills.value = skillsRes.skills ?? []
     availableTools.value = toolsRes.tools ?? []
+    availableTypes.value = providersRes.available_types ?? []
+    providerConfigs.value = providersRes.providers ?? []
     persona.value = settingsRes.personality?.persona ?? ''
     allowedTools.value = settingsRes.allowed_tools ?? []
     maxTurns.value = settingsRes.max_turns || 10
     provider.value = settingsRes.provider ?? ''
     model.value = settingsRes.model ?? ''
+    partner.value = settingsRes.partner ?? ''
     temperament.value = settingsRes.personality?.temperament || 'balanced'
     selectedExternalSkills.value = settingsRes.external_skills ?? []
     toolMode.value = settingsRes.tool_mode ?? 'restricted'
@@ -146,6 +211,8 @@ async function handleSave() {
       max_turns: maxTurns.value,
       provider: provider.value,
       model: model.value,
+      // partner is only meaningful for langchain; clear it for other providers.
+      partner: provider.value === 'langchain' ? partner.value : '',
       external_skills: selectedExternalSkills.value,
       tool_mode: toolMode.value,
       disabled_builtin_tools: disabledBuiltinTools.value,
@@ -218,6 +285,11 @@ const newAgent = ref({
   temperament: 'balanced' as Temperament,
   provider: 'claude',
   model: 'claude-sonnet-4-20250514',
+  // Selected provider config id (the agent inherits provider/model/partner
+  // from the chosen config instance — see DSN_25 / provider-binding refactor).
+  providerConfigId: '' as string,
+  // partner is inherited from the selected provider config (langchain only).
+  partner: '' as string,
   toolMode: 'restricted' as ToolMode,
   disabledBuiltinTools: [] as string[],
 })
@@ -292,7 +364,7 @@ function isTemplateDisabled(tmpl: RoleTemplate): boolean {
 }
 
 function openCreateModalFresh() {
-  newAgent.value = { name: '', templateName: '', role: '', level: 'IC', deptId: '', persona: '', temperament: 'balanced', provider: 'claude', model: 'claude-sonnet-4-20250514', toolMode: 'restricted', disabledBuiltinTools: [] }
+  newAgent.value = { name: '', templateName: '', role: '', level: 'IC', deptId: '', persona: '', temperament: 'balanced', provider: 'claude', model: 'claude-sonnet-4-20250514', providerConfigId: '', partner: '', toolMode: 'restricted', disabledBuiltinTools: [] }
   openCreateModal()
 }
 
@@ -306,8 +378,21 @@ function applyTemplate(tmplName: string) {
   newAgent.value.templateName = tmplName
   newAgent.value.role = tmpl.display_name
   newAgent.value.level = tmpl.level
-  newAgent.value.provider = tmpl.default_provider
-  newAgent.value.model = tmpl.default_model
+  // Provider/model now derive from the selected provider config. Pre-select a
+  // matching configured config if one exists; otherwise leave the selector
+  // empty so the user explicitly picks an instance.
+  const match = configuredProviderConfigs.value.find((c) => c.type === tmpl.default_provider)
+  if (match) {
+    newAgent.value.providerConfigId = match.id
+    newAgent.value.provider = match.type
+    newAgent.value.model = match.model ?? tmpl.default_model
+    newAgent.value.partner = match.type === 'langchain' ? (match.partner ?? '') : ''
+  } else {
+    newAgent.value.providerConfigId = ''
+    newAgent.value.provider = tmpl.default_provider
+    newAgent.value.model = tmpl.default_model
+    newAgent.value.partner = ''
+  }
   try {
     const p = JSON.parse(tmpl.personality)
     newAgent.value.persona = p.persona ?? ''
@@ -336,6 +421,9 @@ async function handleCreate() {
       dept_id: newAgent.value.deptId,
       provider: newAgent.value.provider || 'claude',
       model: newAgent.value.model || 'claude-sonnet-4-20250514',
+      partner: newAgent.value.provider === 'langchain' && newAgent.value.partner
+        ? newAgent.value.partner
+        : undefined,
       persona: newAgent.value.persona,
       temperament: newAgent.value.temperament,
       tool_mode: newAgent.value.toolMode,
@@ -420,6 +508,13 @@ onMounted(async () => {
     const res = await listRoleTemplates()
     roleTemplates.value = res.templates ?? []
   } catch { /* templates are optional */ }
+  // Fetch provider types up front so the create-agent dropdown is populated
+  // even before any agent is selected (DSN_25 design A consistency).
+  try {
+    const providersRes = await listProviders()
+    availableTypes.value = providersRes.available_types ?? []
+    providerConfigs.value = providersRes.providers ?? []
+  } catch { /* providers list is optional */ }
   if (agentId.value) loadSettings()
 })
 
@@ -734,7 +829,21 @@ watch(activeSettingsTab, (tab) => {
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label class="text-xs text-base-content/40 mb-1 block">Provider</label>
-                <input v-model="provider" type="text" class="input input-bordered input-sm w-full text-sm" placeholder="claude" />
+                <select v-model="provider" class="select select-bordered input-sm w-full text-sm">
+                  <option value="" disabled>选择 provider…</option>
+                  <option v-for="t in availableTypes" :key="t" :value="t">
+                    {{ providerLabel(t) }}{{ isProviderConfigured(t) ? '' : ' (未配置)' }}
+                  </option>
+                </select>
+              </div>
+              <div v-if="provider === 'langchain'">
+                <label class="text-xs text-base-content/40 mb-1 block">Partner</label>
+                <select v-model="partner" class="select select-bordered input-sm w-full text-sm">
+                  <option value="" disabled>选择 partner…</option>
+                  <option v-for="p in langchainPartners" :key="p" :value="p">
+                    {{ p }}{{ isPartnerConfigured(p) ? '' : ' (未配置 key)' }}
+                  </option>
+                </select>
               </div>
               <div>
                 <label class="text-xs text-base-content/40 mb-1 block">Model</label>
@@ -745,6 +854,11 @@ watch(activeSettingsTab, (tab) => {
                 <input v-model.number="maxTurns" type="number" min="1" max="100" class="input input-bordered input-sm w-full text-sm" />
               </div>
             </div>
+            <p v-if="provider === 'langchain' && langchainPartners.length === 0" class="text-xs text-warning mt-2">
+              尚未配置任何 langchain partner，请先到
+              <router-link to="/settings/providers" class="link link-hover">Provider 设置页</router-link>
+              为 anthropic / openai / ollama 各创建一条 langchain config。
+            </p>
           </template>
 
           <!-- Permission approval rules -->
@@ -1011,14 +1125,43 @@ watch(activeSettingsTab, (tab) => {
               </div>
             </div>
           </div>
+          <!-- Provider config selector: bind to a pre-configured provider
+               instance (has_api_key). provider/model/partner are inherited
+               from the chosen config — model is read-only. -->
+          <div v-if="configuredProviderConfigs.length === 0" class="mb-3 p-2 rounded-lg bg-warning/10 border border-warning/30">
+            <p class="text-xs text-warning">
+              尚未配置任何可用的 Provider（带 API key）。请先到
+              <router-link to="/settings/providers" class="link link-hover" @click="closeCreate">Provider 设置页</router-link>
+              配置一个 provider。
+            </p>
+          </div>
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="text-xs text-base-content/40 mb-1 block">Provider</label>
-              <input v-model="newAgent.provider" type="text" class="input input-bordered input-sm w-full" placeholder="claude" />
+              <label class="text-xs text-base-content/40 mb-1 block">Provider 配置</label>
+              <select
+                v-model="newAgent.providerConfigId"
+                class="select select-bordered input-sm w-full"
+                :disabled="configuredProviderConfigs.length === 0"
+                @change="onProviderConfigChange(newAgent.providerConfigId)"
+              >
+                <option value="" disabled>选择已配置的 provider…</option>
+                <option v-for="c in configuredProviderConfigs" :key="c.id" :value="c.id">
+                  {{ providerConfigLabel(c) }}
+                </option>
+              </select>
+              <p v-if="newAgent.provider === 'langchain' && newAgent.partner" class="text-[10px] text-base-content/40 mt-1">
+                partner: {{ newAgent.partner }}（来自 provider 配置）
+              </p>
             </div>
             <div>
               <label class="text-xs text-base-content/40 mb-1 block">Model</label>
-              <input v-model="newAgent.model" type="text" class="input input-bordered input-sm w-full" placeholder="claude-sonnet-4-20250514" />
+              <input
+                :value="newAgent.model"
+                type="text"
+                class="input input-bordered input-sm w-full opacity-70"
+                placeholder="选择 provider 配置后自动填入"
+                readonly
+              />
             </div>
           </div>
         </div>
@@ -1030,7 +1173,7 @@ watch(activeSettingsTab, (tab) => {
         <button class="btn btn-ghost btn-sm" @click="closeCreate">取消</button>
         <button
           class="btn btn-primary btn-sm gap-2"
-          :disabled="creating || !newAgent.name.trim() || !newAgent.role.trim()"
+          :disabled="creating || !newAgent.name.trim() || !newAgent.role.trim() || configuredProviderConfigs.length === 0 || !newAgent.providerConfigId"
           @click="handleCreate"
         >
           <span v-if="creating" class="loading loading-spinner loading-xs"></span>

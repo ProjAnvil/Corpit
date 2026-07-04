@@ -49,3 +49,13 @@ func (r *EncryptionKeyRepo) Get(ctx context.Context) (*EncryptionKey, error) {
 	}
 	return ek, nil
 }
+
+// DeleteAll removes all encryption key rows. Used when rotating the key pair
+// in the (safe) case where no provider configs depend on it.
+func (r *EncryptionKeyRepo) DeleteAll(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM encryption_keys`)
+	if err != nil {
+		return fmt.Errorf("delete encryption keys: %w", err)
+	}
+	return nil
+}

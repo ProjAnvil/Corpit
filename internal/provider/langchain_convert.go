@@ -1,0 +1,180 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/projanvil/langchain-golang/core/messages"
+	"github.com/projanvil/langchain-golang/core/schema"
+	coretools "github.com/projanvil/langchain-golang/core/tools"
+)
+
+// convertToolDefinition wraps a Corpit ToolDefinition as a langchain-golang
+// core/tools.Tool. The Handler signature
+// (ctx, map[string]any) -> (map[string]any, error) is adapted to langchain's
+// (ctx, map[string]any) -> (coretools.Result, error) by marshalling the result
+// map to JSON and placing it in Result.Content.
+func convertToolDefinition(td ToolDefinition) (coretools.Tool, error) {
+	if td.Name == "" {
+		return nil, fmt.Errorf("langchain convert: tool name is required")
+	}
+	if td.Handler == nil {
+		return nil, fmt.Errorf("langchain convert: tool %q has no handler", td.Name)
+	}
+
+	// Corpit's InputSchema is already a JSON-schema-shaped map[string]any; the
+	// langchain schema.Schema is an alias for map[string]any, so it can be
+	// passed through directly. A nil schema is allowed by ValidateArgsSchema.
+	var argsSchema schema.Schema
+	if td.InputSchema != nil {
+		// Copy to avoid the caller mutating the underlying map.
+		argsSchema = schema.Schema(td.InputSchema)
+	}
+
+	tool, err := coretools.NewFunc(
+		td.Name,
+		td.Description,
+		argsSchema,
+		func(ctx context.Context, input map[string]any) (coretools.Result, error) {
+			out, err := td.Handler(ctx, input)
+			if err != nil {
+				return coretools.Result{}, err
+			}
+			payload, err := json.Marshal(out)
+			if err != nil {
+				return coretools.Result{Content: fmt.Sprintf("%v", out)}, nil
+			}
+			return coretools.Result{Content: string(payload)}, nil
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("langchain convert tool %q: %w", td.Name, err)
+	}
+	return tool, nil
+}
+
+// convertTools converts Corpit ToolDefinitions to langchain tools.
+func convertTools(tds []ToolDefinition) ([]coretools.Tool, error) {
+	if len(tds) == 0 {
+		return nil, nil
+	}
+	out := make([]coretools.Tool, 0, len(tds))
+	for _, td := range tds {
+		ct, err := convertToolDefinition(td)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ct)
+	}
+	return out, nil
+}
+
+// toLangChainMessages converts the Corpit prompt into the langchain messages
+// list expected by agents.CreateAgent. Corpit's API passes a flat user prompt
+// string (history is managed by the engine layer above the provider), so this
+// produces a single Human message. The SystemPrompt is supplied separately via
+// WithAgentSystemPrompt, not as a message, per the langchain agent contract.
+func toLangChainMessages(prompt string) []messages.Message {
+	return []messages.Message{messages.Human(prompt)}
+}
+
+// fromLangChainMessages converts the agent's returned messages into Corpit's
+// unified ProviderMessage format. Text, tool_use (ToolCalls) and tool_result
+// (RoleTool) are all mapped onto ContentBlock.
+//
+// langchain-golang's Agent.Invoke returns the full final trajectory from the
+// graph state (create_agent.go:488-495 returns state["messages"]), which
+// includes the input HumanMessage(prompt) and any SystemMessage supplied via
+// WithAgentSystemPrompt. Those inputs are already held by the caller, so
+// emitting them back as ProviderMessage text causes the chat UI to echo the
+// prompt verbatim. To prevent that, input roles are filtered out here:
+//
+//   - RoleHuman (the caller's prompt)  — dropped
+//   - RoleSystem (WithAgentSystemPrompt) — dropped
+//   - RoleAI (assistant text + tool_calls) and RoleTool (tool_result) — kept
+//
+// This single fix corrects both QuerySync's return value and QueryStream's cb
+// stream, since cb iterates over the filtered result.
+func fromLangChainMessages(msgs []messages.Message) []ProviderMessage {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]ProviderMessage, 0, len(msgs))
+	for _, m := range msgs {
+		// Drop input messages: the caller already holds the prompt and the
+		// system prompt. Surfacing them here would echo the input into the
+		// chat reply bubble.
+		if m.Role == messages.RoleHuman || m.Role == messages.RoleSystem {
+			continue
+		}
+		out = append(out, fromLangChainMessage(m))
+	}
+	// Return nil (not an empty slice) when everything was filtered, matching
+	// the "no results" convention used by the early-return above.
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// fromLangChainMessage converts a single langchain Message to a ProviderMessage.
+func fromLangChainMessage(m messages.Message) ProviderMessage {
+	pm := ProviderMessage{Role: fromLangChainRole(m.Role)}
+
+	// Tool result message: surface the result content as a single tool_result
+	// block. Do not also emit it as a text block (the content IS the result).
+	if m.Role == messages.RoleTool {
+		if m.Content != "" {
+			pm.Content = append(pm.Content, ContentBlock{
+				Type:     ContentToolResult,
+				ToolName: m.ToolCallID,
+				Text:     m.Content,
+			})
+		}
+		return pm
+	}
+
+	// Text content (system / human / AI messages).
+	if m.Content != "" {
+		pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: m.Content})
+	}
+
+	// Structured text blocks (some providers populate ContentBlocks instead of
+	// the flat Content field).
+	for _, block := range m.ContentBlocks {
+		blockType, _ := block["type"].(string)
+		if blockType == "" || blockType == "text" {
+			if text, ok := block["text"].(string); ok && text != "" {
+				pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: text})
+			}
+		}
+	}
+
+	// Tool calls requested by the assistant.
+	for _, tc := range m.ToolCalls {
+		pm.Content = append(pm.Content, ContentBlock{
+			Type:     ContentToolUse,
+			ToolName: tc.Name,
+			ToolArgs: tc.Args,
+		})
+	}
+
+	return pm
+}
+
+// fromLangChainRole maps a langchain Role onto a Corpit MessageRole.
+func fromLangChainRole(r messages.Role) MessageRole {
+	switch r {
+	case messages.RoleSystem:
+		return RoleSystem
+	case messages.RoleHuman:
+		return RoleUser
+	case messages.RoleAI:
+		return RoleAssistant
+	case messages.RoleTool:
+		return RoleTool
+	default:
+		return MessageRole(r)
+	}
+}

@@ -45,17 +45,22 @@ type OrgNode struct {
 
 // HireRequest contains the information needed to hire a new agent.
 type HireRequest struct {
-	Name                string
-	Role                string
-	Level               string
-	DeptName            string
-	Provider            string
-	Model               string
-	ReportsTo           string // Agent ID
-	Persona             string
-	Temperament         string
-	DeptID              string // Resolved department ID
-	ToolMode            string
+	Name     string
+	Role     string
+	Level    string
+	DeptName string
+	Provider string
+	Model    string
+	// Partner is only meaningful for langchain agents; when non-nil it is stored
+	// in the agent's config JSON under the "partner" key so bootAgent can select
+	// the matching partner config. Pointer so nil (unset) is distinguishable
+	// from an empty string.
+	Partner              *string
+	ReportsTo            string // Agent ID
+	Persona              string
+	Temperament          string
+	DeptID               string // Resolved department ID
+	ToolMode             string
 	DisabledBuiltinTools []string
 }
 
@@ -90,6 +95,25 @@ func (m *OrgManager) HireAgent(ctx context.Context, req HireRequest) (*repositor
 		DisabledBuiltinTools: req.DisabledBuiltinTools,
 	}
 	cfgJSON, _ := json.Marshal(agentCfg)
+
+	// Partner is stored in the config JSON under the "partner" key (mirroring
+	// agentConfigJSON / UpdateAgentSettings) so bootAgent can read it back.
+	// config.AgentConfig has no Partner field, so we splice it in here when set.
+	if req.Partner != nil {
+		partner := strings.TrimSpace(*req.Partner)
+		if partner != "" {
+			switch partner {
+			case "anthropic", "openai", "ollama":
+			default:
+				return nil, fmt.Errorf("create agent: partner must be one of: anthropic, openai, ollama")
+			}
+		}
+		var raw map[string]any
+		if json.Unmarshal(cfgJSON, &raw) == nil {
+			raw["partner"] = partner
+			cfgJSON, _ = json.Marshal(raw)
+		}
+	}
 
 	ag := &repository.Agent{
 		CorpID:   m.corpID,

@@ -96,3 +96,18 @@ func (r *ProviderConfigRepo) Delete(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// CountWithAPIKey returns the number of provider configs whose config JSON
+// contains an `api_key_encrypted` field. Used to decide whether it is safe to
+// rotate the encryption key pair (any non-zero count blocks rotation because
+// the stored ciphertext would become undecryptable).
+func (r *ProviderConfigRepo) CountWithAPIKey(ctx context.Context) (int, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM provider_configs WHERE config LIKE '%"api_key_encrypted"%'`).
+		Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count provider configs with api key: %w", err)
+	}
+	return n, nil
+}

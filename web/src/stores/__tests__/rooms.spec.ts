@@ -53,6 +53,7 @@ function makeRoom(overrides: Partial<{ id: string; name: string; purpose: string
     status: 'active',
     created_by: 'user',
     created_at: overrides.created_at ?? '2024-01-01T00:00:00Z',
+    orchestration_mode: 'freeform' as const,
   }
 }
 
@@ -61,7 +62,7 @@ function makeMessage(overrides: Partial<{ id: string; room_id: string; sender_id
     id: overrides.id ?? 'm1',
     room_id: overrides.room_id ?? 'r1',
     sender_id: overrides.sender_id ?? 'user',
-    type: 'text',
+    type: 'text' as const,
     content: overrides.content ?? 'hello',
     created_at: '2024-01-01T00:00:00Z',
   }
@@ -216,7 +217,7 @@ describe('useRoomsStore', () => {
       expect(store.messages).toEqual(msgs)
       expect(store.members).toEqual(members)
       expect(store.loading).toBe(false)
-      expect(store.rooms[0].unread_count).toBe(0)
+      expect(store.rooms[0]!.unread_count).toBe(0)
     })
 
     it('clears thinking and waiting state', async () => {
@@ -296,14 +297,41 @@ describe('useRoomsStore', () => {
 
       const result = await store.createRoom('New Room', 'purpose', ['a1'])
       expect(result.id).toBe('r-new')
-      expect(store.rooms[0].id).toBe('r-new')
+      expect(store.rooms[0]!.id).toBe('r-new')
     })
 
-    it('passes scheduler type to API', async () => {
+    it('passes scheduler type via legacy string argument (backward compat)', async () => {
       mockCreateRoom.mockResolvedValue(makeRoom())
       const store = useRoomsStore()
       await store.createRoom('R', 'p', ['a1'], 'round_robin')
-      expect(mockCreateRoom).toHaveBeenCalledWith('R', 'p', ['a1'], 'round_robin')
+      expect(mockCreateRoom).toHaveBeenCalledWith('R', 'p', ['a1'], 'round_robin', {
+        mode: undefined,
+        config: undefined,
+      })
+    })
+
+    it('forwards orchestrationMode + orchestrationConfig to API', async () => {
+      mockCreateRoom.mockResolvedValue(makeRoom())
+      const store = useRoomsStore()
+      await store.createRoom('R', 'p', ['a1', 'a2'], {
+        schedulerType: 'auto',
+        orchestrationMode: 'sequential',
+        orchestrationConfig: { agent_order: ['a1', 'a2'], rounds: 2 },
+      })
+      expect(mockCreateRoom).toHaveBeenCalledWith('R', 'p', ['a1', 'a2'], 'auto', {
+        mode: 'sequential',
+        config: { agent_order: ['a1', 'a2'], rounds: 2 },
+      })
+    })
+
+    it('defaults schedulerType to event_driven when omitted', async () => {
+      mockCreateRoom.mockResolvedValue(makeRoom())
+      const store = useRoomsStore()
+      await store.createRoom('R', 'p', ['a1'], { orchestrationMode: 'concurrent' })
+      expect(mockCreateRoom).toHaveBeenCalledWith('R', 'p', ['a1'], 'event_driven', {
+        mode: 'concurrent',
+        config: undefined,
+      })
     })
   })
 

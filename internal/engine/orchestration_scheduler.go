@@ -1,0 +1,686 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+)
+
+// OrchestrationScheduler carries the four non-freeform orchestration modes (DSN_27 §4.6).
+//
+// 内部双代码路径：
+//   - 中心化 loop 路径（sequential / handoff）：放弃 onMessage 扇出，
+//     用类似 RoomScheduler 的中心 loop + 发言令牌
+//   - 事件扇出路径（concurrent / groupchat）：复用 SpeakingCoordinator + SpeakerSelector
+type OrchestrationScheduler struct {
+	roomID string
+	mode   ChatOrchestrationMode
+	config ChatOrchestrationConfig
+
+	chatMgr       *ChatRoomManager
+	registry      *AgentRegistry
+	eventBus      *EventBus
+	coordinator   *SpeakingCoordinator // 仅 concur/gc 用；central-loop 路径可为 nil
+	decisionRepo  *repository.DecisionRecordRepo
+	maxTurns      int
+	thinkTimeout  time.Duration
+
+	// 中心化 loop 路径
+	termination TerminationPolicy
+
+	// 事件扇出路径
+	selector SpeakerSelector
+
+	// 公共状态
+	turnCount      int
+	roundCount     int
+	consecutiveNoAt int
+	cancel         context.CancelFunc
+	done           chan struct{}
+	doneOnce       sync.Once
+	subs           []Subscription
+	mu             sync.Mutex
+	logger         *slog.Logger
+	corpLogger     *slog.Logger
+
+	// central-loop: a lightweight subscription that refreshes the last trigger pointer
+	// without invoking agents (so user messages interrupt the chain).
+	lastUserMsgID   string
+	lastUserMsgMu   sync.Mutex
+}
+
+// OrchestrationSchedulerDeps groups the dependencies required to build an OrchestrationScheduler.
+// Keeping this as a struct makes the constructor stable as new deps are added.
+type OrchestrationSchedulerDeps struct {
+	RoomID        string
+	Mode          ChatOrchestrationMode
+	Config        ChatOrchestrationConfig
+	ChatMgr       *ChatRoomManager
+	Registry      *AgentRegistry
+	EventBus      *EventBus
+	Coordinator   *SpeakingCoordinator // optional: required for concurrent / groupchat
+	DecisionRepo  *repository.DecisionRecordRepo
+	MaxTurns      int
+	ThinkTimeout  time.Duration
+	SocialGraph   *SocialGraph   // for PerceptionSelector (groupchat)
+	TopicTracker  *TopicTracker  // for PerceptionSelector (groupchat)
+}
+
+// NewOrchestrationScheduler validates mode+config, wires selector/termination by mode,
+// and returns a ready-to-Start scheduler. Returns an error if the configuration is inconsistent.
+func NewOrchestrationScheduler(d OrchestrationSchedulerDeps) (*OrchestrationScheduler, error) {
+	if d.ChatMgr == nil || d.Registry == nil || d.EventBus == nil {
+		return nil, fmt.Errorf("orchestration scheduler: chatMgr/registry/eventBus are required")
+	}
+	if d.MaxTurns <= 0 {
+		d.MaxTurns = 50
+	}
+	if d.ThinkTimeout <= 0 {
+		d.ThinkTimeout = 120 * time.Second
+	}
+
+	s := &OrchestrationScheduler{
+		roomID:      d.RoomID,
+		mode:        d.Mode,
+		config:      d.Config,
+		chatMgr:     d.ChatMgr,
+		registry:    d.Registry,
+		eventBus:    d.EventBus,
+		coordinator: d.Coordinator,
+		decisionRepo: d.DecisionRepo,
+		maxTurns:    d.MaxTurns,
+		thinkTimeout: d.ThinkTimeout,
+		done:        make(chan struct{}),
+		logger:      slog.With("component", "orchestration_scheduler", "room", d.RoomID, "mode", string(d.Mode)),
+	}
+
+	switch d.Mode {
+	case ModeSequential, ModeHandoff:
+		if err := s.initCentralLoopPolicy(); err != nil {
+			return nil, err
+		}
+	case ModeConcurrent:
+		// ConcurrentSelector + dedicated coordinator (no LoopDetector bypass needed here;
+		// coordinator is constructed by the engine with MaxPerTrigger=len(members)).
+		s.selector = NewConcurrentSelector()
+		if s.coordinator == nil {
+			return nil, fmt.Errorf("orchestration scheduler: concurrent mode requires a coordinator")
+		}
+	case ModeGroupChat:
+		if s.coordinator == nil {
+			return nil, fmt.Errorf("orchestration scheduler: groupchat mode requires a coordinator")
+		}
+		s.selector = s.resolveGroupChatSelector(d)
+	default:
+		return nil, fmt.Errorf("orchestration scheduler: unsupported mode %q", d.Mode)
+	}
+	return s, nil
+}
+
+// initCentralLoopPolicy assembles the CompositePolicy for sequential / handoff.
+func (s *OrchestrationScheduler) initCentralLoopPolicy() error {
+	var modeSpecific TerminationPolicy
+	switch s.mode {
+	case ModeSequential:
+		modeSpecific = SequentialRoundPolicy{TargetRounds: s.config.Rounds}
+	case ModeHandoff:
+		idle := s.config.HandoffIdleLimit
+		if idle == 0 {
+			idle = 2
+		}
+		modeSpecific = HandoffNoTargetPolicy{IdleLimit: idle}
+	}
+	s.termination = CompositePolicy{
+		Policies: []TerminationPolicy{
+			MaxIterationsPolicy{MaxTurns: s.maxTurns},
+			modeSpecific,
+		},
+	}
+	return nil
+}
+
+// resolveGroupChatSelector picks the SpeakerSelector based on config.SelectionFunc.
+func (s *OrchestrationScheduler) resolveGroupChatSelector(d OrchestrationSchedulerDeps) SpeakerSelector {
+	switch d.Config.SelectionFunc {
+	case "round_robin":
+		return NewRoundRobinSelector()
+	default: // "" or "perception"
+		return NewPerceptionSelector(d.SocialGraph, d.TopicTracker, d.Registry)
+	}
+}
+
+// WithCorpLogger sets a corp-level file logger for persistent scheduler logs.
+func (s *OrchestrationScheduler) WithCorpLogger(l *slog.Logger) *OrchestrationScheduler {
+	s.corpLogger = l.With("component", "orchestration_scheduler", "room", s.roomID, "mode", string(s.mode))
+	return s
+}
+
+// Start dispatches to the central-loop or event-fanout path based on mode.
+func (s *OrchestrationScheduler) Start(ctx context.Context) {
+	switch s.mode {
+	case ModeSequential, ModeHandoff:
+		s.startCentralLoop(ctx)
+	case ModeConcurrent, ModeGroupChat:
+		s.startEventFanout(ctx)
+	}
+}
+
+// Stop cancels the scheduler and waits for done to close.
+func (s *OrchestrationScheduler) Stop() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	for _, sub := range s.subs {
+		s.eventBus.Unsubscribe(sub)
+	}
+	s.subs = nil
+	if s.coordinator != nil {
+		s.coordinator.Stop()
+	}
+	s.closeDoneOnce()
+	s.logger.Info("orchestration scheduler stopped", "turns", s.turnCount, "rounds", s.roundCount)
+}
+
+// Done returns a channel that's closed when the scheduler fully stops.
+func (s *OrchestrationScheduler) Done() <-chan struct{} { return s.done }
+
+// closeDoneOnce closes the done channel exactly once (idempotent across Stop / loop exit).
+func (s *OrchestrationScheduler) closeDoneOnce() {
+	s.doneOnce.Do(func() { close(s.done) })
+}
+
+// TurnCount returns the current turn count (thread-safe).
+func (s *OrchestrationScheduler) TurnCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnCount
+}
+
+// ---------------------------------------------------------------------------
+// Central-loop path (sequential / handoff) — DSN §4.6.1
+// ---------------------------------------------------------------------------
+
+// startCentralLoop runs a single goroutine that sequentially invokes agents.
+// It does NOT subscribe to EventRoomMessage for agent invocation; instead it
+// subscribes a lightweight listener that only refreshes the last user-message
+// pointer so the chain can be interrupted by new user input.
+func (s *OrchestrationScheduler) startCentralLoop(parent context.Context) {
+	ctx, cancel := context.WithCancel(parent)
+	s.cancel = cancel
+
+	// Lightweight interrupt listener: refreshes lastUserMsgID when a NON-agent
+	// (i.e. user/system) message arrives in this room.
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, func(e Event) {
+		if e.RoomID != s.roomID {
+			return
+		}
+		msg, ok := e.Data.(*repository.Message)
+		if !ok || msg == nil {
+			return
+		}
+		// Only user / system messages interrupt; agent messages do not.
+		if rt, exists := s.registry.Get(msg.SenderID); exists && rt != nil {
+			return // agent self-message — no interrupt
+		}
+		s.lastUserMsgMu.Lock()
+		s.lastUserMsgID = msg.ID
+		s.lastUserMsgMu.Unlock()
+	}))
+
+	s.logger.Info("central-loop orchestration started")
+	go s.centralLoop(ctx)
+}
+
+// centralLoop is the core sequential / handoff driver.
+func (s *OrchestrationScheduler) centralLoop(ctx context.Context) {
+	defer s.closeDoneOnce()
+
+	// Seed the last user message pointer from recent history so we have an initial trigger.
+	s.refreshLastUserMsgFromHistory(ctx)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		// Check termination policy before each turn.
+		state := s.snapshotLoopState()
+		if stop, reason := s.termination.ShouldStop(state); stop {
+			s.logger.Info("central loop terminating", "reason", reason, "turns", s.turnCount)
+			return
+		}
+
+		// Determine next speaker.
+		agentID, selectedBy, reason, hadAt := s.pickNextSpeaker(ctx)
+		if agentID == "" {
+			// No candidate available; wait briefly and retry.
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+			continue
+		}
+
+		// Update handoff idle counter.
+		s.updateHandoffIdle(hadAt)
+
+		// Invoke the agent sequentially.
+		reply, err := s.invokeAgentSequential(ctx, agentID)
+		if err != nil {
+			s.logger.Warn("agent invocation failed in central loop", "agent", agentID, "error", err)
+			// Error isolation: log and continue to next turn; do NOT abort the loop.
+		} else if reply != "" {
+			if _, err := s.chatMgr.SendMessage(ctx, s.roomID, agentID, reply, repository.MessageTypeText); err != nil {
+				s.logger.Warn("send message failed in central loop", "agent", agentID, "error", err)
+			}
+		}
+
+		// Record the decision for observability.
+		s.recordCentralDecision(agentID, selectedBy, reason, reply)
+
+		// Advance counters.
+		s.mu.Lock()
+		s.turnCount++
+		// A "round" completes when turnCount is a multiple of agent-order length
+		// (sequential) or whenever an agent spoke (handoff — no fixed round concept,
+		// we keep roundCount == turnCount for handoff).
+		if s.mode == ModeSequential {
+			orderLen := len(s.config.AgentOrder)
+			if orderLen > 0 && s.turnCount%orderLen == 0 {
+				s.roundCount++
+			}
+		} else {
+			s.roundCount = s.turnCount
+		}
+		s.mu.Unlock()
+
+		// Honor think timeout pacing to avoid hot-looping.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// pickNextSpeaker returns (agentID, selectedBy, reason, hadAtMention).
+// hadAtMention is true when a handoff target was resolved from an @mention.
+func (s *OrchestrationScheduler) pickNextSpeaker(ctx context.Context) (string, string, string, bool) {
+	members, err := s.chatMgr.ListMembers(ctx, s.roomID)
+	if err != nil || len(members) == 0 {
+		return "", "", "", false
+	}
+
+	switch s.mode {
+	case ModeSequential:
+		order := s.buildSequentialOrder(members)
+		if len(order) == 0 {
+			return "", "", "", false
+		}
+		s.mu.Lock()
+		idx := s.turnCount % len(order)
+		s.mu.Unlock()
+		agentID := order[idx]
+		return agentID, "sequential_order", fmt.Sprintf("sequential_order idx=%d", idx), true
+	case ModeHandoff:
+		// Try to resolve @mention target from the most recent agent message.
+		if target, ok := s.resolveHandoffTarget(ctx, members); ok {
+			return target, "handoff_mention", "handoff_mention resolved", true
+		}
+		// Fall back to round-robin over members.
+		s.mu.Lock()
+		idx := s.turnCount % len(members)
+		s.mu.Unlock()
+		return members[idx].AgentID, "handoff_round_robin", fmt.Sprintf("handoff_round_robin idx=%d", idx), false
+	}
+	return "", "", "", false
+}
+
+// buildSequentialOrder returns the configured agent order, or derives one from members.
+func (s *OrchestrationScheduler) buildSequentialOrder(members []*repository.RoomMember) []string {
+	if len(s.config.AgentOrder) > 0 {
+		// Filter to only those currently in the room.
+		present := make(map[string]bool, len(members))
+		for _, m := range members {
+			present[m.AgentID] = true
+		}
+		out := make([]string, 0, len(s.config.AgentOrder))
+		for _, id := range s.config.AgentOrder {
+			if present[id] {
+				out = append(out, id)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	// Default: member join order.
+	out := make([]string, 0, len(members))
+	for _, m := range members {
+		out = append(out, m.AgentID)
+	}
+	return out
+}
+
+// resolveHandoffTarget parses @mentions from the latest non-system message and
+// returns the first mentioned agent that is a current member.
+func (s *OrchestrationScheduler) resolveHandoffTarget(ctx context.Context, members []*repository.RoomMember) (string, bool) {
+	msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, 5)
+	if err != nil || len(msgs) == 0 {
+		return "", false
+	}
+	present := make(map[string]bool, len(members))
+	byName := make(map[string]string, len(members))
+	for _, m := range members {
+		present[m.AgentID] = true
+		if rt, exists := s.registry.Get(m.AgentID); exists && rt != nil {
+			// Use the agent's registered profile name; fall back to ID.
+			byName[strings.ToLower(rt.Profile.Name)] = m.AgentID
+		}
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg := msgs[i]
+		if msg.SenderID == "system" {
+			continue
+		}
+		for name, id := range byName {
+			if strings.Contains(strings.ToLower(msg.Content), "@"+name) && present[id] {
+				return id, true
+			}
+		}
+		// Only inspect the most recent message for handoff target.
+		break
+	}
+	return "", false
+}
+
+// updateHandoffIdle updates the consecutive-no-@ counter for handoff mode.
+// hadAt=true resets the counter; hadAt=false increments it.
+func (s *OrchestrationScheduler) updateHandoffIdle(hadAt bool) {
+	if s.mode != ModeHandoff {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if hadAt {
+		s.consecutiveNoAt = 0
+	} else {
+		s.consecutiveNoAt++
+	}
+}
+
+// invokeAgentSequential generates a reply from a single agent using a mode-specific prompt.
+func (s *OrchestrationScheduler) invokeAgentSequential(ctx context.Context, agentID string) (string, error) {
+	rt, exists := s.registry.Get(agentID)
+	if !exists || rt == nil {
+		return "", fmt.Errorf("agent %q not registered", agentID)
+	}
+	rt.WithCurrentRoom(s.roomID)
+
+	prompt, err := s.buildCentralLoopPrompt(ctx, agentID)
+	if err != nil {
+		return "", fmt.Errorf("build prompt: %w", err)
+	}
+
+	thinkCtx, cancel := context.WithTimeout(ctx, s.thinkTimeout)
+	defer cancel()
+	reply, err := rt.Chat(thinkCtx, prompt)
+	if err != nil {
+		return "", fmt.Errorf("agent chat: %w", err)
+	}
+	return reply, nil
+}
+
+// buildCentralLoopPrompt constructs the context prompt with mode-specific scene instructions.
+func (s *OrchestrationScheduler) buildCentralLoopPrompt(ctx context.Context, agentID string) (string, error) {
+	room, err := s.chatMgr.GetRoom(ctx, s.roomID)
+	if err != nil {
+		return "", err
+	}
+	contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[Current Room: \"%s\" (ID: %s)]\n", room.Name, room.ID))
+	if room.Purpose != "" {
+		sb.WriteString(fmt.Sprintf("[Room Purpose: %s]\n", room.Purpose))
+	}
+	sb.WriteString(fmt.Sprintf("[Orchestration Mode: %s]\n", s.mode))
+	sb.WriteString("\nRecent conversation:\n")
+	for _, m := range contextMsgs {
+		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
+	}
+	sb.WriteString("\n")
+	sb.WriteString(s.modeSpecificInstruction())
+	sb.WriteString("\n")
+	return sb.String(), nil
+}
+
+// modeSpecificInstruction returns the DSN §5 prompt fragment for the current mode.
+func (s *OrchestrationScheduler) modeSpecificInstruction() string {
+	switch s.mode {
+	case ModeSequential:
+		return "You are in a strict sequential turn chain (A→B→C). Speak directly to the topic. Do NOT use [PASS]."
+	case ModeHandoff:
+		return "You are in handoff mode. The current speaker holds the floor. To pass the floor, end your reply with '@name'. If you have nothing to add, briefly defer with '@<next>' instead of [PASS]."
+	case ModeConcurrent:
+		return "This is a concurrent round. All members speak in parallel. Provide your independent perspective. Do NOT use [PASS]."
+	case ModeGroupChat:
+		return "This is an orchestrated group chat. The orchestrator decides who speaks next."
+	}
+	return ""
+}
+
+// recordCentralDecision writes a DecisionRecord for a central-loop turn.
+func (s *OrchestrationScheduler) recordCentralDecision(agentID, selectedBy, reason, reply string) {
+	if s.decisionRepo == nil {
+		return
+	}
+	finalAction := "REPLY"
+	if reply == "" || IsPassResponse(reply) {
+		finalAction = "SILENCE"
+	}
+	_ = s.decisionRepo.Create(context.Background(), &repository.DecisionRecord{
+		EventID:     fmt.Sprintf("orch-%s-%d", s.roomID, s.turnCount),
+		AgentID:     agentID,
+		RoomID:      s.roomID,
+		Decision:    "REPLY_NOW",
+		FinalAction: finalAction,
+		Reasoning:   reason,
+		Reason:      reason,
+		SelectedBy:  selectedBy,
+	})
+}
+
+// snapshotLoopState builds an immutable LoopState for the termination policy.
+func (s *OrchestrationScheduler) snapshotLoopState() LoopState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	members, _ := s.chatMgr.ListMembers(context.Background(), s.roomID)
+	return LoopState{
+		RoomID:          s.roomID,
+		Mode:            s.mode,
+		TurnCount:       s.turnCount,
+		MaxTurns:        s.maxTurns,
+		RoundCount:      s.roundCount,
+		ConsecutiveNoAt: s.consecutiveNoAt,
+		Members:         members,
+	}
+}
+
+// refreshLastUserMsgFromHistory seeds lastUserMsgID from the most recent non-agent message.
+func (s *OrchestrationScheduler) refreshLastUserMsgFromHistory(ctx context.Context) {
+	msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, 5)
+	if err != nil {
+		return
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg := msgs[i]
+		if _, exists := s.registry.Get(msg.SenderID); !exists {
+			s.lastUserMsgMu.Lock()
+			s.lastUserMsgID = msg.ID
+			s.lastUserMsgMu.Unlock()
+			return
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Event-fanout path (concurrent / groupchat) — DSN §4.6.2
+// Implemented in Phase 3.
+// ---------------------------------------------------------------------------
+
+func (s *OrchestrationScheduler) startEventFanout(ctx context.Context) {
+	ctx, s.cancel = context.WithCancel(ctx)
+	if s.coordinator != nil {
+		s.coordinator.Start(ctx)
+	}
+	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, func(e Event) {
+		if e.RoomID != s.roomID {
+			return
+		}
+		go s.onMessageFanout(ctx, e)
+	}))
+	s.logger.Info("event-fanout orchestration started")
+}
+
+// onMessageFanout is the per-event handler for concurrent / groupchat (DSN §4.6.2).
+// It runs SpeakerSelector.SelectNext over candidates, generates a reply per selection,
+// and submits non-PASS replies to the SpeakingCoordinator.
+func (s *OrchestrationScheduler) onMessageFanout(ctx context.Context, e Event) {
+	msg, ok := e.Data.(*repository.Message)
+	if !ok || msg == nil {
+		return
+	}
+	if msg.SenderID == "system" {
+		return
+	}
+
+	// Loop guard: respect MaxTurns hard cap before fanning out.
+	s.mu.Lock()
+	if s.turnCount >= s.maxTurns {
+		s.mu.Unlock()
+		s.closeDoneOnce()
+		return
+	}
+	s.turnCount++
+	s.mu.Unlock()
+
+	room, err := s.chatMgr.GetRoom(ctx, s.roomID)
+	if err != nil || room == nil {
+		return
+	}
+	members, err := s.chatMgr.ListMembers(ctx, s.roomID)
+	if err != nil {
+		return
+	}
+	candidates := filterOutSender(members, msg.SenderID)
+	if len(candidates) == 0 {
+		return
+	}
+
+	selections := s.selector.SelectNext(ctx, room, msg, candidates)
+	for _, sel := range selections {
+		reply, err := s.generateFanoutReply(ctx, sel.AgentID, msg)
+		if err != nil {
+			s.logger.Warn("agent reply failed in fanout", "agent", sel.AgentID, "error", err)
+			s.recordFanoutDecision(sel, "SILENCE", "agent error: "+err.Error())
+			continue
+		}
+		// Concurrent mode forbids [PASS]; treat a PASS as silence.
+		// GroupChat mode honors [PASS] as a legitimate silence.
+		if IsPassResponse(reply) {
+			action := "SILENCE"
+			if s.mode == ModeConcurrent {
+				action = "SILENCE"
+			}
+			s.recordFanoutDecision(sel, action, sel.Reason)
+			continue
+		}
+		if reply == "" {
+			s.recordFanoutDecision(sel, "SILENCE", sel.Reason)
+			continue
+		}
+		s.coordinator.Submit(&SpeakRequest{
+			AgentID:   sel.AgentID,
+			RoomID:    s.roomID,
+			TriggerID: msg.ID,
+			Content:   reply,
+			Score:     sel.Score,
+		})
+		s.recordFanoutDecision(sel, "REPLY", sel.Reason)
+	}
+}
+
+// generateFanoutReply builds a mode-specific prompt and invokes the agent.
+func (s *OrchestrationScheduler) generateFanoutReply(ctx context.Context, agentID string, trigger *repository.Message) (string, error) {
+	rt, exists := s.registry.Get(agentID)
+	if !exists || rt == nil {
+		return "", fmt.Errorf("agent %q not registered", agentID)
+	}
+	rt.WithCurrentRoom(s.roomID)
+
+	room, err := s.chatMgr.GetRoom(ctx, s.roomID)
+	if err != nil {
+		return "", err
+	}
+	contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[Current Room: \"%s\" (ID: %s)]\n", room.Name, room.ID))
+	if room.Purpose != "" {
+		sb.WriteString(fmt.Sprintf("[Room Purpose: %s]\n", room.Purpose))
+	}
+	sb.WriteString(fmt.Sprintf("[Orchestration Mode: %s]\n", s.mode))
+	sb.WriteString("\nRecent conversation:\n")
+	for _, m := range contextMsgs {
+		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
+	}
+	sb.WriteString("\n")
+	sb.WriteString(s.modeSpecificInstruction())
+	sb.WriteString("\n")
+
+	thinkCtx, cancel := context.WithTimeout(ctx, s.thinkTimeout)
+	defer cancel()
+	reply, err := rt.Chat(thinkCtx, sb.String())
+	if err != nil {
+		return "", fmt.Errorf("agent chat: %w", err)
+	}
+	return reply, nil
+}
+
+// recordFanoutDecision writes a DecisionRecord for a fanout turn.
+func (s *OrchestrationScheduler) recordFanoutDecision(sel SelectionResult, finalAction, reason string) {
+	if s.decisionRepo == nil {
+		return
+	}
+	_ = s.decisionRepo.Create(context.Background(), &repository.DecisionRecord{
+		EventID:     fmt.Sprintf("orch-fanout-%s-%d", s.roomID, s.turnCount),
+		AgentID:     sel.AgentID,
+		RoomID:      s.roomID,
+		CompositeScore: sel.Score,
+		Decision:    "REPLY_NOW",
+		FinalAction: finalAction,
+		Reasoning:   reason,
+		Reason:      reason,
+		SelectedBy:  s.selector.Name(),
+	})
+}
+
+// filterOutSender returns members excluding the given sender ID.
+func filterOutSender(members []*repository.RoomMember, senderID string) []*repository.RoomMember {
+	out := make([]*repository.RoomMember, 0, len(members))
+	for _, m := range members {
+		if m.AgentID != senderID {
+			out = append(out, m)
+		}
+	}
+	return out
+}

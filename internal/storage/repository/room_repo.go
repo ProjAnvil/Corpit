@@ -39,6 +39,10 @@ type ChatRoom struct {
 	CreatedBy  string
 	CreatedAt  time.Time
 	ArchivedAt *time.Time
+
+	// Orchestration (DSN_27): default "freeform", empty config = no overrides.
+	OrchestrationMode   string // ChatOrchestrationMode string value, default "freeform"
+	OrchestrationConfig string // JSON string, deserialized into engine.OrchestrationConfig
 }
 
 // IsDirect returns true if this is a 1-on-1 direct message room.
@@ -82,11 +86,16 @@ func (r *RoomRepo) CreateRoom(ctx context.Context, room *ChatRoom) error {
 	if room.RoomType == "" {
 		room.RoomType = RoomTypeGroup
 	}
+	if room.OrchestrationMode == "" {
+		room.OrchestrationMode = "freeform"
+	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO chatrooms (id, corp_id, name, purpose, task_id, room_type, phase, status, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO chatrooms (id, corp_id, name, purpose, task_id, room_type, phase, status, created_by,
+		     orchestration_mode, orchestration_config)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		room.ID, room.CorpID, room.Name, room.Purpose,
-		nullStr(room.TaskID), string(room.RoomType), string(room.Phase), room.Status, room.CreatedBy)
+		nullStr(room.TaskID), string(room.RoomType), string(room.Phase), room.Status, room.CreatedBy,
+		room.OrchestrationMode, room.OrchestrationConfig)
 	if err != nil {
 		return fmt.Errorf("insert chatroom: %w", err)
 	}
@@ -99,10 +108,12 @@ func (r *RoomRepo) GetRoom(ctx context.Context, id string) (*ChatRoom, error) {
 	var taskID sql.NullString
 	var archivedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at
+		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at,
+		     COALESCE(orchestration_mode,'freeform'), COALESCE(orchestration_config,'')
 		 FROM chatrooms WHERE id = ?`, id).
 		Scan(&room.ID, &room.CorpID, &room.Name, &room.Purpose,
-			&taskID, &room.RoomType, &room.Phase, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt)
+			&taskID, &room.RoomType, &room.Phase, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt,
+			&room.OrchestrationMode, &room.OrchestrationConfig)
 	if err != nil {
 		return nil, fmt.Errorf("get chatroom: %w", err)
 	}
@@ -116,7 +127,8 @@ func (r *RoomRepo) GetRoom(ctx context.Context, id string) (*ChatRoom, error) {
 // ListActiveRooms returns all active chatrooms for a corp.
 func (r *RoomRepo) ListActiveRooms(ctx context.Context, corpID string) ([]*ChatRoom, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at
+		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at,
+		     COALESCE(orchestration_mode,'freeform'), COALESCE(orchestration_config,'')
 		 FROM chatrooms WHERE corp_id = ? AND status = 'active' ORDER BY created_at DESC`, corpID)
 	if err != nil {
 		return nil, fmt.Errorf("list active rooms: %w", err)
@@ -128,7 +140,8 @@ func (r *RoomRepo) ListActiveRooms(ctx context.Context, corpID string) ([]*ChatR
 // ListAllRooms returns all chatrooms for a corp.
 func (r *RoomRepo) ListAllRooms(ctx context.Context, corpID string) ([]*ChatRoom, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at
+		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at,
+		     COALESCE(orchestration_mode,'freeform'), COALESCE(orchestration_config,'')
 		 FROM chatrooms WHERE corp_id = ? ORDER BY created_at DESC`, corpID)
 	if err != nil {
 		return nil, fmt.Errorf("list all rooms: %w", err)
@@ -208,7 +221,8 @@ func (r *RoomRepo) IsMember(ctx context.Context, roomID, agentID string) (bool, 
 // ListRoomsByAgent returns active rooms that an agent belongs to.
 func (r *RoomRepo) ListRoomsByAgent(ctx context.Context, agentID string) ([]*ChatRoom, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT c.id, c.corp_id, c.name, COALESCE(c.purpose,''), c.task_id, c.room_type, c.phase, c.status, c.created_by, c.created_at, c.archived_at
+		`SELECT c.id, c.corp_id, c.name, COALESCE(c.purpose,''), c.task_id, c.room_type, c.phase, c.status, c.created_by, c.created_at, c.archived_at,
+		     COALESCE(c.orchestration_mode,'freeform'), COALESCE(c.orchestration_config,'')
 		 FROM chatrooms c
 		 JOIN room_members m ON c.id = m.room_id
 		 WHERE m.agent_id = ? AND m.left_at IS NULL AND c.status = 'active'
@@ -226,10 +240,12 @@ func (r *RoomRepo) FindByName(ctx context.Context, corpID, name string) (*ChatRo
 	var taskID sql.NullString
 	var archivedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at
+		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at,
+		     COALESCE(orchestration_mode,'freeform'), COALESCE(orchestration_config,'')
 		 FROM chatrooms WHERE corp_id = ? AND name = ? AND status = 'active'`, corpID, name).
 		Scan(&room.ID, &room.CorpID, &room.Name, &room.Purpose,
-			&taskID, &room.RoomType, &room.Phase, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt)
+			&taskID, &room.RoomType, &room.Phase, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt,
+			&room.OrchestrationMode, &room.OrchestrationConfig)
 	if err != nil {
 		return nil, fmt.Errorf("find room by name: %w", err)
 	}
@@ -247,7 +263,8 @@ func scanRooms(rows *sql.Rows) ([]*ChatRoom, error) {
 		var taskID sql.NullString
 		var archivedAt sql.NullTime
 		if err := rows.Scan(&room.ID, &room.CorpID, &room.Name, &room.Purpose,
-			&taskID, &room.RoomType, &room.Phase, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt); err != nil {
+			&taskID, &room.RoomType, &room.Phase, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt,
+			&room.OrchestrationMode, &room.OrchestrationConfig); err != nil {
 			return nil, fmt.Errorf("scan chatroom: %w", err)
 		}
 		room.TaskID = taskID.String
@@ -300,6 +317,18 @@ func (r *RoomRepo) UpdateRoomType(ctx context.Context, roomID string, roomType R
 		`UPDATE chatrooms SET room_type = ? WHERE id = ?`, string(roomType), roomID)
 	if err != nil {
 		return fmt.Errorf("update room type: %w", err)
+	}
+	return nil
+}
+
+// UpdateOrchestration updates the orchestration_mode and orchestration_config of a chatroom.
+// Used by CreateRoom handler (DSN_27) to persist the mode chosen at creation time.
+func (r *RoomRepo) UpdateOrchestration(ctx context.Context, roomID, mode, config string) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE chatrooms SET orchestration_mode = ?, orchestration_config = ? WHERE id = ?`,
+		mode, config, roomID)
+	if err != nil {
+		return fmt.Errorf("update room orchestration: %w", err)
 	}
 	return nil
 }

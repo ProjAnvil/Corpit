@@ -84,6 +84,10 @@ type roomDTO struct {
 	Status    string `json:"status"`
 	CreatedBy string `json:"created_by"`
 	CreatedAt string `json:"created_at"`
+
+	// Orchestration (DSN_27): default "freeform"; empty config = no overrides.
+	OrchestrationMode   string `json:"orchestration_mode"`
+	OrchestrationConfig any    `json:"orchestration_config,omitempty"`
 }
 
 type messageDTO struct {
@@ -184,11 +188,28 @@ func toRoomDTO(r *repository.ChatRoom) roomDTO {
 	if roomType == "" {
 		roomType = "group"
 	}
-	return roomDTO{
+	mode := r.OrchestrationMode
+	if mode == "" {
+		mode = "freeform"
+	}
+	dto := roomDTO{
 		ID: r.ID, Name: r.Name, Purpose: r.Purpose,
 		TaskID: r.TaskID, RoomType: roomType, Phase: string(r.Phase), Status: r.Status,
 		CreatedBy: r.CreatedBy, CreatedAt: fmtTime(r.CreatedAt),
+		OrchestrationMode: mode,
 	}
+	// Parse orchestration_config JSON into a generic object so the client gets
+	// structured data; empty config is omitted.
+	if r.OrchestrationConfig != "" {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(r.OrchestrationConfig), &raw); err == nil {
+			dto.OrchestrationConfig = raw
+		} else {
+			// Fall back to raw string on parse failure.
+			dto.OrchestrationConfig = r.OrchestrationConfig
+		}
+	}
+	return dto
 }
 
 func toMessageDTO(m *repository.Message) messageDTO {
@@ -549,10 +570,12 @@ func (h *Handler) ListRoomMembers(c fiber.Ctx) error {
 }
 
 type createRoomReq struct {
-	Name          string   `json:"name"`
-	Purpose       string   `json:"purpose"`
-	AgentIDs      []string `json:"agent_ids"`
-	SchedulerType string   `json:"scheduler_type"` // "event_driven" (default) or "auto"
+	Name                string   `json:"name"`
+	Purpose             string   `json:"purpose"`
+	AgentIDs            []string `json:"agent_ids"`
+	SchedulerType       string   `json:"scheduler_type"`       // "event_driven" (default) or "auto" — freeform 内部细分
+	OrchestrationMode   string   `json:"orchestration_mode"`   // DSN_27: default "freeform"
+	OrchestrationConfig any      `json:"orchestration_config"` // DSN_27: optional JSON
 }
 
 // CreateRoom creates a new chatroom and optionally adds members.
@@ -571,12 +594,41 @@ func (h *Handler) CreateRoom(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusServiceUnavailable, "chatroom manager not ready")
 	}
 
+	// Validate orchestration mode (DSN_27). Default to freeform when omitted.
+	modeStr := req.OrchestrationMode
+	if modeStr == "" {
+		modeStr = string(engine.ModeFreeform)
+	}
+	mode, err := engine.ParseMode(modeStr)
+	if err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+
+	// DM rooms are force-exempted: mode is always freeform regardless of request.
+	isDM := strings.HasPrefix(req.Purpose, "direct:")
+	if isDM && mode != engine.ModeFreeform {
+		slog.Warn("forcing DM room to freeform orchestration", "requested_mode", mode)
+		mode = engine.ModeFreeform
+	}
+
+	// Serialize orchestration_config to a JSON string for persistence.
+	configStr, err := serializeOrchestrationConfig(req.OrchestrationConfig)
+	if err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, fmt.Sprintf("invalid orchestration_config: %v", err))
+	}
+
 	room, err := h.eng.ChatRoomManager.CreateRoom(ctx, req.Name, req.Purpose, "user")
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
+	// Persist orchestration mode + config on the room row.
+	room.OrchestrationMode = string(mode)
+	room.OrchestrationConfig = configStr
+	if err := h.eng.PersistRoomOrchestration(ctx, room); err != nil {
+		slog.Error("persist orchestration mode failed", "room", room.ID, "error", err)
+	}
 	// Mark as direct room if purpose indicates a 1-on-1 chat.
-	if strings.HasPrefix(req.Purpose, "direct:") {
+	if isDM {
 		_ = h.eng.ChatRoomManager.SetRoomType(ctx, room.ID, repository.RoomTypeDirect)
 		room.RoomType = repository.RoomTypeDirect
 	}
@@ -586,19 +638,53 @@ func (h *Handler) CreateRoom(c fiber.Ctx) error {
 		_ = h.eng.ChatRoomManager.JoinRoom(ctx, room.ID, agentID)
 	}
 
-	// Start the appropriate scheduler based on room type and scheduler_type.
-	// Direct-message rooms always use AutoChatScheduler (which supports streaming).
+	// Audit: record mode selection (DSN_27 §4.10).
+	h.recordOrchestrationAudit(ctx, room.ID, mode, configStr)
+
+	// Start the appropriate scheduler via the single factory entry point
+	// (DSN_27 §4.7 / R5). CreateRoom passes the request's SchedulerType as the
+	// freeform hint so the factory can split auto vs event_driven; orchestration
+	// mode and DM are decided by the room's persisted state inside the helper.
 	if !h.eng.IsSchedulerRunning(room.ID) {
-		if room.RoomType == repository.RoomTypeDirect || req.SchedulerType == "auto" {
-			cfg := h.eng.AutoChatConfigFromSettings()
-			h.eng.StartAutoConversation(ctx, room.ID, cfg)
-		} else {
-			cfg := h.eng.EventDrivenConfigFromSettings()
-			h.eng.StartEventDrivenConversation(ctx, room.ID, cfg)
+		if err := h.eng.EnsureSchedulerForRoom(ctx, room.ID, req.SchedulerType); err != nil {
+			slog.Error("start scheduler failed", "room", room.ID, "error", err)
 		}
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(toRoomDTO(room))
+}
+
+// serializeOrchestrationConfig marshals the request-side config payload (any JSON value)
+// into a string. nil / empty inputs yield "".
+func serializeOrchestrationConfig(cfg any) (string, error) {
+	if cfg == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return "", fmt.Errorf("marshal config: %w", err)
+	}
+	return string(b), nil
+}
+
+// recordOrchestrationAudit writes an audit_log entry for orchestration mode selection.
+func (h *Handler) recordOrchestrationAudit(ctx context.Context, roomID string, mode engine.ChatOrchestrationMode, configStr string) {
+	detail := map[string]any{
+		"room_id": roomID,
+		"mode":    string(mode),
+	}
+	if configStr != "" {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(configStr), &raw); err == nil {
+			detail["config"] = raw
+		} else {
+			detail["config"] = configStr
+		}
+	}
+	detailJSON, _ := json.Marshal(detail)
+	if err := h.eng.RecordAudit(ctx, "user", "orchestration_mode_set", string(detailJSON)); err != nil {
+		slog.Warn("audit log write failed", "room", roomID, "error", err)
+	}
 }
 
 type addRoomMemberReq struct {
@@ -645,14 +731,12 @@ func (h *Handler) SendMessage(c fiber.Ctx) error {
 	// Ensure a scheduler is running so agents can respond.
 	// The CreateRoom handler starts the correct scheduler type; this is a
 	// fallback for rooms that lost their scheduler (e.g. after restart).
+	// R5 invariant: orchestration-mode rooms (sequential / concurrent / handoff
+	// / groupchat) must be restored through the factory — falling back to
+	// EventDriven would silently break the orchestration chain (DSN_27 §4.7).
 	if !h.eng.IsSchedulerRunning(roomID) {
-		isDirect := h.eng.ChatRoomManager.IsDirectRoom(ctx, roomID)
-		if isDirect {
-			cfg := h.eng.AutoChatConfigFromSettings()
-			h.eng.StartAutoConversation(ctx, roomID, cfg)
-		} else {
-			cfg := h.eng.EventDrivenConfigFromSettings()
-			h.eng.StartEventDrivenConversation(ctx, roomID, cfg)
+		if err := h.eng.EnsureSchedulerForRoom(ctx, roomID, engine.LegacyFreeformHint); err != nil {
+			slog.Error("fallback scheduler start failed", "room", roomID, "error", err)
 		}
 	}
 

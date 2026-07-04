@@ -24,6 +24,8 @@ var migrations = []Migration{
 	{Version: 8, SQL: ddlCorpV9},  // room type (group/direct)
 	{Version: 9, SQL: ddlCorpV10}, // stream output toggle
 	{Version: 10, SQL: ddlV11},    // role template category + max_count
+	{Version: 11, SQL: ddlCorpV11}, // orchestration mode + config (chatrooms)
+	{Version: 12, SQL: ddlCorpV12}, // decision_records reason + selected_by
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -45,6 +47,8 @@ var corpMigrations = []Migration{
 	{Version: 8, SQL: ddlCorpV8},
 	{Version: 9, SQL: ddlCorpV9},
 	{Version: 10, SQL: ddlCorpV10},
+	{Version: 11, SQL: ddlCorpV11}, // orchestration mode + config (chatrooms)
+	{Version: 12, SQL: ddlCorpV12}, // decision_records reason + selected_by
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -742,4 +746,19 @@ CREATE TABLE IF NOT EXISTS encryption_keys (
     private_key TEXT NOT NULL,
     created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+`
+
+// ddlCorpV11 adds orchestration_mode and orchestration_config to chatrooms (DSN_27).
+// 现有房间全部 backfill 为 freeform（NOT NULL DEFAULT 'freeform' 自动覆盖）。
+const ddlCorpV11 = `
+-- Add orchestration mode + config to chatrooms (DSN_27 Phase 1).
+ALTER TABLE chatrooms ADD COLUMN orchestration_mode TEXT NOT NULL DEFAULT 'freeform';
+ALTER TABLE chatrooms ADD COLUMN orchestration_config TEXT NOT NULL DEFAULT '';
+`
+
+// ddlCorpV12 adds reason and selected_by to decision_records (DSN_27 Phase 1).
+const ddlCorpV12 = `
+-- Add reason + selected_by audit fields to decision_records (DSN_27 Phase 1).
+ALTER TABLE decision_records ADD COLUMN reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE decision_records ADD COLUMN selected_by TEXT NOT NULL DEFAULT '';
 `

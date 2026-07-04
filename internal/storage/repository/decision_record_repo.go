@@ -23,6 +23,10 @@ type DecisionRecord struct {
 	FinalAction     string // REPLY | SILENCE
 	Reasoning       string
 	CreatedAt       time.Time
+
+	// Orchestration audit (DSN_27): backward-compatible — old rows have zero value "".
+	Reason     string // 人类可读的选择理由（如 "round_robin idx=2"）
+	SelectedBy string // 选择来源标识（perception / round_robin / sequential_order / ...）
 }
 
 // DecisionRecordRepo provides CRUD for the decision_records table.
@@ -63,11 +67,13 @@ func (r *DecisionRecordRepo) Create(ctx context.Context, rec *DecisionRecord) er
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO decision_records (id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
-			decision, monologue_action, final_action, reasoning, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			decision, monologue_action, final_action, reasoning, created_at,
+			reason, selected_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.EventID, rec.AgentID, rec.RoomID,
 		rec.GraphScore, rec.SemanticScore, rec.TopicScore, rec.CompositeScore,
 		rec.Decision, rec.MonologueAction, rec.FinalAction, rec.Reasoning, now,
+		rec.Reason, rec.SelectedBy,
 	)
 	if err != nil {
 		return fmt.Errorf("create decision record: %w", err)
@@ -80,7 +86,8 @@ func (r *DecisionRecordRepo) GetByID(ctx context.Context, id string) (*DecisionR
 	rec, err := scanDecisionRecord(r.db.QueryRowContext(ctx, `
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
-			decision, monologue_action, final_action, reasoning, created_at
+			decision, monologue_action, final_action, reasoning, created_at,
+			COALESCE(reason,''), COALESCE(selected_by,'')
 		FROM decision_records WHERE id = ?
 	`, id))
 	if err != nil {
@@ -103,7 +110,8 @@ func (r *DecisionRecordRepo) List(ctx context.Context, filters DecisionRecordFil
 	query := `
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
-			decision, monologue_action, final_action, reasoning, created_at
+			decision, monologue_action, final_action, reasoning, created_at,
+			COALESCE(reason,''), COALESCE(selected_by,'')
 		FROM decision_records`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
@@ -166,7 +174,8 @@ func (r *DecisionRecordRepo) ListByAgent(ctx context.Context, agentID string, li
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
-			decision, monologue_action, final_action, reasoning, created_at
+			decision, monologue_action, final_action, reasoning, created_at,
+			COALESCE(reason,''), COALESCE(selected_by,'')
 		FROM decision_records WHERE agent_id = ?
 		ORDER BY created_at DESC LIMIT ?
 	`, agentID, limit)
@@ -185,7 +194,8 @@ func (r *DecisionRecordRepo) ListByRoom(ctx context.Context, roomID string, limi
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
-			decision, monologue_action, final_action, reasoning, created_at
+			decision, monologue_action, final_action, reasoning, created_at,
+			COALESCE(reason,''), COALESCE(selected_by,'')
 		FROM decision_records WHERE room_id = ?
 		ORDER BY created_at DESC LIMIT ?
 	`, roomID, limit)
@@ -201,7 +211,8 @@ func (r *DecisionRecordRepo) ListByEvent(ctx context.Context, eventID string) ([
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
-			decision, monologue_action, final_action, reasoning, created_at
+			decision, monologue_action, final_action, reasoning, created_at,
+			COALESCE(reason,''), COALESCE(selected_by,'')
 		FROM decision_records WHERE event_id = ?
 		ORDER BY created_at ASC
 	`, eventID)
@@ -235,6 +246,7 @@ func scanDecisionRecord(scanner decisionRecordScanner) (*DecisionRecord, error) 
 		&rec.ID, &rec.EventID, &rec.AgentID, &rec.RoomID,
 		&rec.GraphScore, &rec.SemanticScore, &rec.TopicScore, &rec.CompositeScore,
 		&rec.Decision, &rec.MonologueAction, &rec.FinalAction, &rec.Reasoning, &createdAt,
+		&rec.Reason, &rec.SelectedBy,
 	); err != nil {
 		return nil, err
 	}

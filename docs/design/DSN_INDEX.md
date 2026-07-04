@@ -45,6 +45,7 @@
 | 24 | [DSN_24_skill_registry.md](DSN_24_skill_registry.md) | Skill 系统注册化与注入管控（注册表、授权过滤、内容校验、审计、迁移兼容） |
 | 25 | [DSN_25_langchain_engine.md](DSN_25_langchain_engine.md) | LangChain Agent Engine 接入（可切换底层 engine、AIProvider 第二实现、类型转换层、API key 加密存储复用、partner 选择机制） |
 | 26 | [DSN_26_sandbox_boundary_permission.md](DSN_26_sandbox_boundary_permission.md) | 沙箱边界驱动权限模型：三档体系(restricted/open/supervised)、SandboxEnforcer 从 deny即止改造为 deny→询问→记忆回路、绝对禁区护栏、记忆三层(L1当次/L2 SessionRule/L3 TrustedZone)、open档越界读降级审计。**含实施增量(§17)**：open 覆盖 RBAC 角色权限层 / 接线修复(bootAgent 漏传 PermissionMode + EnableSandboxEnforcement 从未置 true) / prompt 注入权限档位+反编造准则 / @ 排他群聊语义 |
+| 27 | [DSN_27_chat_orchestration_modes.md](DSN_27_chat_orchestration_modes.md) | 多 Agent 群聊 Orchestration 模式增强：房间级 ChatOrchestrationMode(freeform/sequential/concurrent/handoff/groupchat)、新建独立 OrchestrationScheduler(中心化loop + 事件扇出双路径)、SpeakerSelector + TerminationPolicy 抽象、resolveScheduler 工厂统一启动判断、chatrooms 加 orchestration_mode/config 列、DecisionRecord 加 reason/selected_by 审计字段、CreateRoomDialog 模式选择 UI。Magentic/热切换/显式 handoff 工具留二期扩展点 |
 
 ### 附录
 

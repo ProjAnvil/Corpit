@@ -24,6 +24,8 @@ import type {
   SSEEvent,
   DecisionListResponse,
   DecisionRecordDetail,
+  ChatOrchestrationMode,
+  OrchestrationConfig,
 } from '@/types'
 
 const BASE = '/api/v1'
@@ -155,10 +157,36 @@ export function listRoomMembers(roomId: string): Promise<{ members: RoomMember[]
   return request<{ members: RoomMember[] }>(`/rooms/${encodeURIComponent(roomId)}/members`)
 }
 
-export function createRoom(name: string, purpose: string, agentIds: string[], schedulerType: string = 'event_driven'): Promise<Room> {
+/**
+ * createRoom POSTs a new room. 对齐 DSN_27 §4.8.4 的 createRoomReq：
+ * - `schedulerType` 仍是 freeform 内部细分（event_driven / auto）
+ * - `orchestrationMode` 是更高层调度语义，默认 freeform
+ * - `orchestrationConfig` 按 mode 构造，undefined 时省略字段
+ *
+ * 不传 orchestration 字段时后端行为不变（向后兼容）。
+ */
+export function createRoom(
+  name: string,
+  purpose: string,
+  agentIds: string[],
+  schedulerType: string = 'event_driven',
+  orchestration: { mode?: ChatOrchestrationMode; config?: OrchestrationConfig } = {},
+): Promise<Room> {
+  const body: Record<string, unknown> = {
+    name,
+    purpose,
+    agent_ids: agentIds,
+    scheduler_type: schedulerType,
+  }
+  if (orchestration.mode) {
+    body.orchestration_mode = orchestration.mode
+  }
+  if (orchestration.config !== undefined) {
+    body.orchestration_config = orchestration.config
+  }
   return request<Room>('/rooms', {
     method: 'POST',
-    body: JSON.stringify({ name, purpose, agent_ids: agentIds, scheduler_type: schedulerType }),
+    body: JSON.stringify(body),
   })
 }
 

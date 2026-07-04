@@ -42,6 +42,42 @@ export interface RoleTemplate {
   personality: string // JSON string
 }
 
+/**
+ * ChatOrchestrationMode (DSN_27) selects how speakers are chosen in a group
+ * chat room.
+ *
+ * - `freeform`   现有自由涌现式（AutoChatScheduler + 感知层 + [PASS]）。
+ * - `sequential` 严格按预设顺序链式触发（A→B→C）。
+ * - `concurrent` 并发扇出，全员同时发言一轮后聚合。
+ * - `handoff`    @mention 转交发言权，跨轮独占。
+ * - `groupchat`  编排器主导的可插拔选人策略（感知/轮询/自定义）。
+ *
+ * 字段名与 Go 端 `ChatOrchestrationMode` 字符串值对齐（DSN §4.3, §4.8.4）。
+ */
+export type ChatOrchestrationMode =
+  | 'freeform'
+  | 'sequential'
+  | 'concurrent'
+  | 'handoff'
+  | 'groupchat'
+
+/**
+ * OrchestrationConfig (DSN_27 §4.3) 是 orchestration_config JSON 列的反序列化
+ * 结构。不同 mode 用不同字段，未用字段保持 undefined。
+ */
+export interface OrchestrationConfig {
+  /** Sequential: agent 顺序，按数组下标循环。 */
+  agent_order?: string[]
+  /** Sequential: 循环几轮后停止（0 = 仅一轮，K = K+1 轮）。 */
+  rounds?: number
+  /** GroupChat: selection 策略名。"perception"(默认) | "round_robin"。 */
+  selection_func?: 'perception' | 'round_robin'
+  /** GroupChat: round-robin 模式下每轮选 N 个（默认 1）。 */
+  select_per_turn?: number
+  /** Handoff: 连续多少轮无 @ 目标后停止（默认 2）。 */
+  handoff_idle_limit?: number
+}
+
 export interface Room {
   id: string
   name: string
@@ -53,6 +89,10 @@ export interface Room {
   created_by: string
   created_at: string
   unread_count?: number
+  /** DSN_27: 编排模式（默认 freeform）。旧房间后端会回填 freeform。 */
+  orchestration_mode: ChatOrchestrationMode
+  /** DSN_27: 模式相关配置（按 mode 用不同字段）。省略时表示无配置。 */
+  orchestration_config?: OrchestrationConfig
 }
 
 export type MessageType = 'text' | 'system' | 'task' | 'decision' | 'artifact' | 'thinking'

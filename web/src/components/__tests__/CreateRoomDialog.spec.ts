@@ -78,19 +78,20 @@ describe('CreateRoomDialog', () => {
     expect(agentItems.length).toBeGreaterThanOrEqual(2)
 
     // Click first agent to select
-    await agentItems[0].trigger('click')
+    const firstAgent = agentItems[0]!
+    await firstAgent.trigger('click')
     // Check is selected (has bg-primary/15 class)
-    expect(agentItems[0].classes().some((c) => c.includes('bg-primary'))).toBe(true)
+    expect(firstAgent.classes().some((c) => c.includes('bg-primary'))).toBe(true)
 
     // Click again to deselect
-    await agentItems[0].trigger('click')
-    expect(agentItems[0].classes().some((c) => c.includes('bg-primary'))).toBe(false)
+    await firstAgent.trigger('click')
+    expect(firstAgent.classes().some((c) => c.includes('bg-primary'))).toBe(false)
   })
 
   it('creates room on valid submit', async () => {
     const mockRoom = {
-      id: 'r-new', name: 'New Room', phase: 'active',
-      status: 'active', created_by: 'user', created_at: '',
+      id: 'r-new', name: 'New Room', room_type: 'group' as const, phase: 'active',
+      status: 'active', created_by: 'user', created_at: '', orchestration_mode: 'freeform' as const,
     }
     vi.mocked(apiCreateRoom).mockResolvedValue(mockRoom)
 
@@ -108,8 +109,87 @@ describe('CreateRoomDialog', () => {
     await vi.waitFor(() => {
       expect(wrapper.emitted('created')).toBeTruthy()
     })
-    expect(wrapper.emitted('created')![0][0]).toBe('r-new')
+    expect(wrapper.emitted('created')![0]![0]).toBe('r-new')
     expect(wrapper.emitted('close')).toBeTruthy()
+  })
+
+  it('renders all 5 orchestration modes', () => {
+    const wrapper = mount(CreateRoomDialog)
+    const text = wrapper.text()
+    expect(text).toContain('自由涌现')
+    expect(text).toContain('严格链式')
+    expect(text).toContain('并发扇出')
+    expect(text).toContain('社交转交')
+    expect(text).toContain('编排主导')
+  })
+
+  it('defaults to freeform mode', () => {
+    const wrapper = mount(CreateRoomDialog)
+    const freeformRadio = wrapper.find('input[type="radio"][value="freeform"]')
+    expect((freeformRadio.element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('shows freeform细分 radio only when freeform is selected', async () => {
+    const wrapper = mount(CreateRoomDialog)
+    // freeform selected by default → 细分 should show
+    expect(wrapper.text()).toContain('事件驱动')
+    expect(wrapper.text()).toContain('自动群聊')
+
+    // Switch to concurrent → 细分 should hide
+    await wrapper.find('input[type="radio"][value="concurrent"]').setValue()
+    expect(wrapper.text()).not.toContain('事件驱动')
+  })
+
+  it('shows sequential order editor when sequential is selected', async () => {
+    const wrapper = mount(CreateRoomDialog)
+    // Select two agents first
+    const agentItems = wrapper.findAll('.cursor-pointer')
+    await agentItems[0]!.trigger('click')
+    await agentItems[1]!.trigger('click')
+
+    // Switch to sequential
+    await wrapper.find('input[type="radio"][value="sequential"]').setValue()
+    // Order editor header shows
+    expect(wrapper.text()).toContain('发言顺序')
+  })
+
+  it('shows handoff idle limit input when handoff is selected', async () => {
+    const wrapper = mount(CreateRoomDialog)
+    await wrapper.find('input[type="radio"][value="handoff"]').setValue()
+    expect(wrapper.text()).toContain('连续无 @ 多少轮后停止')
+  })
+
+  it('shows groupchat strategy selector when groupchat is selected', async () => {
+    const wrapper = mount(CreateRoomDialog)
+    await wrapper.find('input[type="radio"][value="groupchat"]').setValue()
+    expect(wrapper.text()).toContain('选人策略')
+    expect(wrapper.text()).toContain('感知')
+    expect(wrapper.text()).toContain('轮询')
+  })
+
+  it('forwards orchestration_mode when creating room', async () => {
+    const mockRoom = {
+      id: 'r-new', name: 'New Room', room_type: 'group' as const, phase: 'active',
+      status: 'active', created_by: 'user', created_at: '', orchestration_mode: 'handoff' as const,
+    }
+    vi.mocked(apiCreateRoom).mockResolvedValue(mockRoom)
+
+    const wrapper = mount(CreateRoomDialog)
+    await wrapper.find('input[type="text"]').setValue('Handoff Room')
+    // Select handoff mode
+    await wrapper.find('input[type="radio"][value="handoff"]').setValue()
+
+    const createBtn = wrapper.findAll('button').find((b) => b.text().includes('创建群聊'))
+    await createBtn!.trigger('click')
+
+    await vi.waitFor(() => {
+      expect(apiCreateRoom).toHaveBeenCalled()
+    })
+    const lastCall = vi.mocked(apiCreateRoom).mock.calls[vi.mocked(apiCreateRoom).mock.calls.length - 1]!
+    expect(lastCall[4]).toMatchObject({
+      mode: 'handoff',
+      config: { handoff_idle_limit: 2 },
+    })
   })
 
   it('shows error on API failure', async () => {

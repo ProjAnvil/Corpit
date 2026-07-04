@@ -108,8 +108,9 @@ type Engine struct {
 
 	schedMu          sync.RWMutex
 	schedulers       map[string]*RoomScheduler
-	edSchedulers     map[string]*EventDrivenScheduler // event-driven schedulers
-	acSchedulers     map[string]*AutoChatScheduler    // auto group-chat schedulers
+	edSchedulers     map[string]*EventDrivenScheduler   // event-driven schedulers
+	acSchedulers     map[string]*AutoChatScheduler      // auto group-chat schedulers
+	orchSchedulers   map[string]*OrchestrationScheduler // DSN_27: non-freeform modes
 	corpID           string
 	corpName         string
 	corpMission      string
@@ -176,6 +177,7 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		schedulers:           make(map[string]*RoomScheduler),
 		edSchedulers:         make(map[string]*EventDrivenScheduler),
 		acSchedulers:         make(map[string]*AutoChatScheduler),
+		orchSchedulers:       make(map[string]*OrchestrationScheduler),
 		status:               EngineStatusStopped,
 		logger:               slog.With("component", "engine"),
 		ExternalSkillScanner: config.NewExternalSkillScanner(""),
@@ -850,6 +852,10 @@ func (e *Engine) Stop() error {
 		sched.Stop()
 		delete(e.acSchedulers, roomID)
 	}
+	for roomID, sched := range e.orchSchedulers {
+		sched.Stop()
+		delete(e.orchSchedulers, roomID)
+	}
 	for _, rt := range e.AgentRegistry.List() {
 		rt.SetStatus(agent.StatusOffline)
 	}
@@ -925,6 +931,10 @@ func (e *Engine) StopConversation(roomID string) {
 		sched.Stop()
 		delete(e.acSchedulers, roomID)
 	}
+	if sched, ok := e.orchSchedulers[roomID]; ok {
+		sched.Stop()
+		delete(e.orchSchedulers, roomID)
+	}
 }
 
 // CancelRoom cancels all ongoing agent work in a room by stopping and
@@ -961,17 +971,11 @@ func (e *Engine) CancelRoom(ctx context.Context, roomID string) {
 	e.restartScheduler(ctx, roomID)
 }
 
-// restartScheduler re-creates the appropriate scheduler for a room based on room type.
+// restartScheduler re-creates the appropriate scheduler for a room via the factory
+// (DSN_27 §4.7). All former branches on room_type/mode are funnelled through
+// startSchedulerForRoom so orchestration-mode rooms are handled uniformly.
 func (e *Engine) restartScheduler(ctx context.Context, roomID string) {
-	isDirect := e.ChatRoomManager.IsDirectRoom(ctx, roomID)
-	if isDirect {
-		cfg := e.AutoChatConfigFromSettings()
-		e.StartAutoConversation(ctx, roomID, cfg)
-	} else {
-		// Default to auto-chat for group rooms
-		cfg := e.AutoChatConfigFromSettings()
-		e.StartAutoConversation(ctx, roomID, cfg)
-	}
+	_ = e.startSchedulerForRoom(ctx, roomID)
 }
 
 // StartEventDrivenConversation creates and starts an event-driven scheduler for a room.
@@ -1171,7 +1175,7 @@ func (e *Engine) StartGroupChat(ctx context.Context, name, purpose string, agent
 	welcomeMsg := fmt.Sprintf("Group chat '%s' started. Purpose: %s", name, purpose)
 	e.ChatRoomManager.SendMessage(ctx, room.ID, "system", welcomeMsg, repository.MessageTypeSystem)
 
-	// Start event-driven scheduler
+	// Start event-driven scheduler (freeform sub-type: event_driven).
 	cfg := e.EventDrivenConfigFromSettings()
 	e.StartEventDrivenConversation(ctx, room.ID, cfg)
 
@@ -1290,6 +1294,277 @@ func (e *Engine) AutoChatConfigFromSettings() AutoChatConfig {
 	return cfg
 }
 
+// PersistRoomOrchestration writes the orchestration_mode + orchestration_config columns
+// for the given room. Used by CreateRoom handler (DSN_27 §4.8) after the room row exists.
+func (e *Engine) PersistRoomOrchestration(ctx context.Context, room *repository.ChatRoom) error {
+	if e.roomRepo == nil {
+		return fmt.Errorf("room repo not initialized")
+	}
+	if room.OrchestrationMode == "" {
+		room.OrchestrationMode = string(ModeFreeform)
+	}
+	return e.roomRepo.UpdateOrchestration(ctx, room.ID, room.OrchestrationMode, room.OrchestrationConfig)
+}
+
+// schedulerKind labels which scheduler family a room should use.
+type schedulerKind int
+
+const (
+	schedulerAutoChat schedulerKind = iota
+	schedulerOrchestration
+)
+
+// resolveScheduler is the SINGLE decision point for "which scheduler should this room run"
+// (DSN_27 §4.7). All callers must go through startSchedulerForRoom rather than branching
+// on mode themselves.
+//
+// 决策矩阵：
+//
+//	room_type=direct            → AutoChat（freeform 行为），忽略 mode
+//	mode=freeform               → AutoChat
+//	mode ∈ {sequential,concurrent,handoff,groupchat} → OrchestrationScheduler
+func (e *Engine) resolveScheduler(ctx context.Context, roomID string) schedulerKind {
+	if e.ChatRoomManager == nil {
+		return schedulerAutoChat
+	}
+	room, err := e.ChatRoomManager.GetRoom(ctx, roomID)
+	if err != nil || room == nil {
+		return schedulerAutoChat // safe fallback
+	}
+	if room.IsDirect() {
+		return schedulerAutoChat // DM豁免
+	}
+	mode, err := ParseMode(room.OrchestrationMode)
+	if err != nil {
+		return schedulerAutoChat
+	}
+	if mode.NeedsOrchestrationScheduler() {
+		return schedulerOrchestration
+	}
+	return schedulerAutoChat
+}
+
+// startSchedulerForRoom is the single entry point for launching a room's scheduler.
+// CreateRoom handler, StartGroupChat, StartAutoGroupChat and restartScheduler must
+// call this instead of branching on mode themselves (DSN_27 R5).
+func (e *Engine) startSchedulerForRoom(ctx context.Context, roomID string) error {
+	if e.IsSchedulerRunning(roomID) {
+		return nil
+	}
+	switch e.resolveScheduler(ctx, roomID) {
+	case schedulerOrchestration:
+		return e.startOrchestration(ctx, roomID)
+	default:
+		cfg := e.AutoChatConfigFromSettings()
+		e.StartAutoConversation(ctx, roomID, cfg)
+		return nil
+	}
+}
+
+// StartSchedulerForRoom is the exported wrapper around startSchedulerForRoom so the
+// HTTP handler layer (in a different package) can invoke the factory without
+// duplicating the decision matrix.
+func (e *Engine) StartSchedulerForRoom(ctx context.Context, roomID string) error {
+	return e.startSchedulerForRoom(ctx, roomID)
+}
+
+// SchedulerTypeAuto and SchedulerTypeEventDriven name the freeform sub-types
+// historically carried by the CreateRoom request's scheduler_type field. They
+// are NOT persisted; EnsureSchedulerForRoom consumes them only at creation time
+// to split freeform rooms between AutoChat and EventDriven.
+const (
+	SchedulerTypeAuto        = "auto"
+	SchedulerTypeEventDriven = "event_driven"
+)
+
+// LegacyFreeformHint is the sentinel passed by the SendMessage fallback path
+// when consulting EnsureSchedulerForRoom. SendMessage's request body carries
+// no scheduler_type field, and the column is not persisted; the pre-fix
+// behaviour for freeform rooms was EventDriven. Preserving it is an explicit
+// one-period tradeoff called out in DSN_27 §4.7 (freeform precise recovery is
+// out of scope for R5).
+const LegacyFreeformHint = "legacy_event_driven_default"
+
+// EnsureSchedulerForRoom is the single entry point HTTP handlers must use to
+// launch a scheduler for a room (DSN_27 §4.7 / R5). Both CreateRoom and
+// SendMessage fallback call this instead of branching on mode/DM themselves.
+//
+// Decision matrix:
+//
+//	DM (room_type=direct)                    → AutoChat  (DM is exempt from orchestration)
+//	orchestration mode (non-DM)              → OrchestrationScheduler
+//	freeform (non-DM):
+//	    freeformHint = "event_driven"         → EventDriven
+//	    freeformHint = "auto" | ""             → AutoChat
+//	    freeformHint = LegacyFreeformHint      → EventDriven (preserves SendMessage fallback)
+//
+// freeformHint is consulted only for freeform rooms. Callers:
+//   - CreateRoom handler passes the request's SchedulerType ("auto" /
+//     "event_driven"); empty defaults to AutoChat.
+//   - SendMessage fallback passes LegacyFreeformHint because SchedulerType is
+//     not persisted and the historical behaviour for freeform rooms was
+//     EventDriven (preserved as a one-period tradeoff).
+//
+// The helper is idempotent: if a scheduler is already running it returns nil
+// without side effect. Room-lookup failure falls back to AutoChat and returns
+// the underlying error so the caller can log it.
+func (e *Engine) EnsureSchedulerForRoom(ctx context.Context, roomID, freeformHint string) error {
+	if e.IsSchedulerRunning(roomID) {
+		return nil
+	}
+	// orchestration mode (non-DM) → OrchestrationScheduler; DM resolves to AutoChat
+	// via resolveScheduler's DM-exempt rule.
+	if e.resolveScheduler(ctx, roomID) == schedulerOrchestration {
+		return e.startOrchestration(ctx, roomID)
+	}
+	// DM → AutoChat unconditionally.
+	if e.ChatRoomManager != nil && e.ChatRoomManager.IsDirectRoom(ctx, roomID) {
+		e.StartAutoConversation(ctx, roomID, e.AutoChatConfigFromSettings())
+		return nil
+	}
+	// freeform → split by hint.
+	if freeformHint == SchedulerTypeEventDriven || freeformHint == LegacyFreeformHint {
+		e.StartEventDrivenConversation(ctx, roomID, e.EventDrivenConfigFromSettings())
+		return nil
+	}
+	e.StartAutoConversation(ctx, roomID, e.AutoChatConfigFromSettings())
+	return nil
+}
+
+// SchedulerKindRunning returns a short label describing which scheduler family
+// is currently running for the room, or "" if none is.
+//
+// Possible values: "autochat", "event_driven", "orchestration", "".
+// Used by tests and operational dashboards; dispatch logic must not consult it
+// (use ResolveSchedulerForRoom for decisions, this method only reports state).
+func (e *Engine) SchedulerKindRunning(roomID string) string {
+	e.schedMu.RLock()
+	defer e.schedMu.RUnlock()
+	if _, ok := e.orchSchedulers[roomID]; ok {
+		return SchedKindOrchestration
+	}
+	if _, ok := e.acSchedulers[roomID]; ok {
+		return SchedKindAutoChat
+	}
+	if _, ok := e.edSchedulers[roomID]; ok {
+		return SchedKindEventDriven
+	}
+	if _, ok := e.schedulers[roomID]; ok {
+		// Legacy RoomScheduler (pre-DSN_27 freeform path) behaves like AutoChat.
+		return SchedKindAutoChat
+	}
+	return ""
+}
+
+// Scheduler kind labels returned by SchedulerKindRunning.
+const (
+	SchedKindOrchestration = "orchestration"
+	SchedKindAutoChat      = "autochat"
+	SchedKindEventDriven   = "event_driven"
+)
+
+// ResolveSchedulerForRoom is the exported wrapper around resolveScheduler for tests
+// and handler code that only need the decision without starting anything.
+func (e *Engine) ResolveSchedulerForRoom(ctx context.Context, roomID string) string {
+	switch e.resolveScheduler(ctx, roomID) {
+	case schedulerOrchestration:
+		return "orchestration"
+	default:
+		return "autochat"
+	}
+}
+
+// startOrchestration builds and starts an OrchestrationScheduler for the room based on
+// its persisted mode + config. Returns an error if the scheduler cannot be constructed.
+func (e *Engine) startOrchestration(ctx context.Context, roomID string) error {
+	room, err := e.ChatRoomManager.GetRoom(ctx, roomID)
+	if err != nil {
+		return fmt.Errorf("get room for orchestration: %w", err)
+	}
+	mode, err := ParseMode(room.OrchestrationMode)
+	if err != nil {
+		return fmt.Errorf("parse mode: %w", err)
+	}
+	cfg, err := UnmarshalConfig(room.OrchestrationConfig)
+	if err != nil {
+		return fmt.Errorf("unmarshal orchestration config: %w", err)
+	}
+
+	deps := OrchestrationSchedulerDeps{
+		RoomID:       roomID,
+		Mode:         mode,
+		Config:       cfg,
+		ChatMgr:      e.ChatRoomManager,
+		Registry:     e.AgentRegistry,
+		EventBus:     e.EventBus,
+		DecisionRepo: e.decisionRecordRepo,
+		MaxTurns:     e.maxTurnsForRoom(),
+		ThinkTimeout: e.thinkTimeoutForRoom(),
+		SocialGraph:  e.SocialGraph,
+		TopicTracker: e.TopicTracker,
+	}
+
+	// Concurrent / groupchat modes need a SpeakingCoordinator. Concurrent uses a
+	// lenient coordinator whose MaxPerTrigger = number of members so the broadcast
+	// is never truncated (DSN R1). GroupChat uses the default-truncate coordinator.
+	if mode == ModeConcurrent || mode == ModeGroupChat {
+		members, _ := e.ChatRoomManager.ListMembers(ctx, roomID)
+		capacity := len(members)
+		if mode == ModeGroupChat {
+			capacity = 2 // default cap; groupchat wants truncation like freeform
+		}
+		if capacity < 1 {
+			capacity = 1
+		}
+		coordCfg := SpeakingCoordinatorConfig{
+			BatchWindow:   300 * time.Millisecond,
+			MaxPerTrigger: capacity,
+			BufferSize:    10,
+		}
+		deps.Coordinator = NewSpeakingCoordinator(coordCfg, e.ChatRoomManager)
+	}
+
+	sched, err := NewOrchestrationScheduler(deps)
+	if err != nil {
+		return fmt.Errorf("build orchestration scheduler: %w", err)
+	}
+	if e.schedulerLogger != nil {
+		sched.WithCorpLogger(e.schedulerLogger)
+	}
+	e.schedMu.Lock()
+	e.orchSchedulers[roomID] = sched
+	e.schedMu.Unlock()
+	sched.Start(ctx)
+	e.logger.Info("orchestration scheduler started", "room", roomID, "mode", mode)
+	return nil
+}
+
+// maxTurnsForRoom returns the configured MaxTurns for schedulers (from scheduler_config).
+func (e *Engine) maxTurnsForRoom() int {
+	cfg := e.AutoChatConfigFromSettings()
+	return cfg.MaxTurns
+}
+
+// thinkTimeoutForRoom returns the configured think timeout for schedulers.
+func (e *Engine) thinkTimeoutForRoom() time.Duration {
+	cfg := e.AutoChatConfigFromSettings()
+	return cfg.ThinkTimeout
+}
+
+// RecordAudit writes an audit_log entry attributed to agentID/action with detailJSON.
+// detailJSON should already be a JSON-encoded string.
+func (e *Engine) RecordAudit(ctx context.Context, agentID, action, detailJSON string) error {
+	if e.auditLogRepo == nil {
+		return fmt.Errorf("audit log repo not initialized")
+	}
+	return e.auditLogRepo.Create(ctx, &repository.AuditLog{
+		CorpID:  e.corpID,
+		AgentID: agentID,
+		Action:  action,
+		Detail:  detailJSON,
+	})
+}
+
 // IsSchedulerRunning checks whether a scheduler is active for the given room.
 func (e *Engine) IsSchedulerRunning(roomID string) bool {
 	e.schedMu.RLock()
@@ -1301,6 +1576,9 @@ func (e *Engine) IsSchedulerRunning(roomID string) bool {
 		return true
 	}
 	if _, ok := e.acSchedulers[roomID]; ok {
+		return true
+	}
+	if _, ok := e.orchSchedulers[roomID]; ok {
 		return true
 	}
 	return false

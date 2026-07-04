@@ -6,6 +6,7 @@ import { useCorpStore } from '@/stores/corp'
 import ChatPanel from '@/components/ChatPanel.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { ArrowLeft, Loader2 } from 'lucide-vue-next'
+import type { ChatOrchestrationMode } from '@/types'
 
 const route = useRoute()
 const router = useRouter()
@@ -27,6 +28,23 @@ watch(
 function memberAgent(agentId: string) {
   return corpStore.getAgent(agentId)
 }
+
+/**
+ * DSN_27 §4.9：房间头部只读展示编排模式。
+ * 一期不支持热切换（DSN §2.3 明确不做）。
+ */
+const MODE_LABELS: Record<ChatOrchestrationMode, string> = {
+  freeform: '自由涌现',
+  sequential: '严格链式',
+  concurrent: '并发扇出',
+  handoff: '社交转交',
+  groupchat: '编排主导',
+}
+
+function orchestrationLabel(mode: ChatOrchestrationMode | undefined): string | null {
+  if (!mode) return null
+  return MODE_LABELS[mode] ?? mode
+}
 </script>
 
 <template>
@@ -45,6 +63,13 @@ function memberAgent(agentId: string) {
           </span>
         </div>
         <span class="badge badge-primary badge-sm badge-outline">{{ roomsStore.currentRoom.phase }}</span>
+        <span
+          v-if="orchestrationLabel(roomsStore.currentRoom.orchestration_mode)"
+          class="badge badge-sm badge-outline whitespace-nowrap"
+          :title="`编排模式：${orchestrationLabel(roomsStore.currentRoom.orchestration_mode)}`"
+        >
+          编排：{{ orchestrationLabel(roomsStore.currentRoom.orchestration_mode) }}
+        </span>
       </div>
 
       <!-- Chat area -->
@@ -69,7 +94,7 @@ function memberAgent(agentId: string) {
           </div>
           <div class="flex-1 min-w-0 flex flex-col">
             <span class="text-xs font-medium truncate">{{ corpStore.agentName(m.agent_id) }}</span>
-            <template v-if="memberAgent(m.agent_id) as agent">
+            <template v-if="memberAgent(m.agent_id)">
               <span class="text-[10px] text-base-content/40">
                 {{ memberAgent(m.agent_id)?.role }}
               </span>

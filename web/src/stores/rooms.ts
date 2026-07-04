@@ -1,6 +1,6 @@
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
-import type { Room, Message, RoomMember, StreamDeltaData, StreamEndData, ToolApproval, ApprovalDecision, SSEEvent } from '@/types'
+import type { Room, Message, RoomMember, StreamDeltaData, StreamEndData, ToolApproval, ApprovalDecision, SSEEvent, ChatOrchestrationMode, OrchestrationConfig } from '@/types'
 import {
   listRooms,
   getRoom,
@@ -112,7 +112,7 @@ export const useRoomsStore = defineStore('rooms', () => {
       try {
         const res = await listMessages(roomId, undefined, 1)
         const msgs = res.items ?? []
-        const m = msgs.at(-1)
+        const m = msgs.length > 0 ? msgs[msgs.length - 1] : undefined
         if (m) {
           lastMessages.value.set(roomId, {
             content: m.content,
@@ -177,8 +177,34 @@ export const useRoomsStore = defineStore('rooms', () => {
     })
   }
 
-  async function createRoom(name: string, purpose: string, agentIds: string[], schedulerType: string = 'event_driven') {
-    const room = await apiCreateRoom(name, purpose, agentIds, schedulerType)
+  /**
+   * createRoom 创建群聊房间。第四个参数支持两种形态（向后兼容）：
+   *   - 字符串：视为 schedulerType（旧行为）
+   *   - 对象：{ schedulerType?, orchestrationMode?, orchestrationConfig? }
+   *
+   * DSN_27 §4.9.2 的权威签名是 opts 对象；位置字符串签名仅作兼容。
+   */
+  async function createRoom(
+    name: string,
+    purpose: string,
+    agentIds: string[],
+    optsOrSchedulerType:
+      | string
+      | {
+          schedulerType?: string
+          orchestrationMode?: ChatOrchestrationMode
+          orchestrationConfig?: OrchestrationConfig
+        } = {},
+  ) {
+    const opts =
+      typeof optsOrSchedulerType === 'string'
+        ? { schedulerType: optsOrSchedulerType }
+        : optsOrSchedulerType
+    const schedulerType = opts.schedulerType ?? 'event_driven'
+    const room = await apiCreateRoom(name, purpose, agentIds, schedulerType, {
+      mode: opts.orchestrationMode,
+      config: opts.orchestrationConfig,
+    })
     rooms.value.unshift(room)
     return room
   }

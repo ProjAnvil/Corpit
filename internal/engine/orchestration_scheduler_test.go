@@ -17,14 +17,14 @@ import (
 
 // orchTestEnv wires up the minimal dependencies an OrchestrationScheduler needs.
 type orchTestEnv struct {
-	db            *storage.DB
-	chatMgr       *engine.ChatRoomManager
-	eventBus      *engine.EventBus
-	registry      *engine.AgentRegistry
-	decisionRepo  *repository.DecisionRecordRepo
-	roomID        string
-	agentIDs      []string
-	agentNames    []string
+	db           *storage.DB
+	chatMgr      *engine.ChatRoomManager
+	eventBus     *engine.EventBus
+	registry     *engine.AgentRegistry
+	decisionRepo *repository.DecisionRecordRepo
+	roomID       string
+	agentIDs     []string
+	agentNames   []string
 }
 
 // stubProvider returns a fixed reply for every call. If failOnCall is true, every
@@ -98,10 +98,10 @@ func setupOrchTestWithProvider(t *testing.T, prov provider.AIProvider) *orchTest
 		ag := &repository.Agent{CorpID: corp.ID, Name: name, Role: "ic", Level: "IC", Provider: "stub", Model: "m", Config: "{}"}
 		require.NoError(t, agentRepo.Create(ctx, ag))
 		profile := agent.Profile{
-			ID:          ag.ID,
-			Name:        name,
-			Role:        "ic",
-			Personality: agent.PersonalityConfig{Persona: personas[i]},
+			ID:            ag.ID,
+			Name:          name,
+			Role:          "ic",
+			Personality:   agent.PersonalityConfig{Persona: personas[i]},
 			Participation: agent.DefaultParticipationConfig(),
 		}
 		rt := agent.NewRuntime(profile, prov, nil)
@@ -178,7 +178,7 @@ func TestOrchSequential_StopClosesDone(t *testing.T) {
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
-		Config: engine.ChatOrchestrationConfig{Rounds: 5},
+		Config:  engine.ChatOrchestrationConfig{Rounds: 5},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 100,
 	})
@@ -203,7 +203,7 @@ func TestOrchSequential_MaxTurnsEffective(t *testing.T) {
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
-		Config: engine.ChatOrchestrationConfig{Rounds: 100},
+		Config:  engine.ChatOrchestrationConfig{Rounds: 100},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 3,
 	})
@@ -228,7 +228,7 @@ func TestOrchHandoff_StopClosesDone(t *testing.T) {
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
-		Config: engine.ChatOrchestrationConfig{HandoffIdleLimit: 2},
+		Config:  engine.ChatOrchestrationConfig{HandoffIdleLimit: 2},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 50,
 	})
@@ -252,7 +252,7 @@ func TestOrchHandoff_TerminationGuarantee(t *testing.T) {
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
-		Config: engine.ChatOrchestrationConfig{HandoffIdleLimit: 2},
+		Config:  engine.ChatOrchestrationConfig{HandoffIdleLimit: 2},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 50,
 	})
@@ -281,7 +281,7 @@ func TestOrchSequential_ErrorNoLeak(t *testing.T) {
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
-		Config: engine.ChatOrchestrationConfig{Rounds: 1},
+		Config:  engine.ChatOrchestrationConfig{Rounds: 1},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 3,
 	})
@@ -299,7 +299,7 @@ func TestOrchSequential_DecisionRecordWritten(t *testing.T) {
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
-		Config: engine.ChatOrchestrationConfig{Rounds: 1},
+		Config:  engine.ChatOrchestrationConfig{Rounds: 1},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 3,
 	})
@@ -329,7 +329,7 @@ func TestOrchSequential_NoGoroutineLeak(t *testing.T) {
 	before := runtime.NumGoroutine()
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
-		Config: engine.ChatOrchestrationConfig{Rounds: 1},
+		Config:  engine.ChatOrchestrationConfig{Rounds: 1},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 3,
 	})
@@ -504,7 +504,7 @@ func TestOrchGroupChat_StopClosesDone(t *testing.T) {
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeGroupChat,
-		Config: engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
+		Config:  engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		Coordinator: coord, DecisionRepo: f.decisionRepo, MaxTurns: 5,
 	})
@@ -529,7 +529,7 @@ func TestOrchGroupChat_RoundRobinSelectsOne(t *testing.T) {
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeGroupChat,
-		Config: engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
+		Config:  engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		Coordinator: coord, DecisionRepo: f.decisionRepo, MaxTurns: 10,
 	})
@@ -614,7 +614,7 @@ func TestOrchHandoff_ErrorNoLeak(t *testing.T) {
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
-		Config: engine.ChatOrchestrationConfig{HandoffIdleLimit: 2},
+		Config:  engine.ChatOrchestrationConfig{HandoffIdleLimit: 2},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 5,
 	})
@@ -649,7 +649,7 @@ func TestOrchHandoff_MaxTurnsEffective(t *testing.T) {
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
-		Config: engine.ChatOrchestrationConfig{HandoffIdleLimit: 100},
+		Config:  engine.ChatOrchestrationConfig{HandoffIdleLimit: 100},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 3,
 	})
@@ -670,7 +670,7 @@ func TestOrchHandoff_DecisionRecordWritten(t *testing.T) {
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
-		Config: engine.ChatOrchestrationConfig{HandoffIdleLimit: 100},
+		Config:  engine.ChatOrchestrationConfig{HandoffIdleLimit: 100},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 2,
 	})
@@ -698,7 +698,7 @@ func TestOrchGroupChat_TerminationGuarantee(t *testing.T) {
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeGroupChat,
-		Config: engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
+		Config:  engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		Coordinator: coord, DecisionRepo: f.decisionRepo, MaxTurns: 1,
 	})
@@ -723,7 +723,7 @@ func TestOrchGroupChat_MaxTurnsEffective(t *testing.T) {
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeGroupChat,
-		Config: engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
+		Config:  engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		Coordinator: coord, DecisionRepo: f.decisionRepo, MaxTurns: 2,
 	})
@@ -748,7 +748,7 @@ func TestOrchGroupChat_ErrorNoLeak(t *testing.T) {
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeGroupChat,
-		Config: engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
+		Config:  engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		Coordinator: coord, DecisionRepo: f.decisionRepo, MaxTurns: 3,
 	})
@@ -775,7 +775,7 @@ func TestOrchHandoff_NoGoroutineLeak(t *testing.T) {
 	before := runtime.NumGoroutine()
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
-		Config: engine.ChatOrchestrationConfig{HandoffIdleLimit: 2},
+		Config:  engine.ChatOrchestrationConfig{HandoffIdleLimit: 2},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 3,
 	})
@@ -799,7 +799,7 @@ func TestOrchGroupChat_NoGoroutineLeak(t *testing.T) {
 	before := runtime.NumGoroutine()
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeGroupChat,
-		Config: engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
+		Config:  engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		Coordinator: coord, DecisionRepo: f.decisionRepo, MaxTurns: 2,
 	})
@@ -893,7 +893,7 @@ func TestOrchSequential_RespectsConfiguredAgentOrder(t *testing.T) {
 	reversed := []string{f.agentIDs[2], f.agentIDs[1], f.agentIDs[0]}
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
-		Config: engine.ChatOrchestrationConfig{AgentOrder: reversed, Rounds: 1},
+		Config:  engine.ChatOrchestrationConfig{AgentOrder: reversed, Rounds: 1},
 		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
 		DecisionRepo: f.decisionRepo, MaxTurns: 3,
 	})
@@ -902,12 +902,19 @@ func TestOrchSequential_RespectsConfiguredAgentOrder(t *testing.T) {
 	require.True(t, waitForTurnCount(t, sched, 3, 2*time.Second))
 	sched.Stop()
 
-	// First DecisionRecord must come from the first agent in the configured order.
+	// ListByRoom returns newest-first (created_at DESC, id DESC).  Find the
+	// oldest record (first turn) by smallest ULID instead of relying on list
+	// position — ULID is monotonically increasing, so the smallest id is the
+	// first record written.
 	recs, err := f.decisionRepo.ListByRoom(ctx, f.roomID, 10)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(recs), 3)
-	// Records are written after turnCount++ so the first record's EventID encodes turn 0.
-	// Easiest robust assertion: every record references one of the configured-order agents,
-	// and the first-spoken agent matches reversed[0].
-	assert.Equal(t, reversed[0], recs[0].AgentID, "first turn must go to configured order[0]")
+	var firstTurn *repository.DecisionRecord
+	for _, r := range recs {
+		if firstTurn == nil || r.ID < firstTurn.ID {
+			firstTurn = r
+		}
+	}
+	require.NotNil(t, firstTurn)
+	assert.Equal(t, reversed[0], firstTurn.AgentID, "first turn must go to configured order[0]")
 }

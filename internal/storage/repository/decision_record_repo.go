@@ -187,6 +187,10 @@ func (r *DecisionRecordRepo) ListByAgent(ctx context.Context, agentID string, li
 }
 
 // ListByRoom returns decision records for a given room, ordered by creation time desc.
+//
+// The id (ULID) is added as a deterministic tiebreaker: created_at has
+// second-level precision (RFC3339) while ULID encodes a millisecond timestamp,
+// so records that share the same created_at still sort deterministically.
 func (r *DecisionRecordRepo) ListByRoom(ctx context.Context, roomID string, limit int) ([]*DecisionRecord, error) {
 	if limit <= 0 {
 		limit = 50
@@ -197,7 +201,7 @@ func (r *DecisionRecordRepo) ListByRoom(ctx context.Context, roomID string, limi
 			decision, monologue_action, final_action, reasoning, created_at,
 			COALESCE(reason,''), COALESCE(selected_by,'')
 		FROM decision_records WHERE room_id = ?
-		ORDER BY created_at DESC LIMIT ?
+		ORDER BY created_at DESC, id DESC LIMIT ?
 	`, roomID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list decision records by room: %w", err)

@@ -1,11 +1,11 @@
 ---
 id: "20260705-other-schedulers-cancel-lifecycle-tech-debts"
 title: "技术债：其余 scheduler 的 cancel 裸读写 race + RoomScheduler done double-close"
-status: review
-assignee: qa
+status: done
+assignee: lead
 priority: P3
 created: "2026-07-05"
-updated: "2026-07-05"
+updated: "2026-07-06"
 tags: [tech-debt, concurrency, data-race, scheduler, cancel, start-stop, qa-scan-spillover]
 depends_on: []
 ---
@@ -184,6 +184,108 @@ Stop 锁内只读引用并清空，解锁后再 `cancel()` + 等退出（防持�
 ### 内存/goroutine 采样
 
 每个并发测试都用 `runtime.NumGoroutine()` + 3s 截止时间轮询，断言 Stop 后 goroutine 回到 `before+N` 之内（容差 2-5），确认无 goroutine 泄漏。`-race -count=3` 全包跑完无残留 goroutine 警告。
+
+## 验收记录（2026-07-06 qa）
+
+QA 独立复核 A/B/C/D 四项修复。结论：**全部通过**，验收标准 5/5 维持 [v]，status 置 done。
+
+### A 节：必跑命令（亲自跑原始命令，不信 LSP/harness 汇总）
+
+| 命令 | 实测结果（QA 跑） |
+|------|------------------|
+| `go build ./...` | Success（exit 0） |
+| `go vet ./...` | No issues（exit 0） |
+| `go test ./internal/engine/ ./internal/agent/` | exit 0；0 FAIL（harness 摘要 729 passed） |
+| `go test -race -c ./internal/engine/` 编 tsan 二进制 + 直接跑 `-test.count=3` + grep raw stderr | **RACE_WARNINGS=0 / FATAL_MAP=0 / PANICS=0 / PASSED=1593 / FAILED=0** |
+| `go test ./...` | exit 0；0 FAIL（harness 摘要 1170 passed in 13 packages） |
+
+`-race -count=3 ./internal/engine/` 全包零 WARNING 零 panic，与 engineer 自测表（1869 passed）数字差异仅因 harness 计数口径不同（行 vs 用例），实质一致。
+
+### B 节：反向验证（防假绿，临时去修复跑 race 二进制抓证据）
+
+| 测试 | 临时 mutation | 抓到的现象（QA 独立复核） |
+|------|--------------|---------------------------|
+| `TestRoomScheduler_RestartConcurrentStart` | 注释 scheduler.go L156-157 的 `s.startMu.Lock()/defer s.startMu.Unlock()` | `WARNING: DATA RACE` @ scheduler.go:176（并发 Start 写 s.cancel）+ `panic: close of closed channel` @ scheduler.go:423（loop defer close 双 loop 并发关同一 done） |
+| `TestAutoChatScheduler_StartStopConcurrent` | 注释 Start/Stop 中 5 处 `s.mu.Lock/Unlock` | `WARNING: DATA RACE × 10` + `race detected during execution of test` 测试 FAIL |
+
+恢复后两文件 `git diff` 均为空。**重点 1（D 的 startMu 偏离）反向证据成立**：去 startMu 必然触发 DATA RACE + double-close panic，证实 startMu 是必要的、非冗余的——engineer 对 Lead brief 的反驳正确。
+
+### C 节：实现正确性 + 死锁分析独立复核
+
+| scheduler | Start 持锁检查 cancel 幂等 | Stop snapshot cancel 后锁外清理 | 死锁分析复核结论 |
+|-----------|----------------------------|--------------------------------|------------------|
+| A AutoChatScheduler | ✓（L162-194，idempotent no-op） | ✓（L203-220，turnCount 顺手 snapshot 已加锁） | s.mu 持锁路径均不调 Start/Stop；silenceMonitor 仅靠 ctx 退出无 close done 路径，Stop 不等 done ✓ |
+| B OrchestrationScheduler | ✓（L172-187，idempotent no-op） | ✓（L195-214，cancel/subs snapshot，coordinator.Stop/closeDoneOnce 在锁外） | s.mu 持锁路径均不调 Start/Stop；helper（startCentralLoop/startEventFanout）**不再写 s.cancel**（3 处访问全收敛到 Start 入口）；done 由 doneOnce sync.Once 幂等 close，Stop 不等 done ✓ |
+| C WorkCycleScheduler | ✓（L78-98，idempotent no-op） | ✓（L108-124，cancel/subs snapshot，Unsubscribe/cancel/`<-wcs.done` 在锁外） | wcs.mu 持锁路径均不调 Start/Stop；`<-wcs.done` **严格在锁外**（L122），pollLoop 可服务 select 退出，无死锁 ✓ |
+| D RoomScheduler | ✓（L155-183，restart 路径 startMu 串行 + 内联 stop + 重置 done） | ✓（L185-203，cancel snapshot，`<-s.done` 严格在锁外） | **死锁四象限独立复核**：(1) Start+Start 靠 startMu 串行；(2) Start+Stop：Stop 持锁不等 done，Start restart 等旧 done 时 Stop 可正常 snapshot；(3) Stop+Stop：snapshot cancel + 共享 done close 串行；(4) loop 抢 s.mu：Start restart 等旧 loop 退出时 s.mu 已释放（L174 Unlock），loop 可正常工作 ✓ |
+
+**重点 2（D restart 语义正确性）**：
+- TestRoomScheduler_Restart 已验证：Start→Start 后旧 Done() 引用 close（旧 loop 干净退出），新 Done() 拿到新 channel（不 close，新 loop 运行中），cancel 非 nil。
+- Start→Stop→Start 序列：Stop 后 done 已 close，再 Start 走 restart 路径时 `<-s.done` 立即返回（旧 done 已 close），重新 `make(chan struct{})` 启动新 loop。逻辑成立。
+- godoc 完整：Start L135-154 说明并发安全语义、restart 语义、startMu 必要性、Done() 引用变化、可能阻塞；Stop L185-203 说明幂等与阻塞点。
+
+**重点 3（A/B/C 死锁分析复核）**：见上表，未照抄 engineer 结论，独立 grep 各 mu 持锁点确认无 Start/Stop 反向调用、`<-done` 严格在锁外、helper 不再裸写 s.cancel。
+
+### D 节：语义变化回归
+
+4 个 scheduler 的生产 Start 调用方全量核对（grep engine.go）：
+
+| scheduler | 生产调用点 | 上下文 | 是否依赖"同实例重复 Start" |
+|-----------|-----------|--------|---------------------------|
+| A AutoChatScheduler.Start | engine.go:1323（StartAutoConversation） | `NewAutoChatScheduler(...)` 后 Start，每次新实例 | 否 ✓ |
+| B OrchestrationScheduler.Start | engine.go:1594（startOrchestration） | `NewOrchestrationScheduler(deps)` 后 Start，每次新实例 | 否 ✓ |
+| C WorkCycleScheduler.Start | **无生产调用**（仅自身定义文件，未在 engine.go 中实例化） | — | 否 ✓ |
+| D RoomScheduler.Start | engine.go:950（StartConversation） | `NewRoomScheduler(...)` 后 Start，每次新实例 | 否（restart 是本批次新指定语义）✓ |
+
+A/B/C 改 idempotent no-op、D 改 restart 均无生产调用方受影响。`go test ./...` 全绿覆盖既有 scheduler_test.go / engine_*_test.go。
+
+### E 节：同族防御扫描（重点）
+
+QA 在 internal/engine/*.go 全量扫描各 scheduler 的 lifecycle 字段裸访问（done/subs/turnCount/lastActivity/consecutivePasses/roundCount/consecutiveNoAt/lastUserMsgID/active）：
+
+- **A AutoChatScheduler.Stop 日志 turnCount 已正确用 snapshot 局部变量**（L209 `turnCount := s.turnCount` 持锁，L219 logCorp 用局部变量）——engineer 顺手修复完整 ✓
+- **B OrchestrationScheduler.Stop 日志**用 `s.TurnCount()`/`s.RoundCount()` 持锁调用（L213）✓
+- **C/D Stop 日志**不读 lifecycle 字段 ✓
+- **未发现新的同族 race 隐患**。已修复的 cancel 字段加锁方案覆盖完整。
+
+**登记一项轻微观察（不阻塞验收）**：
+- OrchestrationScheduler `centralLoop` 内 L293（`s.logger.Info("central loop terminating", ..., "turns", s.turnCount)`）和 L528（`recordCentralDecision` 中 `fmt.Sprintf("orch-%s-%d", s.roomID, s.turnCount)`）裸读 turnCount。**经分析不构成跨 goroutine race**（写都在同一 centralLoop goroutine 内持锁，race detector 不报；外部 TurnCount() 持锁读与这些裸读是读-读不 race）——`-race -count=3` 全包跑零 WARNING 已证实。但风格上与 engineer 在 A 顺手修的"Stop 日志 turnCount 裸读"性质相同，建议后续批次统一改为用 `state.TurnCount`（snapshotLoopState 已返回 LoopState 含 TurnCount）。优先级低，不阻塞本批次。
+
+### F 节：范围核对
+
+```
+$ git diff --stat f0d62d0~1 127b6dc
+ internal/engine/auto_chat_scheduler.go             |  41 +++++- 
+ ...heduler_start_stop_concurrency_internal_test.go | 145 ++++++++++++++++++
+ internal/engine/orchestration_scheduler.go          |  52 +++++--
+ ...heduler_start_stop_concurrency_internal_test.go | 149 +++++++++++++++++++++
+ internal/engine/scheduler.go                        |  52 ++++++-
+ .../scheduler_start_stop_concurrency_test.go        | 143 ++++++++++++++++++++
+ internal/engine/work_cycle_scheduler.go             |  40 +++++-
+ ...heduler_start_stop_concurrency_internal_test.go | 125 +++++++++++++++++
+ 8 files changed, 717 insertions(+), 30 deletions(-)
+```
+
+4 源 + 4 测试 = 8 文件，无顺手混入的无关代码 ✓。`git log --oneline -5` 顶部为 f0d62d0/127b6dc/409db64，commit 历史清晰 ✓。
+
+### G 节：goroutine 采样断言 + D 重点压测
+
+- 各并发测试末尾 `runtime.NumGoroutine()` 断言容差设计合理：测试内并发度 N 的场景用 `before+N` 兜底（最坏情况下 goroutine 还没回收），配合 3s 轮询等待回收；TestRoomScheduler_Restart 用更严的 `before+5`。
+- **QA 自行设计的 stress 压测**（50 worker × 2s 持续反复 Start 同一 RoomScheduler 实例，每次都触发 restart 路径）实测：**64828 次 restart / 0 panic / 0 race WARNING / NumGoroutine final=4=baseline**（旧 loop 全部干净退出，goroutine 完全回收，无累积无泄漏）。这是 restart 语义最易暴露问题的场景，startMu 表现完美。
+
+### 验收总结
+
+| 维度 | 结论 |
+|------|------|
+| 代码正确性 | ✓ A/B/C 各 Start 持锁 idempotent / Stop snapshot+锁外清理；D restart 内联 stop + startMu 串行 + 重新 make done |
+| 死锁分析 | ✓ 4 scheduler 死锁四象限（Start+Start / Start+Stop / Stop+Stop / loop 抢锁）独立复核无死锁 |
+| 测试覆盖 | ✓ 4 新测试文件 + scheduler_start_stop_concurrency_test.go 扩展，含 idempotent / StopIdempotent / Restart / RestartConcurrentStart / stress |
+| 反向证据 | ✓ startMu 去锁抓到 DATA RACE + close-of-closed panic；s.mu 去锁抓到 10× DATA RACE |
+| 语义回归 | ✓ 4 scheduler 生产调用方全部每次新建实例，无依赖"同实例重复 Start" |
+| 同族扫描 | ✓ 未发现新 race；登记一项 OrchestrationScheduler L293/L528 turnCount 裸读轻微观察（不阻塞） |
+| 范围核对 | ✓ 4 源 + 4 测试，无混入 |
+
+**status: done / assignee: lead**。
 
 ## 备注
 

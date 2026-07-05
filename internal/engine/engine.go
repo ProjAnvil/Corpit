@@ -1079,11 +1079,6 @@ func (e *Engine) EventDrivenConfigFromSettings() EventDrivenConfig {
 	return cfg
 }
 
-// Schedulers returns all active room schedulers.
-func (e *Engine) Schedulers() map[string]*RoomScheduler {
-	return e.schedulers
-}
-
 // Status returns the current engine status (concurrency-safe).
 func (e *Engine) Status() EngineStatus {
 	return e.status.Load().(EngineStatus)

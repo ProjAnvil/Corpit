@@ -50,6 +50,12 @@ type RoomScheduler struct {
 
 	cancel            context.CancelFunc
 	mu                sync.Mutex
+	// startMu serializes concurrent Start calls independently from mu. It
+	// exists so the restart path (which releases mu while waiting for the old
+	// loop to exit) does not let a second concurrent Start observe cancel==nil
+	// in that gap, launch its own loop, and end up with two parallel loops
+	// double-closing s.done. See Start godoc for the full rationale.
+	startMu           sync.Mutex
 	paused            bool
 	done              chan struct{}
 	logger            *slog.Logger
@@ -126,18 +132,50 @@ func (s *RoomScheduler) logCorp(level slog.Level, msg string, args ...any) {
 	}
 }
 
-// Start begins the conversation loop in a goroutine. The initial message
-// triggers the first response.
+// Start begins (or restarts) the conversation loop in a goroutine. The
+// initial message triggers the first response.
 //
-// Start is concurrency-safe and idempotent: calling Start on an already
-// running scheduler is a no-op (cancel is non-nil while the loop is active).
-// This prevents duplicate loop goroutines that would otherwise race on
-// s.cancel and double-close s.done.
+// Start is concurrency-safe. If the scheduler is already running, Start
+// performs a graceful restart: it stops the existing loop (cancels its
+// context and waits for it to exit), resets s.done, and launches a new loop.
+// Start therefore may block until the previous loop has fully exited.
+//
+// Concurrent Start calls are serialized by a dedicated startMu mutex that is
+// independent from s.mu. The s.mu mutex alone cannot cover the restart path:
+// the loop goroutine needs s.mu for pause/turn/mute state, so waiting for the
+// old loop to exit while holding s.mu would deadlock. Releasing s.mu during
+// the wait would in turn let a second concurrent Start observe cancel==nil
+// in that gap and launch its own loop, ending up with two parallel loops
+// that double-close s.done. startMu closes that gap by serializing all Start
+// invocations while still allowing s.mu to be released during the wait.
+//
+// Restart resets s.done: callers holding a reference obtained via Done()
+// before the restart will see that channel close (signalling the old loop
+// exited); call Done() again to observe the new loop.
 func (s *RoomScheduler) Start(ctx context.Context) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+
 	s.mu.Lock()
 	if s.cancel != nil {
+		// Restart path — inline stop logic. We CANNOT call s.Stop() here
+		// because Stop locks s.mu, and we already hold it; recursing would
+		// deadlock. Instead we swap out the old cancel under s.mu, release
+		// s.mu, then do the blocking wait for the old loop to exit. s.done is
+		// reset AFTER the wait so that:
+		//   (a) the old loop's `defer close(s.done)` still reads the old
+		//       channel (Start has not replaced the field yet);
+		//   (b) any concurrent Stop that snapshots s.done while we are
+		//       waiting observes the old done, which the old loop is about to
+		//       close — so Stop returns promptly instead of blocking on a
+		//       fresh, never-closing new channel.
+		oldCancel := s.cancel
+		s.cancel = nil
 		s.mu.Unlock()
-		return // already running — idempotent no-op
+		oldCancel()
+		<-s.done // old loop closes s.done on exit
+		s.mu.Lock()
+		s.done = make(chan struct{}) // fresh done for the new loop
 	}
 	ctx, s.cancel = context.WithCancel(ctx)
 	s.mu.Unlock()

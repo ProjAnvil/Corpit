@@ -451,7 +451,7 @@ func toJSON(v any) string {
 func (s *Server) resolveCurrentRoom(sess *Session) string {
 	if s.engine != nil && s.engine.AgentRegistry != nil {
 		if rt, ok := s.engine.AgentRegistry.Get(sess.AgentID); ok {
-			return rt.CurrentRoom
+			return rt.CurrentRoom()
 		}
 	}
 	return ""

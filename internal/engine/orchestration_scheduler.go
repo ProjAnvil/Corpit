@@ -550,14 +550,16 @@ func (s *OrchestrationScheduler) startEventFanout(ctx context.Context) {
 		s.coordinator.Start(ctx)
 	}
 	// Pin CurrentRoom on every member's Runtime once, before any fanout
-	// goroutine starts. All goroutines in this scheduler share the same
-	// s.roomID, so a single pre-fanout assignment is sufficient and avoids
-	// the per-call rt.WithCurrentRoom write that would otherwise race when
-	// multiple fanout goroutines invoke the same Runtime concurrently
-	// (WithCurrentRoom mutates rt.CurrentRoom without synchronization).
-	// The go statement in the subscriber handler below establishes a
-	// happens-before edge from these writes to every fanout goroutine's
-	// reads, keeping the race detector happy.
+	// goroutine starts. This pre-establishes the correct room context for
+	// all members — including those who never speak during fanout but may
+	// be read indirectly (e.g. via MCP resolveCurrentRoom). All fanout
+	// goroutines share the same s.roomID, so a single pre-fanout write is
+	// sufficient and per-call writes inside generateFanoutReply would be
+	// redundant. CurrentRoom itself is now backed by atomic.Value inside
+	// Runtime (see agent.Runtime), so concurrent safety is guaranteed by
+	// the atomic regardless of this pin; the pin survives for its
+	// semantic value (covering non-speaking members) and is not a
+	// concurrency prerequisite.
 	s.pinRoomContextOnMembers(ctx)
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, func(e Event) {
 		if e.RoomID != s.roomID {
@@ -569,9 +571,14 @@ func (s *OrchestrationScheduler) startEventFanout(ctx context.Context) {
 }
 
 // pinRoomContextOnMembers sets CurrentRoom on every current member's Runtime.
-// It is safe to call before fanout goroutines exist; after it returns, no
-// fanout-path code writes rt.CurrentRoom, so concurrent reads in rt.Chat are
-// race-free.
+// It pre-establishes room context for all present members — including those
+// who never speak during fanout but may be read indirectly via MCP tools
+// (e.g. resolveCurrentRoom in mcp/server.go). CurrentRoom is now backed by
+// atomic.Value inside Runtime, so concurrent safety is guaranteed by the
+// atomic primitive itself; this pin is no longer a concurrency-safety
+// requirement but is retained for its semantic coverage of non-speaking
+// members (reverting to per-call writes inside generateFanoutReply would
+// leave non-selected members reading stale or empty room IDs).
 func (s *OrchestrationScheduler) pinRoomContextOnMembers(ctx context.Context) {
 	members, err := s.chatMgr.ListMembers(ctx, s.roomID)
 	if err != nil {
@@ -663,11 +670,13 @@ func (s *OrchestrationScheduler) onMessageFanout(ctx context.Context, e Event) {
 
 // generateFanoutReply builds a mode-specific prompt and invokes the agent.
 //
-// CurrentRoom is NOT set here: it was pinned once on every member Runtime by
-// startEventFanout before any goroutine started. Setting it per-call would
-// race with sibling fanout goroutines that share the same Runtime
-// (rt.CurrentRoom is a plain string field, not atomic). All goroutines use the
-// same s.roomID, so the pre-fanout assignment is correct for every call.
+// CurrentRoom is not re-written per call here: it was pre-pinned on every
+// member Runtime by startEventFanout before any goroutine started, and all
+// goroutines share the same s.roomID so the pinned value is correct for every
+// call. CurrentRoom is now backed by atomic.Value inside Runtime, so a
+// per-call write would be concurrency-safe — but it would also be redundant
+// (no value change across calls) and is therefore omitted. Non-speaking
+// members still rely on the pin for correct room context when read by MCP.
 func (s *OrchestrationScheduler) generateFanoutReply(ctx context.Context, agentID string, trigger *repository.Message) (string, error) {
 	rt, exists := s.registry.Get(agentID)
 	if !exists || rt == nil {

@@ -31,7 +31,7 @@ type Runtime struct {
 
 	// Context fields — injected after construction via With* methods.
 	WorkspaceDir string
-	CurrentRoom  string
+	currentRoom  atomic.Value // stores string; concurrency-safe room ID
 	Inbox        chan InboxMessage
 
 	// toolMsgSent is set to 1 when the agent sends a message via a tool during Chat().
@@ -49,6 +49,7 @@ func NewRuntime(profile Profile, prov provider.AIProvider, memMgr *memory.Manage
 		Inbox:    make(chan InboxMessage, 64),
 	}
 	rt.status.Store(StatusIdle)
+	rt.currentRoom.Store("") // 初始化，避免零值 Load panic
 	return rt
 }
 
@@ -65,7 +66,7 @@ func (r *Runtime) HasProvider() bool {
 
 // WithCurrentRoom sets the agent's current room context.
 func (r *Runtime) WithCurrentRoom(roomID string) *Runtime {
-	r.CurrentRoom = roomID
+	r.currentRoom.Store(roomID)
 	return r
 }
 
@@ -131,7 +132,7 @@ func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb Status
 	}
 	r.logger.Info("processing message", "message_len", len(message))
 	r.logCorp(slog.LevelInfo, "chat_start",
-		"room", r.CurrentRoom,
+		"room", r.CurrentRoom(),
 		"message_len", len(message),
 		"status", "thinking")
 	start := time.Now()
@@ -144,7 +145,7 @@ func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb Status
 			cb(StatusIdle, "")
 		}
 		r.logCorp(slog.LevelError, "chat_error",
-			"room", r.CurrentRoom,
+			"room", r.CurrentRoom(),
 			"elapsed_ms", elapsed.Milliseconds(),
 			"error", err.Error())
 		return nil, fmt.Errorf("agent chat: %w", err)
@@ -188,7 +189,7 @@ func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb Status
 	}
 	r.logger.Info("response generated", "response_len", len(response))
 	r.logCorp(slog.LevelInfo, "chat_done",
-		"room", r.CurrentRoom,
+		"room", r.CurrentRoom(),
 		"elapsed_ms", elapsed.Milliseconds(),
 		"response_len", len(response),
 		"thinking_len", len(thinking),
@@ -224,7 +225,7 @@ func (r *Runtime) ChatStream(ctx context.Context, message string, onDelta Stream
 	}
 	r.logger.Info("streaming message", "message_len", len(message))
 	r.logCorp(slog.LevelInfo, "chat_stream_start",
-		"room", r.CurrentRoom,
+		"room", r.CurrentRoom(),
 		"message_len", len(message))
 	start := time.Now()
 
@@ -240,7 +241,7 @@ func (r *Runtime) ChatStream(ctx context.Context, message string, onDelta Stream
 			statusCB(StatusIdle, "")
 		}
 		r.logCorp(slog.LevelError, "chat_stream_error",
-			"room", r.CurrentRoom,
+			"room", r.CurrentRoom(),
 			"elapsed_ms", elapsed.Milliseconds(),
 			"error", err.Error())
 		return nil, fmt.Errorf("agent chat stream: %w", err)
@@ -282,7 +283,7 @@ func (r *Runtime) ChatStream(ctx context.Context, message string, onDelta Stream
 		statusCB(StatusIdle, "")
 	}
 	r.logCorp(slog.LevelInfo, "chat_stream_done",
-		"room", r.CurrentRoom,
+		"room", r.CurrentRoom(),
 		"elapsed_ms", elapsed.Milliseconds(),
 		"response_len", len(response),
 		"thinking_len", len(thinking))
@@ -292,6 +293,11 @@ func (r *Runtime) ChatStream(ctx context.Context, message string, onDelta Stream
 // GetStatus returns the current agent status (concurrency-safe).
 func (r *Runtime) GetStatus() AgentStatus {
 	return r.status.Load().(AgentStatus)
+}
+
+// CurrentRoom returns the agent's current room ID (concurrency-safe).
+func (r *Runtime) CurrentRoom() string {
+	return r.currentRoom.Load().(string)
 }
 
 // GetProvider returns the agent's AI provider.

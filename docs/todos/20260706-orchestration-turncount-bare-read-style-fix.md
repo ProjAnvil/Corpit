@@ -1,8 +1,8 @@
 ---
 id: "20260706-orchestration-turncount-bare-read-style-fix"
 title: "style fix：OrchestrationScheduler turnCount 裸读改持锁/参数传递"
-status: review
-assignee: qa
+status: done
+assignee: lead
 priority: P4
 created: "2026-07-06"
 updated: "2026-07-06"
@@ -151,3 +151,69 @@ engineer 实施前请读 L752-756 注释和 centralLoop L313-340 段确认 turn 
 | `gofmt -l orchestration_scheduler.go` | 0 | （无输出，已格式化） |
 
 回滚无影响；既有 orchestration 测试全绿，central/fanout 两路 EventID 均无回归。
+
+## 验收记录（2026-07-06 qa）
+
+### A. 必跑命令（亲自跑原始命令，记录实际输出）
+
+| 命令 | exit code | 结果 |
+|---|---|---|
+| `go build ./...` | 0 | `Go build: Success` |
+| `go vet ./...` | 0 | `Go vet: No issues found` |
+| `go test ./internal/engine/` | 0 | 623 passed in 1 package |
+| `go test -race -count=3 ./internal/engine/` | 0 | 1869 passed；`grep -cE "WARNING: DATA RACE\|panic:"` **0 matches**（零 WARNING / 零 panic） |
+| `go test ./...` | 0 | 1170 passed in 13 packages |
+
+### B. 实现正确性（读 diff 确认）
+
+- [x] **L293** 已改为 `state.TurnCount`；L291 `state := s.snapshotLoopState()` 在作用域内（同函数同 select-default 分支，snapshot 已返回）。
+- [x] **L329-332** 新增 snapshot 段：`s.mu.Lock() / turn := s.turnCount / s.mu.Unlock()` 三行紧贴 `s.recordCentralDecision(..., turn)` 调用前；snapshot 在 L336 `s.mu.Lock()` + `s.turnCount++`（"Advance counters"）**之前**取值。
+- [x] **L537** 签名加了 `turnCount int`；godoc（L526-536）说明 caller 持锁来源、pre-increment 0-indexed 语义、与 recordFanoutDecision 风格一致三要点，清晰。
+- [x] **L546** 函数体 `fmt.Sprintf("orch-%s-%d", s.roomID, turnCount)`，不再裸读 `s.turnCount`。
+
+### C. turn number 语义不回归（关键）
+
+- [x] centralLoop L313-348 段顺序确认：`invokeAgentSequential` → `recordCentralDecision(snapshot turn)` → `s.turnCount++`。snapshot 和原裸读都在自增前，**值完全相同**。
+- [x] EventID `orch-{roomID}-{turn}` 仍是 0-indexed "刚完成的这一轮"序号，格式 / 唯一性 / 单调性均不变。
+- [x] `TestOrchSequential_DecisionRecordWritten`（orchestration_scheduler_test.go L299-322）通过；该用例仅断言 `recs` 非空 + `SelectedBy/Reason` 非空，**不断言 central 路径 EventID 格式**，回归零风险。fanout 路径 EventID（`orch-fanout-<room>-<turn>`）由 onMessageFanout 独立维护，本修复不触及。
+
+### D. grep 独立复核（QA 自己跑，21 处全部核实）
+
+`grep -nE "s\.turnCount|s\.roundCount" orchestration_scheduler.go` 21 处命中逐行核实：
+
+| 行 | 上下文 | 持锁状态（QA 独立判定） |
+|---|---|---|
+| L228 / L235 | `TurnCount()` / `RoundCount()` 方法 return | 持锁 ✓（方法体内 L226-228 / L233-235） |
+| L293 | centralLoop 退出日志 | **已修** → `state.TurnCount` ✓ |
+| L325 / L530 / L661-662 / L770 / L772 / L774 | 注释文字（非代码读） | n/a |
+| L330 | 新增 snapshot `turn := s.turnCount` | 持锁 ✓（L329-331 Lock 块）—— 本次新增读，已确认 |
+| L336 / L342 / L343 / L346 | centralLoop 自增计数段 | 持锁 ✓（L335-348 Lock 块） |
+| L374 | pickNextSpeaker sequential `idx := s.turnCount % len(order)` | 持锁 ✓（L373-375 Lock 块） |
+| L385 | pickNextSpeaker handoff `idx := s.turnCount % len(members)` | 持锁 ✓（L384-386 Lock 块） |
+| L546 | recordCentralDecision EventID | **已修** → 参数 `turnCount` ✓ |
+| L565 / L567 | snapshotLoopState 组装 LoopState | 持锁 ✓（L559-560 Lock 块） |
+| L668 / L673 / L674 | onMessageFanout 持锁段 | 持锁 ✓（L667-675 Lock 块） |
+
+**结论：除已修的 L293 / L546 外，无其他锁外裸读。engineer 表判定全部正确，无漏判。**
+
+### E. 同族扫描（其他生命周期/状态字段裸读）
+
+- `s.lastUserMsgID`：用**独立** mutex `s.lastUserMsgMu` 保护（L266-268 / L582-584），与 s.mu 解耦的有意设计，非裸读。
+- `s.consecutiveNoAt`：写路径 `updateHandoffIdle`（L456-462 持 s.mu）、读路径 `snapshotLoopState`（L559-560 持 s.mu），均有锁。
+- `s.mode` / `s.config`：`grep "s\.mode *=\|s\.config *=" 仅命中 `==` 比较读、无赋值——两字段在 `NewOrchestrationScheduler` 构造后**不可变**，bare read 安全（属并发安全的不变量字段）。
+
+**未发现新暴露的锁外裸读隐患，本 P4 收尾批次干净。**
+
+### F. 范围核对
+
+`git show --stat 0545e78`：改动仅两文件
+- `internal/engine/orchestration_scheduler.go` +23/-5（代码）
+- `docs/todos/20260706-orchestration-turncount-bare-read-style-fix.md` +153（本 todo 自身）
+
+无顺手混入的无关改动。
+
+### 验收结论
+
+**通过。** A-F 全绿；turn number 语义零回归；grep 21 处独立复核全部持锁或在不可变字段；同族扫描未发现新隐患；范围干净。
+
+status: review → **done**；assignee: qa → **lead**。

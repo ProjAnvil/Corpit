@@ -290,7 +290,7 @@ func (s *OrchestrationScheduler) centralLoop(ctx context.Context) {
 		// Check termination policy before each turn.
 		state := s.snapshotLoopState()
 		if stop, reason := s.termination.ShouldStop(state); stop {
-			s.logger.Info("central loop terminating", "reason", reason, "turns", s.turnCount)
+			s.logger.Info("central loop terminating", "reason", reason, "turns", state.TurnCount)
 			return
 		}
 
@@ -320,8 +320,16 @@ func (s *OrchestrationScheduler) centralLoop(ctx context.Context) {
 			}
 		}
 
-		// Record the decision for observability.
-		s.recordCentralDecision(agentID, selectedBy, reason, reply)
+		// Record the decision for observability. Snapshot turnCount under lock
+		// to avoid racing with readers (snapshotLoopState / TurnCount) and to
+		// match the locking discipline used everywhere else s.turnCount is
+		// read. The snapshot is taken BEFORE the post-decision increment
+		// below, so `turn` is the 0-indexed number of the turn just completed
+		// — preserving the historical EventID `orch-{roomID}-{turn}` semantics.
+		s.mu.Lock()
+		turn := s.turnCount
+		s.mu.Unlock()
+		s.recordCentralDecision(agentID, selectedBy, reason, reply, turn)
 
 		// Advance counters.
 		s.mu.Lock()
@@ -516,7 +524,17 @@ func (s *OrchestrationScheduler) modeSpecificInstruction() string {
 }
 
 // recordCentralDecision writes a DecisionRecord for a central-loop turn.
-func (s *OrchestrationScheduler) recordCentralDecision(agentID, selectedBy, reason, reply string) {
+//
+// turnCount is the turn-count snapshot captured by the caller (centralLoop)
+// under s.mu, before the post-decision "Advance counters" increment further
+// down in the loop body. Passing it as a parameter avoids reading s.turnCount
+// without the lock here — centralLoop is single-threaded for this field, but
+// snapshotLoopState / TurnCount() readers still acquire s.mu, so the project's
+// locking discipline requires every read to be either under the lock or via a
+// snapshot. It also preserves the EventID `orch-{roomID}-{turn}` semantics:
+// turn is the 0-indexed number of the turn whose decision is being recorded
+// (i.e. the pre-increment value), matching the historical bare-read behavior.
+func (s *OrchestrationScheduler) recordCentralDecision(agentID, selectedBy, reason, reply string, turnCount int) {
 	if s.decisionRepo == nil {
 		return
 	}
@@ -525,7 +543,7 @@ func (s *OrchestrationScheduler) recordCentralDecision(agentID, selectedBy, reas
 		finalAction = "SILENCE"
 	}
 	_ = s.decisionRepo.Create(context.Background(), &repository.DecisionRecord{
-		EventID:     fmt.Sprintf("orch-%s-%d", s.roomID, s.turnCount),
+		EventID:     fmt.Sprintf("orch-%s-%d", s.roomID, turnCount),
 		AgentID:     agentID,
 		RoomID:      s.roomID,
 		Decision:    "REPLY_NOW",

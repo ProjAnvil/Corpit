@@ -126,16 +126,40 @@ func (s *RoomScheduler) logCorp(level slog.Level, msg string, args ...any) {
 	}
 }
 
-// Start begins the conversation loop in a goroutine. The initial message triggers the first response.
+// Start begins the conversation loop in a goroutine. The initial message
+// triggers the first response.
+//
+// Start is concurrency-safe and idempotent: calling Start on an already
+// running scheduler is a no-op (cancel is non-nil while the loop is active).
+// This prevents duplicate loop goroutines that would otherwise race on
+// s.cancel and double-close s.done.
 func (s *RoomScheduler) Start(ctx context.Context) {
+	s.mu.Lock()
+	if s.cancel != nil {
+		s.mu.Unlock()
+		return // already running — idempotent no-op
+	}
 	ctx, s.cancel = context.WithCancel(ctx)
+	s.mu.Unlock()
 	go s.loop(ctx)
 }
 
 // Stop gracefully stops the scheduler.
+//
+// Stop is concurrency-safe and idempotent: only the first call cancels the
+// loop context; concurrent or repeated calls see cancel==nil and return once
+// s.done is closed (immediately if the loop has already exited).
+//
+// The mutex is held only while reading and clearing s.cancel. The blocking
+// <-s.done wait happens outside the lock so the loop goroutine (which needs
+// s.mu for paused/turnCount/mutedAgents) is never blocked by Stop.
 func (s *RoomScheduler) Stop() {
-	if s.cancel != nil {
-		s.cancel()
+	s.mu.Lock()
+	cancel := s.cancel
+	s.cancel = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	<-s.done
 }

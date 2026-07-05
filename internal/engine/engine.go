@@ -877,22 +877,46 @@ func (e *Engine) Stop() error {
 	if e.TaskOrchestrator != nil {
 		e.TaskOrchestrator.Stop()
 	}
-	// Stop all schedulers
-	for roomID, sched := range e.schedulers {
-		sched.Stop()
-		delete(e.schedulers, roomID)
+	// Stop all schedulers — 先持锁 snapshot + 清空 4 个 map，解锁后逐个 Stop。
+	// RoomScheduler.Stop 会 <-done 阻塞等待 loop goroutine 退出，持锁期间阻塞
+	// 会卡住所有并发 StartConversation / StopConversation / IsSchedulerRunning
+	// 等抢 schedMu 的调用。snapshot 成本极低（一次 map copy），换来零锁持有期阻塞。
+	// 同时消除 range-delete 与并发 StartConversation 的 map iteration/write race。
+	e.schedMu.Lock()
+	roomScheds := make([]*RoomScheduler, 0, len(e.schedulers))
+	for id, s := range e.schedulers {
+		roomScheds = append(roomScheds, s)
+		delete(e.schedulers, id)
 	}
-	for roomID, sched := range e.edSchedulers {
-		sched.Stop()
-		delete(e.edSchedulers, roomID)
+	edScheds := make([]*EventDrivenScheduler, 0, len(e.edSchedulers))
+	for id, s := range e.edSchedulers {
+		edScheds = append(edScheds, s)
+		delete(e.edSchedulers, id)
 	}
-	for roomID, sched := range e.acSchedulers {
-		sched.Stop()
-		delete(e.acSchedulers, roomID)
+	acScheds := make([]*AutoChatScheduler, 0, len(e.acSchedulers))
+	for id, s := range e.acSchedulers {
+		acScheds = append(acScheds, s)
+		delete(e.acSchedulers, id)
 	}
-	for roomID, sched := range e.orchSchedulers {
-		sched.Stop()
-		delete(e.orchSchedulers, roomID)
+	orchScheds := make([]*OrchestrationScheduler, 0, len(e.orchSchedulers))
+	for id, s := range e.orchSchedulers {
+		orchScheds = append(orchScheds, s)
+		delete(e.orchSchedulers, id)
+	}
+	e.schedMu.Unlock()
+
+	// 解锁后逐个 Stop（可能阻塞，但不影响其他持锁路径）
+	for _, s := range roomScheds {
+		s.Stop()
+	}
+	for _, s := range edScheds {
+		s.Stop()
+	}
+	for _, s := range acScheds {
+		s.Stop()
+	}
+	for _, s := range orchScheds {
+		s.Stop()
 	}
 	for _, rt := range e.AgentRegistry.List() {
 		rt.SetStatus(agent.StatusOffline)

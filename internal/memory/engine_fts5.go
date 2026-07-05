@@ -88,10 +88,10 @@ func (e *FTS5Engine) SearchHierarchical(ctx context.Context, agentID, deptID, co
 		scopes = append(scopes, scopeEntry{ownerID: corpID, scope: ScopeCorp})
 	}
 
-	perScope := limit / len(scopes)
-	if perScope < 1 {
-		perScope = 1
-	}
+	// Go 1.21+ builtin max replaces the prior if-less-than-1 clamp. Each
+	// scope must receive at least one slot so a relevant high-tier memory is
+	// not starved by a small limit.
+	perScope := max(limit/len(scopes), 1)
 
 	seen := make(map[string]bool)
 	var results []SearchResult

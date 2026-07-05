@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -498,7 +499,7 @@ func writePIDFile() error {
 	if err := config.EnsureHomeDir(); err != nil {
 		return err
 	}
-	return os.WriteFile(config.PIDFilePath(), []byte(fmt.Sprintf("%d", os.Getpid())), 0o600)
+	return os.WriteFile(config.PIDFilePath(), []byte(strconv.Itoa(os.Getpid())), 0o600)
 }
 
 func removePIDFile() {

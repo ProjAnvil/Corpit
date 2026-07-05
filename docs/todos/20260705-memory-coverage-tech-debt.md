@@ -1,7 +1,7 @@
 ---
 id: "20260705-memory-coverage-tech-debt"
 title: "技术债：internal/memory 覆盖率提升（SyncToFile 低覆盖）"
-status: pending
+status: done
 assignee: engineer
 priority: P3
 created: "2026-07-05"
@@ -24,14 +24,14 @@ DSN_28（chromem-go 语义检索）验收期间统计 `internal/memory` 包覆�
 
 ## 子任务
 
-- [ ] 跑 `go test -cover ./internal/memory/...` 取当前基线，定位低覆盖函数（SyncToFile 及相关）
-- [ ] 补齐 SyncToFile 边界用例（错误路径、并发写、空数据、增量同步等）
-- [ ] 覆盖率提升目标：≥ 85%
+- [x] 跑 `go test -cover ./internal/memory/...` 取当前基线，定位低覆盖函数（SyncToFile 及相关）— 基线 74.5% 已复核，SyncToFile 0%、search.go 全 0%、SearchHierarchical（Manager + chromem + hybrid）0%
+- [x] 补齐 SyncToFile 边界用例（错误路径、并发写、空数据、增量同步等）— 见 `internal/memory/manager_sync_test.go`：8 个子用例（happy + empty + dir-create + incremental + 3 error paths）+ concurrent test + nil-engine Close + Manager.SearchHierarchical 3 子用例
+- [x] 覆盖率提升目标：≥ 85% — 实际 **85.8%**（从 74.5% 提升 11.3pp）；附带补齐 search.go（0→100%）、engine chromem/hybrid SearchHierarchical（0→100%）、CleanExpired（0→85.7%）
 
 ## 验收标准
 
-- [ ] `internal/memory` 覆盖率 ≥ 85%
-- [ ] SyncToFile 关键分支（含错误路径）有测试覆盖
+- [x] `internal/memory` 覆盖率 ≥ 85%（实测 85.8%，`go tool cover -func` 输出）
+- [x] SyncToFile 关键分支（含错误路径）有测试覆盖（SyncToFile 函数覆盖率 100%）
 
 ## 备注
 

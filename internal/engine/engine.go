@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
@@ -114,7 +115,10 @@ type Engine struct {
 	corpID           string
 	corpName         string
 	corpMission      string
-	status           EngineStatus
+	// status atomic.Value stores EngineStatus; concurrency-safe.
+	// 与 agent.Runtime.status 同模式（atomic.Value + string enum）。
+	// 零值未 Store 前 Load 会 panic，NewEngine 必须在 return 前 Store 一次。
+	status atomic.Value // stores EngineStatus
 	logger           *slog.Logger
 	providerLogger   *slog.Logger
 	agentLogger      *slog.Logger // corp-level agent activity log
@@ -148,7 +152,9 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 	permPolicyRepo := repository.NewPermissionPolicyRepo(corpDB)
 	sandboxRepo := repository.NewSandboxPolicyRepo(corpDB)
 
-	return &Engine{
+	// atomic.Value 零值未 Store 前 Load 会 panic；不能用字面量初始化 status，
+	// 必须先构造 Engine 再显式 Store。见 NewEngine 末尾。
+	e := &Engine{
 		Config:               cfg,
 		DB:                   corpDB,
 		GlobalDB:             globalDB,
@@ -178,11 +184,12 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		edSchedulers:         make(map[string]*EventDrivenScheduler),
 		acSchedulers:         make(map[string]*AutoChatScheduler),
 		orchSchedulers:       make(map[string]*OrchestrationScheduler),
-		status:               EngineStatusStopped,
 		logger:               slog.With("component", "engine"),
 		ExternalSkillScanner: config.NewExternalSkillScanner(""),
 		ToolApproval:         NewToolApprovalManager(eventBus),
 	}
+	e.status.Store(EngineStatusStopped) // 显式初始化，避免零值 Load panic
+	return e
 }
 
 // Init seeds the default corp if the database is empty.
@@ -399,7 +406,7 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 		e.EventBus,
 	)
 
-	e.status = EngineStatusRunning
+	e.status.Store(EngineStatusRunning)
 	e.logger.Info("corp engine started", "agents", e.AgentRegistry.Count())
 
 	// Start background memory decay goroutine
@@ -890,7 +897,7 @@ func (e *Engine) Stop() error {
 	for _, rt := range e.AgentRegistry.List() {
 		rt.SetStatus(agent.StatusOffline)
 	}
-	e.status = EngineStatusStopped
+	e.status.Store(EngineStatusStopped)
 	// Close corp log files
 	if e.logFile != nil {
 		e.logFile.Close()
@@ -1053,9 +1060,9 @@ func (e *Engine) Schedulers() map[string]*RoomScheduler {
 	return e.schedulers
 }
 
-// Status returns the current engine status.
+// Status returns the current engine status (concurrency-safe).
 func (e *Engine) Status() EngineStatus {
-	return e.status
+	return e.status.Load().(EngineStatus)
 }
 
 // CorpID returns the current corp ID.

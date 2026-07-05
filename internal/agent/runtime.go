@@ -310,6 +310,18 @@ func (r *Runtime) SetStatus(s AgentStatus) {
 	r.status.Store(s)
 }
 
+// CompareAndSwapStatus atomically transitions the agent status from old to
+// new only if the current status equals old. Returns true if the swap
+// succeeded.
+//
+// 用于 scheduler 的 invokeAgent 入口做单次占位，根治 GetStatus+SetStatus
+// 两步的 check-then-go TOCTOU（status 字段虽已 atomic，但两步组合不原子：
+// 两 goroutine 可同时通过 idle 检查后各自 SetStatus(thinking)，导致同一
+// agent 被重复 invoke）。CAS 把"检查 + 占位"合成一个原子操作。
+func (r *Runtime) CompareAndSwapStatus(old, new AgentStatus) bool {
+	return r.status.CompareAndSwap(old, new)
+}
+
 // ResetToolMessageSent clears the tool-message-sent flag. Call before Chat().
 func (r *Runtime) ResetToolMessageSent() { r.toolMsgSent.Store(0) }
 

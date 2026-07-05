@@ -470,12 +470,32 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 		return fmt.Errorf("agent not found in registry: %s", agentID)
 	}
 
+	// CAS 占位：仅当 idle → thinking 成功时才继续。
+	// CAS 失败说明 agent 已被其他 goroutine 占位（thinking/speaking/...），
+	// 直接 return nil——"已被占位"是正常的去重语义，不是错误，调用方
+	// （event_scheduler 内数处 `go func(){ s.invokeAgent(...) }()`）本就
+	// 只 log error，不区分 nil/err，语义无回归。
+	//
+	// 这取代了原 line 478 的 rt.SetStatus(agent.StatusThinking)，把
+	// "检查 + 占位"合成一个原子操作，根治 line 375 前置 check 与此处
+	// SetStatus 之间的 TOCTOU 窗口（两 goroutine 可同时通过 idle 检查）。
+	// line 375 的前置 check 保留（性能优化，减少无谓 goroutine 启动），
+	// CAS 才是正确性保证。
+	if !rt.CompareAndSwapStatus(agent.StatusIdle, agent.StatusThinking) {
+		s.logger.Debug("invoke skipped: agent already busy", "agent", agentID)
+		s.logCorp(slog.LevelDebug, "invoke_skipped_busy", "agent", agentID)
+		return nil
+	}
+
+	// CAS 成功后 status 已是 thinking。若 buildContextPrompt 失败，必须
+	// 显式回滚为 idle——下方的 publishIdle defer 此时尚未注册（defer 在
+	// CAS 之后才设置），无法兜底，否则 agent 会永久卡在 thinking。
 	contextPrompt, err := s.buildContextPrompt(ctx, agentID)
 	if err != nil {
+		rt.SetStatus(agent.StatusIdle)
 		return fmt.Errorf("build context: %w", err)
 	}
 
-	rt.SetStatus(agent.StatusThinking)
 	rt.ResetToolMessageSent()
 	rt.WithCurrentRoom(s.roomID)
 	s.eventBus.Publish(Event{

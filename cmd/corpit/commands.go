@@ -468,7 +468,7 @@ func daemonize() error {
 		Dir:   "",
 		Env:   os.Environ(),
 		Files: []*os.File{os.Stdin, logFile, logFile},
-		Sys:   &syscall.SysProcAttr{Setsid: true},
+		Sys:   procSysAttr(),
 	}
 
 	proc, err := os.StartProcess(exe, childArgs, attr)

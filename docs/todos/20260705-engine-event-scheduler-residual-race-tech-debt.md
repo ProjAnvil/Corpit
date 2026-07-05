@@ -1,8 +1,8 @@
 ---
 id: "20260705-engine-event-scheduler-residual-race-tech-debt"
 title: "技术债：Engine.status 裸字段 + event_scheduler TOCTOU（残余并发隐患）"
-status: review
-assignee: qa
+status: done
+assignee: lead
 priority: P3
 created: "2026-07-05"
 updated: "2026-07-05"

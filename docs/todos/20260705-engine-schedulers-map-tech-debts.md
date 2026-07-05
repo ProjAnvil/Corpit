@@ -1,8 +1,8 @@
 ---
 id: "20260705-engine-schedulers-map-tech-debts"
 title: "技术债：engine.go 既存 map 相关隐患（QA 同族扫描发现）"
-status: review
-assignee: qa
+status: done
+assignee: lead
 priority: P3
 created: "2026-07-05"
 updated: "2026-07-05"

@@ -626,6 +626,20 @@ func (s *AutoChatScheduler) handleDirectReply(ctx context.Context, rt *agent.Run
 	s.postReplyMemoryUpdate(ctx, agentID, msg, reply)
 }
 
+// incEpisodicCounter 在 s.mu 保护下递增 agent 的 episodic 计数器，
+// 达到 20 则重置并返回 true（调用方据此在锁外触发 distillation）。
+// map 并发写会 fatal error，必须持锁——见 docs/todos/20260705-autochat-episodiccounters-map-race.md。
+func (s *AutoChatScheduler) incEpisodicCounter(agentID string) (shouldDistill bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.episodicCounters[agentID]++
+	if s.episodicCounters[agentID] >= 20 {
+		s.episodicCounters[agentID] = 0
+		return true
+	}
+	return false
+}
+
 // postReplyMemoryUpdate stores episodic memory and updates social graph after an agent replies.
 func (s *AutoChatScheduler) postReplyMemoryUpdate(ctx context.Context, agentID string, msg *repository.Message, reply string) {
 	// Update social graph
@@ -638,11 +652,12 @@ func (s *AutoChatScheduler) postReplyMemoryUpdate(ctx context.Context, agentID s
 		content := fmt.Sprintf("%s said: %s\nI replied: %s", msg.SenderID, msg.Content, reply)
 		_, _ = s.memManager.Store(ctx, agentID, memory.ScopeAgent, "episodic", content, 0.6, nil)
 
-		// Trigger distillation every 20 episodic memories
+		// Trigger distillation every 20 episodic memories.
+		// Counter increment is mutex-guarded (see incEpisodicCounter); the
+		// Distill goroutine is started AFTER the lock is released so we never
+		// hold s.mu while launching a goroutine.
 		if s.distiller != nil {
-			s.episodicCounters[agentID]++
-			if s.episodicCounters[agentID] >= 20 {
-				s.episodicCounters[agentID] = 0
+			if shouldDistill := s.incEpisodicCounter(agentID); shouldDistill {
 				go func() {
 					if _, err := s.distiller.Distill(ctx, agentID, 20); err != nil {
 						s.logger.Warn("distillation failed", "agent", agentID, "error", err)

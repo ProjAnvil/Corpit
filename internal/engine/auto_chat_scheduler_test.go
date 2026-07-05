@@ -8,6 +8,7 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
@@ -1012,4 +1013,88 @@ func TestAutoChat_DirectReply_StreamingFallback(t *testing.T) {
 	assert.GreaterOrEqual(t, len(deltas), 1, "should emit fallback delta")
 	assert.Equal(t, 1, len(streamEnds), "should emit stream.end")
 	mu.Unlock()
+}
+
+// TestAutoChat_EpisodicCounters_ConcurrentAccess_NoRace verifies that the
+// AutoChatScheduler.episodicCounters map is safe under concurrent writes.
+//
+// Each incoming room message spawns an onMessage goroutine, which fans out to
+// one evaluateAgent goroutine per room member. The reply path calls
+// postReplyMemoryUpdate, which increments episodicCounters[agentID]. With dense
+// mention-all messages, multiple evaluateAgent goroutines across different
+// messages write to the same map concurrently → Go fatal
+// "concurrent map writes" or a -race WARNING without the mutex guard.
+//
+// 本测试锁定 episodicCounters 并发安全，删除/弱化前需 lead 审批。
+// See: docs/todos/20260705-autochat-episodiccounters-map-race.md
+func TestAutoChat_EpisodicCounters_ConcurrentAccess_NoRace(t *testing.T) {
+	t.Parallel()
+	f := setupAutoChatTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	f.coordinator.Start(ctx)
+	defer f.coordinator.Stop()
+
+	// Existing tests pass nil for memManager, which skips the racy episodic
+	// block (postReplyMemoryUpdate line 637: `if s.memManager != nil`).
+	// Build a real Manager backed by the test's in-memory SQLite DB so the
+	// episodic memory store + episodicCounters write path is exercised.
+	memMgr := memory.NewManager(f.db.DB)
+
+	cfg := engine.DefaultAutoChatConfig()
+	cfg.BatchWindow = 50 * time.Millisecond
+	sched := engine.NewAutoChatScheduler(
+		f.roomID, cfg, f.chatMgr, f.registry, f.eventBus,
+		f.socialGraph, f.topicTracker, f.coordinator, memMgr, nil,
+	)
+	// Distiller with prov=nil → Distill returns immediately (distill.go:44-47),
+	// no LLM call, letting counter writes complete fast and overlap.
+	sched.SetDistiller(memory.NewDistiller(memMgr, nil))
+	sched.Start(ctx)
+	defer sched.Stop()
+
+	// Mention all 3 agents by name so each enters the REPLY_NOW perception
+	// path (mention override boosts composite to >=0.85 > ReplyNowThreshold
+	// 0.75) → generateReply → postReplyMemoryUpdate → episodicCounters write.
+	// 30 messages × 3 agents = up to 90 concurrent map writes per run.
+	rts := f.registry.List()
+	require.Len(t, rts, 3)
+	mentionAll := "@" + rts[0].Profile.Name + " @" + rts[1].Profile.Name + " @" + rts[2].Profile.Name
+
+	const msgCount = 30
+	for i := 0; i < msgCount; i++ {
+		_, err := f.chatMgr.SendMessage(ctx, f.roomID, "human",
+			mentionAll+" please coordinate on this",
+			repository.MessageTypeText)
+		require.NoError(t, err)
+	}
+
+	// Wait for at least some agent replies to flush, proving the
+	// postReplyMemoryUpdate path was exercised by concurrent goroutines.
+	require.Eventually(t, func() bool {
+		msgs, err := f.chatMgr.GetMessages(ctx, f.roomID, 500)
+		if err != nil {
+			return false
+		}
+		return len(msgs) >= msgCount+10
+	}, 5*time.Second, 100*time.Millisecond)
+
+	// Stabilization wait: let in-flight goroutines finish so -race sees any
+	// remaining concurrent access before the test exits and the scheduler
+	// is torn down.
+	time.Sleep(300 * time.Millisecond)
+
+	msgs, err := f.chatMgr.GetMessages(ctx, f.roomID, 500)
+	require.NoError(t, err)
+	agentReplies := 0
+	for _, m := range msgs {
+		if m.SenderID != "system" && m.SenderID != "human" {
+			agentReplies++
+		}
+	}
+	// Reaching this assertion without a fatal "concurrent map writes" or a
+	// -race WARNING means episodicCounters is race-free under concurrent load.
+	assert.GreaterOrEqual(t, agentReplies, 10,
+		"expected at least 10 agent replies to exercise episodicCounters write path")
 }

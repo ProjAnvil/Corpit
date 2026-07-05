@@ -3,10 +3,12 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 
 	"github.com/ProjAnvil/Corpit/internal/config"
+	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 	"gopkg.in/yaml.v3"
 )
@@ -29,11 +31,41 @@ func NewCorpManager(db *sql.DB) *CorpManager {
 	}
 }
 
-// CreateCorp creates a new corp in the database and sets up its directory structure.
+// CreateCorp creates a new corp with the default FTS5 memory engine.
+//
+// This signature is preserved for backward compatibility: existing callers
+// (tests, CLI seeds, ImportCorp) keep working without modification. The method
+// is now a thin delegate to CreateCorpWithEngine with a nil engine config,
+// which selects the default FTS5 behaviour.
 func (cm *CorpManager) CreateCorp(ctx context.Context, name, mission string) (*repository.Corp, error) {
+	return cm.CreateCorpWithEngine(ctx, name, mission, nil)
+}
+
+// CreateCorpWithEngine creates a new corp and optionally persists a memory
+// engine configuration into Corp.Config.
+//
+// When engineConfig is nil the corp is created with an empty Config string,
+// which the engine factory later interprets as "default FTS5" — this matches
+// the legacy CreateCorp behaviour byte-for-byte. When engineConfig is non-nil
+// it is JSON-encoded under the "memory_engine" key (the canonical shape
+// consumed by memory.NewMemoryEngine) and stored in Corp.Config.
+func (cm *CorpManager) CreateCorpWithEngine(ctx context.Context, name, mission string, engineConfig *memory.EngineConfig) (*repository.Corp, error) {
+	configJSON := ""
+	if engineConfig != nil {
+		wrapped := struct {
+			MemoryEngine *memory.EngineConfig `json:"memory_engine"`
+		}{MemoryEngine: engineConfig}
+		data, err := json.Marshal(wrapped)
+		if err != nil {
+			return nil, fmt.Errorf("marshal engine config: %w", err)
+		}
+		configJSON = string(data)
+	}
+
 	corp := &repository.Corp{
 		Name:    name,
 		Mission: mission,
+		Config:  configJSON,
 	}
 	if err := cm.repo.Create(ctx, corp); err != nil {
 		return nil, fmt.Errorf("create corp: %w", err)
@@ -42,7 +74,7 @@ func (cm *CorpManager) CreateCorp(ctx context.Context, name, mission string) (*r
 	if err := config.EnsureCorpDirs(name); err != nil {
 		cm.logger.Warn("failed to create corp directories", "name", name, "error", err)
 	}
-	cm.logger.Info("corp created", "id", corp.ID, "name", name)
+	cm.logger.Info("corp created", "id", corp.ID, "name", name, "has_engine_config", engineConfig != nil)
 	return corp, nil
 }
 

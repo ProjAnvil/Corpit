@@ -46,6 +46,7 @@
 | 25 | [DSN_25_langchain_engine.md](DSN_25_langchain_engine.md) | LangChain Agent Engine 接入（可切换底层 engine、AIProvider 第二实现、类型转换层、API key 加密存储复用、partner 选择机制） |
 | 26 | [DSN_26_sandbox_boundary_permission.md](DSN_26_sandbox_boundary_permission.md) | 沙箱边界驱动权限模型：三档体系(restricted/open/supervised)、SandboxEnforcer 从 deny即止改造为 deny→询问→记忆回路、绝对禁区护栏、记忆三层(L1当次/L2 SessionRule/L3 TrustedZone)、open档越界读降级审计。**含实施增量(§17)**：open 覆盖 RBAC 角色权限层 / 接线修复(bootAgent 漏传 PermissionMode + EnableSandboxEnforcement 从未置 true) / prompt 注入权限档位+反编造准则 / @ 排他群聊语义 |
 | 27 | [DSN_27_chat_orchestration_modes.md](DSN_27_chat_orchestration_modes.md) | 多 Agent 群聊 Orchestration 模式增强：房间级 ChatOrchestrationMode(freeform/sequential/concurrent/handoff/groupchat)、新建独立 OrchestrationScheduler(中心化loop + 事件扇出双路径)、SpeakerSelector + TerminationPolicy 抽象、resolveScheduler 工厂统一启动判断、chatrooms 加 orchestration_mode/config 列、DecisionRecord 加 reason/selected_by 审计字段、CreateRoomDialog 模式选择 UI。Magentic/热切换/显式 handoff 工具留二期扩展点 |
+| 28 | [DSN_28_memory_engine_pluggability.md](DSN_28_memory_engine_pluggability.md) | Memory 引擎可插拔架构：`MemoryEngine` Strategy 接口(Store/Search/SearchHierarchical/Delete/Close) + `NewMemoryEngine` Factory(按 `Corp.Config` JSON 选型)、FTS5Engine(默认/向后兼容)/ChromemEngine(chromem-go 语义检索,零CGO)/HybridEngine(RRF 融合)三种实现、EmbeddingProvider 抽象(OpenAI+Ollama)、衰减仍统一作用于 SQLite 权威层、`CreateCorpWithEngine` 新增方法保留原 `CreateCorp` 签名、引擎接线时机在 `StartWithCorpID`(而非 `NewEngine`) |
 
 ### 附录
 

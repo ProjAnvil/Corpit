@@ -1,6 +1,12 @@
 ## 4a. 记忆系统详细设计
 
 > 本章描述 Corpit 记忆系统的完整实现，包括数据模型、核心组件、集成方式和生命周期管理。
+>
+> **架构演进说明**：本章描述的 `Manager` + SQLite/FTS5 实现是当前默认（也是唯一）的记忆引擎。
+> [DSN_28_memory_engine_pluggability.md](DSN_28_memory_engine_pluggability.md) 在此基础上引入了可插拔的
+> `MemoryEngine` Strategy 接口，将本章的实现重新定位为 `FTS5Engine`（默认引擎），并新增 chromem-go
+> 语义检索引擎与混合检索能力。本章内容（数据模型、DecayManager、Distiller）保持有效，是 DSN_28
+> 中"衰减/蒸馏统一作用于 SQLite 权威层"这一设计的基础。
 
 ---
 

@@ -248,6 +248,37 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.corpName = corp.Name
 	e.corpMission = corp.Mission
 
+	// DSN_28 §4.2: rebuild the MemoryEngine from the corp's persisted config.
+	// NewEngine left a default FTS5-backed MemoryManager in place; if the corp
+	// carries a non-empty Config we now swap it for the configured engine.
+	// NewMemoryEngine never returns an error (it degrades to FTS5 on any
+	// configuration problem), so this step cannot block corp startup. We still
+	// close the previous manager's engine (a no-op for FTS5) before replacing
+	// it to keep the resource lifecycle tidy for future non-FTS5 defaults.
+	//
+	// Phase 2: we inject e.resolveProviderCredentials as the APIKeyResolver so
+	// chromem-go can reuse Corpit's encrypted provider_configs store
+	// (DSN_25) rather than reading OPENAI_API_KEY from the environment.
+	if corp.Config != "" {
+		newEngine := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
+			DB:         e.DB,
+			CorpID:     corp.ID,
+			CorpName:   corp.Name,
+			ConfigJSON: corp.Config,
+			KeyResolver: func(ctx context.Context, providerType string) (string, string, error) {
+				return e.resolveProviderCredentials(ctx, providerType, "")
+			},
+		})
+		if e.MemoryManager != nil {
+			if closeErr := e.MemoryManager.Close(); closeErr != nil {
+				e.logger.Warn("failed to close previous memory manager engine", "corp_id", corp.ID, "error", closeErr)
+			}
+		}
+		e.MemoryManager = memory.NewManagerWithEngine(newEngine, e.DB)
+		e.logger.Info("memory engine wired from corp config",
+			"corp_id", corp.ID, "engine_type", fmt.Sprintf("%T", newEngine))
+	}
+
 	// Setup provider interaction log file under corp logs dir
 	if err := config.EnsureCorpLogDir(e.corpName); err != nil {
 		e.logger.Warn("failed to create corp log dir", "error", err)

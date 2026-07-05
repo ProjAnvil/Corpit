@@ -20,17 +20,49 @@ const (
 )
 
 // Manager manages all memory operations across scopes.
+//
+// It holds two collaborators:
+//
+//   - engine: a MemoryEngine Strategy (FTS5 by default, swappable per corp via
+//     NewManagerWithEngine). The engine handles the search-semantics methods
+//     Store / Search / SearchHierarchical / Delete.
+//   - repo: a *repository.MemoryRepo bound to the authoritative SQLite layer.
+//     It serves the auxiliary, engine-agnostic methods ListByOwner / Reflect /
+//     SyncToFile, which always read directly from SQLite per DSN_28 §6.1
+//     (SQLite is the authoritative metadata layer; vector engines are
+//     search-side indexes only).
+//
+// Both collaborators share the same *sql.DB handle. This split keeps the
+// MemoryEngine interface narrow (search semantics only) while preserving the
+// exact behaviour of every legacy Manager method.
 type Manager struct {
-	repo *repository.MemoryRepo
-	db   *sql.DB
-	mu   sync.RWMutex
+	engine MemoryEngine
+	repo   *repository.MemoryRepo
+	db     *sql.DB
+	mu     sync.RWMutex
 }
 
-// NewManager creates a new memory manager.
+// NewManager creates a new memory manager backed by the default FTS5 engine.
+// This signature is preserved for backward compatibility — existing callers
+// (tests, Engine.NewEngine) keep working with no changes.
 func NewManager(db *sql.DB) *Manager {
 	return &Manager{
-		repo: repository.NewMemoryRepo(db),
-		db:   db,
+		engine: NewFTS5Engine(db),
+		repo:   repository.NewMemoryRepo(db),
+		db:     db,
+	}
+}
+
+// NewManagerWithEngine creates a memory manager backed by the given engine.
+// The engine is typically obtained from NewMemoryEngine(corpID, corp.Config).
+// The Manager takes ownership of the engine for the purposes of Close (the
+// caller should not close it independently), but does NOT take ownership of db
+// (the db handle is shared with the Engine layer and closed separately).
+func NewManagerWithEngine(engine MemoryEngine, db *sql.DB) *Manager {
+	return &Manager{
+		engine: engine,
+		repo:   repository.NewMemoryRepo(db),
+		db:     db,
 	}
 }
 
@@ -39,7 +71,7 @@ type StoreResult struct {
 	ID string `json:"id"`
 }
 
-// Store persists a new memory entry.
+// Store persists a new memory entry via the configured engine.
 func (m *Manager) Store(ctx context.Context, ownerID, scope, category, content string, importance float64, tags []string) (*StoreResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -52,10 +84,11 @@ func (m *Manager) Store(ctx context.Context, ownerID, scope, category, content s
 		Importance: importance,
 		Tags:       tags,
 	}
-	if err := m.repo.Create(ctx, mem); err != nil {
+	id, err := m.engine.Store(ctx, mem)
+	if err != nil {
 		return nil, fmt.Errorf("store memory: %w", err)
 	}
-	return &StoreResult{ID: mem.ID}, nil
+	return &StoreResult{ID: id}, nil
 }
 
 // SearchResult holds a single search hit.
@@ -76,36 +109,20 @@ func (m *Manager) Search(ctx context.Context, ownerID, scope, query string, limi
 		limit = 10
 	}
 
-	var memories []*repository.Memory
-	var err error
-
-	if query != "" {
-		memories, err = m.repo.Search(ctx, query, ownerID, scope, limit)
-		if err != nil {
-			memories, err = m.repo.ListByOwner(ctx, ownerID, scope, limit)
-			if err != nil {
-				return nil, fmt.Errorf("search memories: %w", err)
-			}
-		}
-	} else {
-		memories, err = m.repo.ListByOwner(ctx, ownerID, scope, limit)
-		if err != nil {
-			return nil, fmt.Errorf("search memories: %w", err)
-		}
+	results, err := m.engine.Search(ctx, ownerID, scope, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search memories: %w", err)
 	}
 
-	results := make([]SearchResult, 0, len(memories))
-	for _, mem := range memories {
-		results = append(results, SearchResult{
-			ID:         mem.ID,
-			Category:   mem.Category,
-			Content:    mem.Content,
-			Importance: mem.Importance,
-			Tags:       mem.Tags,
-		})
+	if results == nil {
+		results = []SearchResult{}
 	}
 
-	// Update accessed_at for returned memories (non-blocking best-effort)
+	// Update accessed_at for returned memories (non-blocking best-effort).
+	// NOTE: This pre-existing goroutine uses a bare `go` rather than errgroup.
+	// DSN_28 Phase 1 explicitly scopes out touching this line (avoiding
+	// scope creep); the engine layer and any new concurrent code follow the
+	// errgroup rule.
 	if len(results) > 0 {
 		go func() {
 			for _, r := range results {
@@ -118,14 +135,22 @@ func (m *Manager) Search(ctx context.Context, ownerID, scope, query string, limi
 	return results, nil
 }
 
-// Delete removes a memory entry by ID.
+// Delete removes a memory entry by ID via the configured engine.
 func (m *Manager) Delete(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.repo.Delete(ctx, id)
+	if err := m.engine.Delete(ctx, id); err != nil {
+		return fmt.Errorf("delete memory: %w", err)
+	}
+	return nil
 }
 
 // ListByOwner returns memories for an owner/scope, ordered by importance.
+//
+// This method reads directly from the authoritative SQLite layer rather than
+// going through the engine: the result ordering (importance DESC, created_at
+// DESC) is identical for every engine and is not affected by the search
+// strategy. Keeping it on repo preserves the legacy behaviour byte-for-byte.
 func (m *Manager) ListByOwner(ctx context.Context, ownerID, scope string, limit int) ([]*repository.Memory, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -133,6 +158,11 @@ func (m *Manager) ListByOwner(ctx context.Context, ownerID, scope string, limit 
 }
 
 // Reflect summarizes memories for a given owner on a topic.
+//
+// Reflection always reads from the authoritative SQLite layer (the LLM that
+// would summarise a result set operates on plain text and does not benefit
+// from a vector index), so this method continues to use repo.Search /
+// repo.ListByOwner directly.
 func (m *Manager) Reflect(ctx context.Context, ownerID, scope, topic string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -164,60 +194,22 @@ func (m *Manager) SearchHierarchical(ctx context.Context, agentID, deptID, corpI
 		limit = 10
 	}
 
-	type scopeEntry struct {
-		ownerID string
-		scope   string
+	results, err := m.engine.SearchHierarchical(ctx, agentID, deptID, corpID, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search hierarchical: %w", err)
 	}
-
-	scopes := []scopeEntry{
-		{ownerID: agentID, scope: ScopeAgent},
-	}
-	if deptID != "" {
-		scopes = append(scopes, scopeEntry{ownerID: deptID, scope: ScopeDepartment})
-	}
-	if corpID != "" {
-		scopes = append(scopes, scopeEntry{ownerID: corpID, scope: ScopeCorp})
-	}
-
-	perScope := limit / len(scopes)
-	if perScope < 1 {
-		perScope = 1
-	}
-
-	seen := make(map[string]bool)
-	var results []SearchResult
-
-	for _, s := range scopes {
-		hits, err := m.repo.Search(ctx, query, s.ownerID, s.scope, perScope)
-		if err != nil {
-			hits, _ = m.repo.ListByOwner(ctx, s.ownerID, s.scope, perScope)
-		}
-		for _, mem := range hits {
-			if seen[mem.ID] {
-				continue
-			}
-			seen[mem.ID] = true
-			results = append(results, SearchResult{
-				ID:         mem.ID,
-				Category:   mem.Category,
-				Content:    mem.Content,
-				Importance: mem.Importance,
-				Tags:       mem.Tags,
-			})
-		}
-		if len(results) >= limit {
-			break
-		}
-	}
-
-	if len(results) > limit {
-		results = results[:limit]
+	if results == nil {
+		results = []SearchResult{}
 	}
 	return results, nil
 }
 
 // SyncToFile writes all memories for an agent to a human-readable markdown file
 // at the given directory (typically the agent's memory/ workspace directory).
+//
+// Sync operates on the authoritative SQLite row set (all memories for an
+// owner/scope ordered by importance), not on search results, so it uses repo
+// directly and is independent of the configured engine.
 func (m *Manager) SyncToFile(ctx context.Context, ownerID, scope, memDir string) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -245,4 +237,16 @@ func (m *Manager) SyncToFile(ctx context.Context, ownerID, scope, memDir string)
 		return fmt.Errorf("create memory dir: %w", err)
 	}
 	return os.WriteFile(filepath.Join(memDir, "memories.md"), []byte(sb.String()), 0o644)
+}
+
+// Close releases the configured engine's resources. The Manager does not own
+// the *sql.DB handle (the Engine layer does), so only the engine is closed.
+// This is invoked by Engine when swapping MemoryManager for a per-corp engine
+// during StartWithCorpID (DSN_28 §4.2), to avoid leaking resources from the
+// default engine created in NewEngine.
+func (m *Manager) Close() error {
+	if m.engine == nil {
+		return nil
+	}
+	return m.engine.Close()
 }

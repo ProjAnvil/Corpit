@@ -1,7 +1,7 @@
 ---
 id: "20260705-gomod-tidy-windows-tech-debt"
 title: "技术债：go.mod windows 平台 tidy 提示（golang.org/x/sync should be direct）"
-status: pending
+status: done
 assignee: engineer
 priority: P3
 created: "2026-07-05"
@@ -28,14 +28,14 @@ QA 已核实：这是 **main 既有问题**——`git stash --include-untracked`
 
 ## 子任务
 
-- [ ] `GOOS=windows go mod tidy`（把 `golang.org/x/sync` 提为 direct 依赖）
-- [ ] `GOOS=linux go mod tidy` 与 `GOOS=darwin go mod tidy` 确认无副作用
-- [ ] 三平台 `go build ./...` + `go test ./...` 回归
+- [x] `GOOS=windows go mod tidy`（把 `golang.org/x/sync` 提为 direct 依赖）
+- [x] `GOOS=linux go mod tidy` 与 `GOOS=darwin go mod tidy` 确认无副作用
+- [x] 三平台 `go build ./...` + `go test ./...` 回归
 
 ## 验收标准
 
-- [ ] 三平台 `go mod tidy -diff` 均为空
-- [ ] 三平台 build + test 通过
+- [x] 三平台 `go mod tidy -diff` 均为空
+- [x] 三平台 build + test 通过
 
 ## 备注
 

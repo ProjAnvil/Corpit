@@ -756,6 +756,115 @@ func TestUpdateAgentSettings_ExternalSkills(t *testing.T) {
 	assert.Len(t, fetchedSkills, 2)
 }
 
+// TestUpdateAgentSettings_PermissionMode_PersistsToDB verifies the full
+// handler → repo → DB chain persists the DSN_26 permission_mode tier into the
+// agent's config JSON. This is the regression guard for the bug where the UI
+// reported "open" but the DB stored an empty/absent permission_mode, causing
+// ResolvePermissionMode("") to alias every agent to "restricted".
+func TestUpdateAgentSettings_PermissionMode_PersistsToDB(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name string
+		send string // raw JSON body sent to the handler
+		want string // expected permission_mode value persisted in DB config JSON
+	}{
+		{
+			name: "open tier persists",
+			send: `{"permission_mode":"open"}`,
+			want: "open",
+		},
+		{
+			name: "restricted tier persists",
+			send: `{"permission_mode":"restricted"}`,
+			want: "restricted",
+		},
+		{
+			name: "supervised tier persists",
+			send: `{"permission_mode":"supervised"}`,
+			want: "supervised",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupEnv(t)
+			dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+			require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+
+			// Seed an agent whose config already carries an explicit prior tier,
+			// so the "nil → keep" case below has a real value to preserve.
+			ag := &repository.Agent{
+				CorpID:   env.eng.CorpID(),
+				DeptID:   dept.ID,
+				Name:     "PermAgent-" + tc.name,
+				Role:     "Dev",
+				Level:    "IC",
+				Provider: "claude",
+				Model:    "claude-sonnet-4-20250514",
+				Status:   "idle",
+				Config:   `{"permission_mode":"restricted","personality":{"persona":"x","temperament":"balanced"},"max_turns":5}`,
+			}
+			require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
+
+			resp := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+ag.ID+"/settings", tc.send)
+			require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", tc.send)
+
+			// Read the raw config JSON straight from the DB to confirm the value
+			// was persisted (not just echoed in the DTO).
+			var cfgJSON string
+			err := env.db.QueryRowContext(ctx,
+				`SELECT config FROM agents WHERE id=?`, ag.ID).Scan(&cfgJSON)
+			require.NoError(t, err)
+
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal([]byte(cfgJSON), &raw))
+			assert.Equal(t, tc.want, raw["permission_mode"],
+				"DB config JSON = %s", cfgJSON)
+
+			// Other fields must survive the rewrite.
+			assert.Equal(t, "x", raw["personality"].(map[string]any)["persona"],
+				"persona clobbered; config JSON = %s", cfgJSON)
+		})
+	}
+}
+
+// TestUpdateAgentSettings_PermissionMode_Omitted_KeepsExistingValue confirms
+// that omitting permission_mode from the request body does NOT clear the
+// previously persisted tier (partial-update semantics).
+func TestUpdateAgentSettings_PermissionMode_Omitted_KeepsExistingValue(t *testing.T) {
+	ctx := context.Background()
+	env := setupEnv(t)
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+
+	ag := &repository.Agent{
+		CorpID:   env.eng.CorpID(),
+		DeptID:   dept.ID,
+		Name:     "PermKeep",
+		Role:     "Dev",
+		Level:    "IC",
+		Provider: "claude",
+		Model:    "claude-sonnet-4-20250514",
+		Status:   "idle",
+		Config:   `{"permission_mode":"open","personality":{"persona":"y","temperament":"balanced"},"max_turns":3}`,
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
+
+	// Update only persona; permission_mode must remain "open".
+	resp := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+ag.ID+"/settings",
+		`{"personality":{"persona":"z","temperament":"lively"}}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var cfgJSON string
+	require.NoError(t, env.db.QueryRowContext(ctx,
+		`SELECT config FROM agents WHERE id=?`, ag.ID).Scan(&cfgJSON))
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal([]byte(cfgJSON), &raw))
+	assert.Equal(t, "open", raw["permission_mode"], "permission_mode was cleared; config=%s", cfgJSON)
+	assert.Equal(t, "z", raw["personality"].(map[string]any)["persona"])
+}
+
 // --- Provider Handler Tests ---
 
 func TestListProviders_Empty(t *testing.T) {

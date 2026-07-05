@@ -22,13 +22,13 @@ type OrchestrationScheduler struct {
 	mode   ChatOrchestrationMode
 	config ChatOrchestrationConfig
 
-	chatMgr       *ChatRoomManager
-	registry      *AgentRegistry
-	eventBus      *EventBus
-	coordinator   *SpeakingCoordinator // 仅 concur/gc 用；central-loop 路径可为 nil
-	decisionRepo  *repository.DecisionRecordRepo
-	maxTurns      int
-	thinkTimeout  time.Duration
+	chatMgr      *ChatRoomManager
+	registry     *AgentRegistry
+	eventBus     *EventBus
+	coordinator  *SpeakingCoordinator // 仅 concur/gc 用；central-loop 路径可为 nil
+	decisionRepo *repository.DecisionRecordRepo
+	maxTurns     int
+	thinkTimeout time.Duration
 
 	// 中心化 loop 路径
 	termination TerminationPolicy
@@ -37,38 +37,38 @@ type OrchestrationScheduler struct {
 	selector SpeakerSelector
 
 	// 公共状态
-	turnCount      int
-	roundCount     int
+	turnCount       int
+	roundCount      int
 	consecutiveNoAt int
-	cancel         context.CancelFunc
-	done           chan struct{}
-	doneOnce       sync.Once
-	subs           []Subscription
-	mu             sync.Mutex
-	logger         *slog.Logger
-	corpLogger     *slog.Logger
+	cancel          context.CancelFunc
+	done            chan struct{}
+	doneOnce        sync.Once
+	subs            []Subscription
+	mu              sync.Mutex
+	logger          *slog.Logger
+	corpLogger      *slog.Logger
 
 	// central-loop: a lightweight subscription that refreshes the last trigger pointer
 	// without invoking agents (so user messages interrupt the chain).
-	lastUserMsgID   string
-	lastUserMsgMu   sync.Mutex
+	lastUserMsgID string
+	lastUserMsgMu sync.Mutex
 }
 
 // OrchestrationSchedulerDeps groups the dependencies required to build an OrchestrationScheduler.
 // Keeping this as a struct makes the constructor stable as new deps are added.
 type OrchestrationSchedulerDeps struct {
-	RoomID        string
-	Mode          ChatOrchestrationMode
-	Config        ChatOrchestrationConfig
-	ChatMgr       *ChatRoomManager
-	Registry      *AgentRegistry
-	EventBus      *EventBus
-	Coordinator   *SpeakingCoordinator // optional: required for concurrent / groupchat
-	DecisionRepo  *repository.DecisionRecordRepo
-	MaxTurns      int
-	ThinkTimeout  time.Duration
-	SocialGraph   *SocialGraph   // for PerceptionSelector (groupchat)
-	TopicTracker  *TopicTracker  // for PerceptionSelector (groupchat)
+	RoomID       string
+	Mode         ChatOrchestrationMode
+	Config       ChatOrchestrationConfig
+	ChatMgr      *ChatRoomManager
+	Registry     *AgentRegistry
+	EventBus     *EventBus
+	Coordinator  *SpeakingCoordinator // optional: required for concurrent / groupchat
+	DecisionRepo *repository.DecisionRecordRepo
+	MaxTurns     int
+	ThinkTimeout time.Duration
+	SocialGraph  *SocialGraph  // for PerceptionSelector (groupchat)
+	TopicTracker *TopicTracker // for PerceptionSelector (groupchat)
 }
 
 // NewOrchestrationScheduler validates mode+config, wires selector/termination by mode,
@@ -85,18 +85,18 @@ func NewOrchestrationScheduler(d OrchestrationSchedulerDeps) (*OrchestrationSche
 	}
 
 	s := &OrchestrationScheduler{
-		roomID:      d.RoomID,
-		mode:        d.Mode,
-		config:      d.Config,
-		chatMgr:     d.ChatMgr,
-		registry:    d.Registry,
-		eventBus:    d.EventBus,
-		coordinator: d.Coordinator,
+		roomID:       d.RoomID,
+		mode:         d.Mode,
+		config:       d.Config,
+		chatMgr:      d.ChatMgr,
+		registry:     d.Registry,
+		eventBus:     d.EventBus,
+		coordinator:  d.Coordinator,
 		decisionRepo: d.DecisionRepo,
-		maxTurns:    d.MaxTurns,
+		maxTurns:     d.MaxTurns,
 		thinkTimeout: d.ThinkTimeout,
-		done:        make(chan struct{}),
-		logger:      slog.With("component", "orchestration_scheduler", "room", d.RoomID, "mode", string(d.Mode)),
+		done:         make(chan struct{}),
+		logger:       slog.With("component", "orchestration_scheduler", "room", d.RoomID, "mode", string(d.Mode)),
 	}
 
 	switch d.Mode {
@@ -549,6 +549,16 @@ func (s *OrchestrationScheduler) startEventFanout(ctx context.Context) {
 	if s.coordinator != nil {
 		s.coordinator.Start(ctx)
 	}
+	// Pin CurrentRoom on every member's Runtime once, before any fanout
+	// goroutine starts. All goroutines in this scheduler share the same
+	// s.roomID, so a single pre-fanout assignment is sufficient and avoids
+	// the per-call rt.WithCurrentRoom write that would otherwise race when
+	// multiple fanout goroutines invoke the same Runtime concurrently
+	// (WithCurrentRoom mutates rt.CurrentRoom without synchronization).
+	// The go statement in the subscriber handler below establishes a
+	// happens-before edge from these writes to every fanout goroutine's
+	// reads, keeping the race detector happy.
+	s.pinRoomContextOnMembers(ctx)
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, func(e Event) {
 		if e.RoomID != s.roomID {
 			return
@@ -556,6 +566,23 @@ func (s *OrchestrationScheduler) startEventFanout(ctx context.Context) {
 		go s.onMessageFanout(ctx, e)
 	}))
 	s.logger.Info("event-fanout orchestration started")
+}
+
+// pinRoomContextOnMembers sets CurrentRoom on every current member's Runtime.
+// It is safe to call before fanout goroutines exist; after it returns, no
+// fanout-path code writes rt.CurrentRoom, so concurrent reads in rt.Chat are
+// race-free.
+func (s *OrchestrationScheduler) pinRoomContextOnMembers(ctx context.Context) {
+	members, err := s.chatMgr.ListMembers(ctx, s.roomID)
+	if err != nil {
+		s.logger.Warn("pinRoomContextOnMembers: list members failed", "error", err)
+		return
+	}
+	for _, m := range members {
+		if rt, exists := s.registry.Get(m.AgentID); exists && rt != nil {
+			rt.WithCurrentRoom(s.roomID)
+		}
+	}
 }
 
 // onMessageFanout is the per-event handler for concurrent / groupchat (DSN §4.6.2).
@@ -571,6 +598,13 @@ func (s *OrchestrationScheduler) onMessageFanout(ctx context.Context, e Event) {
 	}
 
 	// Loop guard: respect MaxTurns hard cap before fanning out.
+	// Snapshot the turn ID under the lock so recordFanoutDecision (which runs
+	// after the lock is released) does not have to read s.turnCount without
+	// synchronization — concurrent fanout goroutines increment s.turnCount
+	// under s.mu, and a bare read here would race with them. The snapshot also
+	// stabilizes the DecisionRecord EventID: each fanout goroutine uses its
+	// own snapshot value instead of a shared, racy read that may observe a
+	// value written by a sibling goroutine.
 	s.mu.Lock()
 	if s.turnCount >= s.maxTurns {
 		s.mu.Unlock()
@@ -578,6 +612,7 @@ func (s *OrchestrationScheduler) onMessageFanout(ctx context.Context, e Event) {
 		return
 	}
 	s.turnCount++
+	myTurn := s.turnCount
 	s.mu.Unlock()
 
 	room, err := s.chatMgr.GetRoom(ctx, s.roomID)
@@ -598,7 +633,7 @@ func (s *OrchestrationScheduler) onMessageFanout(ctx context.Context, e Event) {
 		reply, err := s.generateFanoutReply(ctx, sel.AgentID, msg)
 		if err != nil {
 			s.logger.Warn("agent reply failed in fanout", "agent", sel.AgentID, "error", err)
-			s.recordFanoutDecision(sel, "SILENCE", "agent error: "+err.Error())
+			s.recordFanoutDecision(sel, "SILENCE", "agent error: "+err.Error(), myTurn)
 			continue
 		}
 		// Concurrent mode forbids [PASS]; treat a PASS as silence.
@@ -608,11 +643,11 @@ func (s *OrchestrationScheduler) onMessageFanout(ctx context.Context, e Event) {
 			if s.mode == ModeConcurrent {
 				action = "SILENCE"
 			}
-			s.recordFanoutDecision(sel, action, sel.Reason)
+			s.recordFanoutDecision(sel, action, sel.Reason, myTurn)
 			continue
 		}
 		if reply == "" {
-			s.recordFanoutDecision(sel, "SILENCE", sel.Reason)
+			s.recordFanoutDecision(sel, "SILENCE", sel.Reason, myTurn)
 			continue
 		}
 		s.coordinator.Submit(&SpeakRequest{
@@ -622,17 +657,22 @@ func (s *OrchestrationScheduler) onMessageFanout(ctx context.Context, e Event) {
 			Content:   reply,
 			Score:     sel.Score,
 		})
-		s.recordFanoutDecision(sel, "REPLY", sel.Reason)
+		s.recordFanoutDecision(sel, "REPLY", sel.Reason, myTurn)
 	}
 }
 
 // generateFanoutReply builds a mode-specific prompt and invokes the agent.
+//
+// CurrentRoom is NOT set here: it was pinned once on every member Runtime by
+// startEventFanout before any goroutine started. Setting it per-call would
+// race with sibling fanout goroutines that share the same Runtime
+// (rt.CurrentRoom is a plain string field, not atomic). All goroutines use the
+// same s.roomID, so the pre-fanout assignment is correct for every call.
 func (s *OrchestrationScheduler) generateFanoutReply(ctx context.Context, agentID string, trigger *repository.Message) (string, error) {
 	rt, exists := s.registry.Get(agentID)
 	if !exists || rt == nil {
 		return "", fmt.Errorf("agent %q not registered", agentID)
 	}
-	rt.WithCurrentRoom(s.roomID)
 
 	room, err := s.chatMgr.GetRoom(ctx, s.roomID)
 	if err != nil {
@@ -664,20 +704,27 @@ func (s *OrchestrationScheduler) generateFanoutReply(ctx context.Context, agentI
 }
 
 // recordFanoutDecision writes a DecisionRecord for a fanout turn.
-func (s *OrchestrationScheduler) recordFanoutDecision(sel SelectionResult, finalAction, reason string) {
+//
+// turnID is the turn-count snapshot captured by the caller (onMessageFanout)
+// under s.mu. Passing it as a parameter avoids reading s.turnCount without the
+// lock here, which would race with concurrent fanout goroutines that increment
+// s.turnCount under s.mu. It also guarantees that every DecisionRecord written
+// by a single fanout goroutine shares a stable EventID, even if sibling
+// goroutines advance s.turnCount before this call runs.
+func (s *OrchestrationScheduler) recordFanoutDecision(sel SelectionResult, finalAction, reason string, turnID int) {
 	if s.decisionRepo == nil {
 		return
 	}
 	_ = s.decisionRepo.Create(context.Background(), &repository.DecisionRecord{
-		EventID:     fmt.Sprintf("orch-fanout-%s-%d", s.roomID, s.turnCount),
-		AgentID:     sel.AgentID,
-		RoomID:      s.roomID,
+		EventID:        fmt.Sprintf("orch-fanout-%s-%d", s.roomID, turnID),
+		AgentID:        sel.AgentID,
+		RoomID:         s.roomID,
 		CompositeScore: sel.Score,
-		Decision:    "REPLY_NOW",
-		FinalAction: finalAction,
-		Reasoning:   reason,
-		Reason:      reason,
-		SelectedBy:  s.selector.Name(),
+		Decision:       "REPLY_NOW",
+		FinalAction:    finalAction,
+		Reasoning:      reason,
+		Reason:         reason,
+		SelectedBy:     s.selector.Name(),
 	})
 }
 

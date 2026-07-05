@@ -2,7 +2,11 @@ package engine_test
 
 import (
 	"context"
+	"fmt"
 	"runtime"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -917,4 +921,103 @@ func TestOrchSequential_RespectsConfiguredAgentOrder(t *testing.T) {
 	}
 	require.NotNil(t, firstTurn)
 	assert.Equal(t, reversed[0], firstTurn.AgentID, "first turn must go to configured order[0]")
+}
+
+// TestOrchConcurrent_FanoutTurnIDNoRace exercises the concurrent fanout path with
+// multiple simultaneous user messages, each spawning its own onMessageFanout
+// goroutine. Before the fix, recordFanoutDecision read s.turnCount without
+// holding s.mu while sibling goroutines were writing it under s.mu — a strict
+// DATA RACE that the race detector flags. It also surfaced an EventID-uniqueness
+// bug: different fanout goroutines could observe the same turnCount value and
+// produce duplicate "orch-fanout-<room>-<turn>" EventIDs.
+//
+// Run with `go test -race -count=3 ./internal/engine/` to verify zero WARNING.
+func TestOrchConcurrent_FanoutTurnIDNoRace(t *testing.T) {
+	const numTriggers = 8
+	f := setupOrchTest(t, "fanout-race-reply")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	coord := newLenientCoordinator(f.chatMgr, len(f.agentIDs))
+	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
+		RoomID: f.roomID, Mode: engine.ModeConcurrent,
+		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
+		Coordinator: coord, DecisionRepo: f.decisionRepo,
+		// Each trigger increments turnCount by 1, so MaxTurns must exceed
+		// numTriggers to admit every fanout goroutine.
+		MaxTurns: numTriggers + 5,
+	})
+	require.NoError(t, err)
+	sched.Start(ctx)
+	defer sched.Stop()
+
+	// Fire numTriggers messages from concurrent goroutines to maximize the
+	// chance that multiple onMessageFanout goroutines overlap in time. Each
+	// SendMessage publishes synchronously, but the fanout subscriber wraps the
+	// event in `go s.onMessageFanout(...)`, so we get up to numTriggers
+	// concurrent fanout goroutines.
+	var wg sync.WaitGroup
+	startGate := make(chan struct{})
+	for i := 0; i < numTriggers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startGate // release all senders at once to maximize overlap
+			_, _ = f.chatMgr.SendMessage(ctx, f.roomID, "user",
+				fmt.Sprintf("concurrent-trigger-%d", idx), repository.MessageTypeText)
+		}(i)
+	}
+	close(startGate)
+	wg.Wait()
+
+	// Wait until every fanout goroutine has both incremented turnCount AND
+	// flushed its DecisionRecord to the repo. Checking len(recs) alone is not
+	// enough: 7 goroutines could write 21 records (3 per trigger) before the
+	// 8th goroutine even starts, yielding only 7 distinct turn IDs. So we poll
+	// for the number of DISTINCT turn IDs observed across all records.
+	deadline := time.Now().Add(5 * time.Second)
+	var recs []*repository.DecisionRecord
+	turnIDs := make(map[int]struct{})
+	for time.Now().Before(deadline) {
+		recs, err = f.decisionRepo.ListByRoom(ctx, f.roomID, 200)
+		require.NoError(t, err)
+		turnIDs = parseFanoutTurnIDs(t, recs)
+		if len(turnIDs) >= numTriggers {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.GreaterOrEqual(t, len(recs), numTriggers,
+		"expected at least %d decision records (one per trigger), got %d", numTriggers, len(recs))
+
+	// After the fix, each fanout goroutine captures its own turnCount snapshot
+	// under s.mu and passes it as a parameter, so the set of turn IDs must
+	// contain at least numTriggers distinct values (one per concurrent trigger).
+	// Before the fix, racy reads collapsed multiple goroutines onto the same
+	// turnCount value (by the time any goroutine called recordFanoutDecision,
+	// all siblings had already incremented turnCount), yielding only 1-2
+	// distinct turn IDs.
+	assert.GreaterOrEqual(t, len(turnIDs), numTriggers,
+		"expected at least %d distinct turn IDs across fanout records (one per trigger), got %d",
+		numTriggers, len(turnIDs))
+}
+
+// parseFanoutTurnIDs extracts the integer turn ID suffix from each record's
+// fanout EventID. Format: "orch-fanout-<roomID>-<turn>". Returns a set of
+// distinct turn IDs.
+func parseFanoutTurnIDs(t *testing.T, recs []*repository.DecisionRecord) map[int]struct{} {
+	t.Helper()
+	out := make(map[int]struct{}, len(recs))
+	for _, r := range recs {
+		idx := strings.LastIndex(r.EventID, "-")
+		if idx <= 0 {
+			continue // record may be from a non-fanout path; skip
+		}
+		turnID, perr := strconv.Atoi(r.EventID[idx+1:])
+		if perr != nil {
+			continue
+		}
+		out[turnID] = struct{}{}
+	}
+	return out
 }

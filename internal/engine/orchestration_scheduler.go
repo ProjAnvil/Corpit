@@ -161,7 +161,23 @@ func (s *OrchestrationScheduler) WithCorpLogger(l *slog.Logger) *OrchestrationSc
 }
 
 // Start dispatches to the central-loop or event-fanout path based on mode.
+//
+// Start is concurrency-safe and idempotent: calling Start on an already
+// running scheduler is a no-op (cancel is non-nil while the loop or fanout is
+// active). The s.mu mutex guards s.cancel against concurrent Start/Stop. The
+// previous design let both startCentralLoop (L221) and startEventFanout
+// (L548) write s.cancel without a lock — those writes are now centralized
+// here under s.mu, so the per-path helpers receive an already cancel-ified
+// context and no longer touch s.cancel themselves.
 func (s *OrchestrationScheduler) Start(ctx context.Context) {
+	s.mu.Lock()
+	if s.cancel != nil {
+		s.mu.Unlock()
+		return // already running — idempotent no-op
+	}
+	ctx, s.cancel = context.WithCancel(ctx)
+	s.mu.Unlock()
+
 	switch s.mode {
 	case ModeSequential, ModeHandoff:
 		s.startCentralLoop(ctx)
@@ -171,14 +187,25 @@ func (s *OrchestrationScheduler) Start(ctx context.Context) {
 }
 
 // Stop cancels the scheduler and waits for done to close.
+//
+// Stop is concurrency-safe and idempotent. The s.mu mutex is held only while
+// reading/clearing s.cancel and snapshotting s.subs; the blocking Unsubscribe,
+// coordinator.Stop and closeDoneOnce calls happen outside the lock so the
+// EventBus / coordinator mutexes can never deadlock against s.mu.
 func (s *OrchestrationScheduler) Stop() {
-	if s.cancel != nil {
-		s.cancel()
+	s.mu.Lock()
+	cancel := s.cancel
+	s.cancel = nil
+	subs := s.subs
+	s.subs = nil
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
-	for _, sub := range s.subs {
+	for _, sub := range subs {
 		s.eventBus.Unsubscribe(sub)
 	}
-	s.subs = nil
 	if s.coordinator != nil {
 		s.coordinator.Stop()
 	}
@@ -216,12 +243,14 @@ func (s *OrchestrationScheduler) RoundCount() int {
 // It does NOT subscribe to EventRoomMessage for agent invocation; instead it
 // subscribes a lightweight listener that only refreshes the last user-message
 // pointer so the chain can be interrupted by new user input.
-func (s *OrchestrationScheduler) startCentralLoop(parent context.Context) {
-	ctx, cancel := context.WithCancel(parent)
-	s.cancel = cancel
-
+//
+// ctx is already cancel-ified by Start; this helper must not assign s.cancel
+// itself (that write is centralized under s.mu in Start to avoid the bare
+// field race that previously lived on L221).
+func (s *OrchestrationScheduler) startCentralLoop(ctx context.Context) {
 	// Lightweight interrupt listener: refreshes lastUserMsgID when a NON-agent
 	// (i.e. user/system) message arrives in this room.
+	s.mu.Lock()
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, func(e Event) {
 		if e.RoomID != s.roomID {
 			return
@@ -238,6 +267,7 @@ func (s *OrchestrationScheduler) startCentralLoop(parent context.Context) {
 		s.lastUserMsgID = msg.ID
 		s.lastUserMsgMu.Unlock()
 	}))
+	s.mu.Unlock()
 
 	s.logger.Info("central-loop orchestration started")
 	go s.centralLoop(ctx)
@@ -545,7 +575,9 @@ func (s *OrchestrationScheduler) refreshLastUserMsgFromHistory(ctx context.Conte
 // ---------------------------------------------------------------------------
 
 func (s *OrchestrationScheduler) startEventFanout(ctx context.Context) {
-	ctx, s.cancel = context.WithCancel(ctx)
+	// ctx is already cancel-ified by Start; this helper must not assign
+	// s.cancel itself (that write is centralized under s.mu in Start to
+	// avoid the bare field race that previously lived on L548).
 	if s.coordinator != nil {
 		s.coordinator.Start(ctx)
 	}
@@ -561,12 +593,14 @@ func (s *OrchestrationScheduler) startEventFanout(ctx context.Context) {
 	// semantic value (covering non-speaking members) and is not a
 	// concurrency prerequisite.
 	s.pinRoomContextOnMembers(ctx)
+	s.mu.Lock()
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, func(e Event) {
 		if e.RoomID != s.roomID {
 			return
 		}
 		go s.onMessageFanout(ctx, e)
 	}))
+	s.mu.Unlock()
 	s.logger.Info("event-fanout orchestration started")
 }
 

@@ -69,31 +69,57 @@ func NewWorkCycleScheduler(engine *Engine, config WorkCycleConfig) *WorkCycleSch
 
 // Start begins the work cycle scheduler, subscribing to events and starting
 // the poll loop.
+//
+// Start is concurrency-safe and idempotent: calling Start on an already
+// running scheduler is a no-op (cancel is non-nil while the poll loop is
+// active). The wcs.mu mutex guards wcs.cancel and wcs.subs against concurrent
+// Start/Stop. The pollLoop goroutine is launched outside the lock to keep the
+// critical section short.
 func (wcs *WorkCycleScheduler) Start(ctx context.Context) {
+	wcs.mu.Lock()
+	if wcs.cancel != nil {
+		wcs.mu.Unlock()
+		return // already running — idempotent no-op
+	}
 	ctx, wcs.cancel = context.WithCancel(ctx)
 
-	// Subscribe to task assignment events for immediate dispatch.
+	// Subscribe to task assignment events for immediate dispatch (subs append
+	// guarded by wcs.mu so concurrent Stop observes a consistent snapshot).
 	wcs.subs = append(wcs.subs,
 		wcs.engine.EventBus.Subscribe(EventTaskAssigned, wcs.onTaskAssigned),
 		wcs.engine.EventBus.Subscribe(EventTaskCompleted, wcs.onTaskCompleted),
 	)
+	wcs.mu.Unlock()
 
-	// Start the periodic poll loop.
+	// Start the periodic poll loop (outside the lock).
 	go wcs.pollLoop(ctx)
 
 	wcs.logger.Info("work cycle scheduler started")
 }
 
 // Stop shuts down the work cycle scheduler.
+//
+// Stop is concurrency-safe and idempotent. The wcs.mu mutex is held only
+// while reading/clearing wcs.cancel and snapshotting wcs.subs; the blocking
+// Unsubscribe calls and the <-wcs.done wait happen outside the lock so the
+// pollLoop goroutine (which needs wcs.mu for the active-map) is never
+// blocked by Stop — otherwise pollLoop could not service its select loop and
+// <-wcs.done would hang forever.
 func (wcs *WorkCycleScheduler) Stop() {
-	for _, sub := range wcs.subs {
+	wcs.mu.Lock()
+	cancel := wcs.cancel
+	wcs.cancel = nil
+	subs := wcs.subs
+	wcs.subs = nil
+	wcs.mu.Unlock()
+
+	for _, sub := range subs {
 		wcs.engine.EventBus.Unsubscribe(sub)
 	}
-	wcs.subs = nil
-	if wcs.cancel != nil {
-		wcs.cancel()
+	if cancel != nil {
+		cancel()
 	}
-	<-wcs.done
+	<-wcs.done // wait for pollLoop to exit (outside lock to avoid deadlock)
 	wcs.logger.Info("work cycle scheduler stopped")
 }
 

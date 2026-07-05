@@ -152,10 +152,23 @@ func (s *AutoChatScheduler) logCorp(level slog.Level, msg string, args ...any) {
 }
 
 // Start begins the auto-chat scheduler, subscribing to events.
+//
+// Start is concurrency-safe and idempotent: calling Start on an already
+// running scheduler is a no-op (cancel is non-nil while the silence monitor
+// is active). The s.mu mutex guards s.cancel and s.subs against concurrent
+// Start/Stop, eliminating the data race on the bare cancel field that
+// previously existed here. The silenceMonitor goroutine is launched outside
+// the lock to keep the critical section short.
 func (s *AutoChatScheduler) Start(ctx context.Context) {
+	s.mu.Lock()
+	if s.cancel != nil {
+		s.mu.Unlock()
+		return // already running — idempotent no-op
+	}
 	ctx, s.cancel = context.WithCancel(ctx)
 
-	// Subscribe to relevant events
+	// Subscribe to relevant events (subs append guarded by s.mu so concurrent
+	// Stop observes a consistent snapshot instead of racing on the slice).
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, func(e Event) {
 		if e.RoomID == s.roomID {
 			go s.onMessage(ctx, e)
@@ -171,8 +184,9 @@ func (s *AutoChatScheduler) Start(ctx context.Context) {
 			go s.onAgentJoined(ctx, e)
 		}
 	}))
+	s.mu.Unlock()
 
-	// Start silence monitor
+	// Start silence monitor (outside the lock to keep the critical section short).
 	go s.silenceMonitor(ctx)
 
 	s.logger.Info("auto-chat scheduler started")
@@ -180,16 +194,29 @@ func (s *AutoChatScheduler) Start(ctx context.Context) {
 }
 
 // Stop shuts down the scheduler.
+//
+// Stop is concurrency-safe and idempotent. The s.mu mutex is held only while
+// reading/clearing s.cancel and snapshotting s.subs (plus the turnCount
+// snapshot for the stop log line, which would otherwise be a racy read). The
+// blocking Unsubscribe calls happen outside the lock so the EventBus mutex
+// can never deadlock against s.mu.
 func (s *AutoChatScheduler) Stop() {
-	if s.cancel != nil {
-		s.cancel()
+	s.mu.Lock()
+	cancel := s.cancel
+	s.cancel = nil
+	subs := s.subs
+	s.subs = nil
+	turnCount := s.turnCount
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
-	for _, sub := range s.subs {
+	for _, sub := range subs {
 		s.eventBus.Unsubscribe(sub)
 	}
-	s.subs = nil
 	s.logger.Info("auto-chat scheduler stopped")
-	s.logCorp(slog.LevelInfo, "stopped", "turns", s.turnCount)
+	s.logCorp(slog.LevelInfo, "stopped", "turns", turnCount)
 }
 
 // SetDistiller sets the memory distiller for L3→L4 distillation.

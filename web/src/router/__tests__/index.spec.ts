@@ -42,7 +42,7 @@ describe('router', () => {
     // top-level + settings children + redirect. Update this count when
     // adding/removing a route — the assertion guards against accidental
     // route regressions.
-    expect(router.getRoutes().length).toBe(21)
+    expect(router.getRoutes().length).toBe(22)
   })
 
   it('uses web history mode', () => {

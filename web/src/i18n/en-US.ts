@@ -31,6 +31,7 @@ export default {
     preferences: 'Preferences',
     overview: 'Overview',
     modelServices: 'Model Services',
+    memory: 'Memory Engine',
     security: 'Security',
     permissionBoundary: 'Permissions',
     skills: 'Skills',

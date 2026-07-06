@@ -408,3 +408,104 @@ export interface DecisionStats {
 export interface DecisionListResponse extends PaginatedResponse<DecisionRecord> {
   stats?: DecisionStats
 }
+
+// ---------------------------------------------------------------------------
+// Memory engine configuration (mirrors internal/memory/config.go)
+//
+// These types match the JSON shape persisted in Corp.Config under the
+// "memory_engine" key and exchanged with the five memory-engine API endpoints
+// wired in 20260706-memory-engine-config-exposure.md.
+// ---------------------------------------------------------------------------
+
+/** MemoryEngineType selects the engine implementation. Empty defaults to "fts5". */
+export type MemoryEngineType = 'fts5' | 'chromem' | 'hybrid'
+
+/** EmbeddingProvider selects the embedding backend for chromem/hybrid engines. */
+export type EmbeddingProvider = 'openai' | 'ollama'
+
+/** DistanceFunc selects the vector distance function used by chromem-go. */
+export type DistanceFunc = 'cosine' | 'euclidean' | 'dot'
+
+/**
+ * ChromemOptions mirrors memory.ChromemOptions. All fields are optional and
+ * fall back to factory defaults when omitted (empty = auto).
+ *
+ * The apiKey is intentionally absent here — it is resolved at runtime from
+ * the encrypted provider_configs table (DSN_25 KeyResolver).
+ */
+export interface ChromemOptions {
+  /** chromem-go collection name. Empty = auto "memories_<dims>". */
+  collection_name?: string
+  /** vector distance function. Empty = "cosine". */
+  distance_func?: DistanceFunc
+  /** embedding backend. Empty = "ollama". */
+  embedding_provider?: EmbeddingProvider
+  /** embedding model name. Empty = provider default. */
+  embedding_model?: string
+  /** embedding API base URL. Empty = provider default. */
+  embedding_base_url?: string
+}
+
+/** HybridOptions mirrors memory.HybridOptions (RRF fusion weights). */
+export interface HybridOptions {
+  /** FTS5 result weight in RRF scoring. Default 0.3. */
+  fts5_weight?: number
+  /** Vector result weight in RRF scoring. Default 0.7. */
+  vector_weight?: number
+}
+
+/**
+ * MemoryEngineConfig mirrors memory.EngineConfig. Persisted in Corp.Config
+ * under the "memory_engine" key. Used as the PATCH /corps/:id/memory-engine
+ * request payload (wrapped in `{ memory_engine: ... }`) and the optional
+ * field on POST /corps.
+ */
+export interface MemoryEngineConfig {
+  type?: MemoryEngineType
+  chromem_options?: ChromemOptions
+  hybrid_options?: HybridOptions
+}
+
+/** EmbeddingModelInfo is a single entry returned by POST /memory/probe-embedding-models. */
+export interface EmbeddingModelInfo {
+  /** model identifier as reported by the provider (e.g. "nomic-embed-text"). */
+  name: string
+  /** true for models known to produce embedding vectors (frontend highlights). */
+  recommended: boolean
+}
+
+/** ProbeEmbeddingModelsReq is the body of POST /memory/probe-embedding-models. */
+export interface ProbeEmbeddingModelsReq {
+  provider: EmbeddingProvider
+  base_url: string
+  api_key?: string
+}
+
+/** ProbeEmbeddingModelsResp is the success body returned by the probe endpoint. */
+export interface ProbeEmbeddingModelsResp {
+  models: EmbeddingModelInfo[]
+}
+
+/** UpdateMemoryEngineResp is returned by PATCH /corps/:id/memory-engine. */
+export interface UpdateMemoryEngineResp {
+  ok: boolean
+  corp_id: string
+  /** active engine type after reload — frontend uses this to prompt reindex */
+  engine_type: MemoryEngineType | 'fts5'
+}
+
+/**
+ * ReindexJobStatus mirrors engine.ReindexJobStatus.
+ *
+ * status transitions: running → completed | failed.
+ * - POST /corps/:id/memory/reindex returns the initial snapshot immediately.
+ * - GET /corps/:id/memory/reindex returns 404 with `{status:"no reindex job"}`
+ *   when no job has ever been started; the frontend treats 404 as "idle".
+ */
+export interface ReindexJobStatus {
+  status: 'running' | 'completed' | 'failed' | string
+  added: number
+  error?: string
+  started_at: string
+  finished_at?: string
+}

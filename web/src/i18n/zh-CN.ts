@@ -31,6 +31,7 @@ export default {
     preferences: '偏好设置',
     overview: '概览',
     modelServices: '模型服务',
+    memory: '记忆引擎',
     security: '安全',
     permissionBoundary: '权限边界',
     skills: '技能',

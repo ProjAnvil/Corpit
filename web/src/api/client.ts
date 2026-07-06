@@ -26,6 +26,11 @@ import type {
   DecisionRecordDetail,
   ChatOrchestrationMode,
   OrchestrationConfig,
+  MemoryEngineConfig,
+  ProbeEmbeddingModelsReq,
+  ProbeEmbeddingModelsResp,
+  UpdateMemoryEngineResp,
+  ReindexJobStatus,
 } from '@/types'
 
 const BASE = '/api/v1'
@@ -590,4 +595,97 @@ export function getProviderMetrics(): Promise<{ providers: Record<string, Provid
 
 export function getAgentMetrics(): Promise<{ agents: Record<string, AgentMetric> }> {
   return request<{ agents: Record<string, AgentMetric> }>('/metrics/agents')
+}
+
+// --- Memory engine configuration & reindex (20260706-memory-engine-config-exposure) ---
+//
+// Five endpoints (POST /corps is reused and already supports an optional
+// `memory_engine` payload). These functions cover PATCH/POST/GET on the
+// four dedicated routes.
+
+/**
+ * updateCorpMemoryEngine PATCHes a new memory_engine config to the corp and
+ * triggers a runtime engine reload. Returns the active engine type so the
+ * caller can prompt the user to reindex historical memories when switching
+ * to chromem/hybrid.
+ */
+export function updateCorpMemoryEngine(
+  corpId: string,
+  config: MemoryEngineConfig,
+): Promise<UpdateMemoryEngineResp> {
+  return request<UpdateMemoryEngineResp>(
+    `/corps/${encodeURIComponent(corpId)}/memory-engine`,
+    { method: 'PATCH', body: JSON.stringify({ memory_engine: config }) },
+  )
+}
+
+/**
+ * getCorpMemoryEngine reads the corp's persisted memory_engine configuration
+ * for form repopulation. The response always carries a concrete `type`
+ * (legacy corps return `{"type":"fts5"}`), so callers can bind directly to
+ * the engine radio without special-casing "no config".
+ */
+export function getCorpMemoryEngine(corpId: string): Promise<MemoryEngineConfig> {
+  return request<MemoryEngineConfig>(
+    `/corps/${encodeURIComponent(corpId)}/memory-engine`,
+  )
+}
+
+/**
+ * probeEmbeddingModels statelessly queries the given provider for available
+ * embedding models. The endpoint does not read any saved corp config — the
+ * caller passes provider + baseURL + apiKey directly so the dropdown can be
+ * populated before the user saves.
+ */
+export function probeEmbeddingModels(
+  req: ProbeEmbeddingModelsReq,
+): Promise<ProbeEmbeddingModelsResp> {
+  return request<ProbeEmbeddingModelsResp>('/memory/probe-embedding-models', {
+    method: 'POST',
+    body: JSON.stringify(req),
+  })
+}
+
+/**
+ * startReindex triggers an asynchronous reindex of the corp's memories into
+ * the vector index. Returns the job status immediately — the actual reindex
+ * runs in the background. Calling again while a job is running returns the
+ * existing job's status (no duplicate).
+ */
+export function startReindex(
+  corpId: string,
+  opts?: { owner_id?: string; scope?: string },
+): Promise<ReindexJobStatus> {
+  const body: Record<string, string> = {}
+  if (opts?.owner_id) body.owner_id = opts.owner_id
+  if (opts?.scope) body.scope = opts.scope
+  return request<ReindexJobStatus>(
+    `/corps/${encodeURIComponent(corpId)}/memory/reindex`,
+    { method: 'POST', body: JSON.stringify(body) },
+  )
+}
+
+/**
+ * getReindexStatus polls the most recent or currently running reindex job.
+ *
+ * Returns `{status: 'idle'}` when no reindex has ever been started — the
+ * backend responds 404 with `{status: 'no reindex job'}`, which we coerce
+ * into an idle snapshot so callers don't have to special-case the rejection.
+ */
+export async function getReindexStatus(
+  corpId: string,
+): Promise<ReindexJobStatus> {
+  const res = await fetch(
+    `${BASE}/corps/${encodeURIComponent(corpId)}/memory/reindex`,
+    { headers: { 'Content-Type': 'application/json' } },
+  )
+  if (res.status === 404) {
+    // No job has ever been started for this corp.
+    return { status: 'idle', added: 0, started_at: '' }
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(body?.error?.message ?? `HTTP ${res.status}`)
+  }
+  return res.json()
 }

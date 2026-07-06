@@ -158,6 +158,80 @@ func TestMemoryRepo_CRUD_And_Search(t *testing.T) {
 	assert.Len(t, mems, 0)
 }
 
+// TestMemoryRepo_ListAllPaged verifies the paginated "scan all" query used by
+// ChromemEngine.Reindex: it returns memories regardless of owner_id/scope and
+// pages by id-offset so the union of all pages equals the full table.
+func TestMemoryRepo_ListAllPaged(t *testing.T) {
+	db := setupTestDB(t)
+	repo := repository.NewMemoryRepo(db.DB)
+	ctx := context.Background()
+
+	// Seed 5 memories across 2 owners (none with empty owner_id/scope).
+	for i := range 5 {
+		owner := "owner-A"
+		if i%2 == 0 {
+			owner = "owner-B"
+		}
+		require.NoError(t, repo.Create(ctx, &repository.Memory{
+			OwnerID: owner, Scope: "agent",
+			Category: "fact", Content: "c" + string(rune('a'+i)), Importance: 0.5,
+		}))
+	}
+
+	// Page size 2 → pages of 2, 2, 1.
+	var collected []*repository.Memory
+	for offset := 0; ; offset += 2 {
+		page, err := repo.ListAllPaged(ctx, offset, 2)
+		require.NoError(t, err)
+		collected = append(collected, page...)
+		if len(page) < 2 {
+			break
+		}
+	}
+	assert.Len(t, collected, 5, "union of all pages must equal the full table")
+
+	// No owner_id=''/scope='' matches exist, yet all rows are returned — this
+	// is the property that distinguishes ListAllPaged from ListByOwner("","").
+	for _, m := range collected {
+		assert.NotEmpty(t, m.OwnerID)
+		assert.Equal(t, "agent", m.Scope)
+	}
+}
+
+// TestMemoryRepo_ListByOwnerPaged verifies the owner-filtered paginated query
+// pages correctly and ignores memories belonging to other owners.
+func TestMemoryRepo_ListByOwnerPaged(t *testing.T) {
+	db := setupTestDB(t)
+	repo := repository.NewMemoryRepo(db.DB)
+	ctx := context.Background()
+
+	for i := range 5 {
+		owner := "owner-A"
+		if i >= 3 {
+			owner = "owner-B"
+		}
+		require.NoError(t, repo.Create(ctx, &repository.Memory{
+			OwnerID: owner, Scope: "agent",
+			Category: "fact", Content: "c" + string(rune('a'+i)), Importance: 0.5,
+		}))
+	}
+
+	// owner-A has 3 memories; page size 2 → pages of 2, 1.
+	page1, err := repo.ListByOwnerPaged(ctx, "owner-A", "agent", 0, 2)
+	require.NoError(t, err)
+	assert.Len(t, page1, 2)
+	page2, err := repo.ListByOwnerPaged(ctx, "owner-A", "agent", 2, 2)
+	require.NoError(t, err)
+	assert.Len(t, page2, 1)
+	page3, err := repo.ListByOwnerPaged(ctx, "owner-A", "agent", 4, 2)
+	require.NoError(t, err)
+	assert.Empty(t, page3, "past the end must return an empty page")
+
+	for _, m := range append(append([]*repository.Memory{}, page1...), page2...) {
+		assert.Equal(t, "owner-A", m.OwnerID)
+	}
+}
+
 func TestProviderConfigRepo_CRUD(t *testing.T) {
 	db := setupTestDB(t)
 	repo := repository.NewProviderConfigRepo(db.DB)

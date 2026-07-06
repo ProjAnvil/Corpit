@@ -268,52 +268,81 @@ func (e *ChromemEngine) Close() error { return nil }
 // adds them. Use it after switching a corp's engine from FTS5 to chromem, or
 // to recover from a period of embedding-backend outage.
 //
-// Only memories for the given owner/scope are scanned, to keep the operation
-// bounded for large corps. Pass ownerID="" with scope="" to scan everything
-// (caller is responsible for allocating a generous limit). The returned count
-// is the number of memories newly added to the vector index.
+// When ownerID and scope are BOTH empty, Reindex scans EVERY memory in the
+// table (the "scan all" path, used by the UI reindex button and the default
+// POST /corps/:id/memory/reindex with no body). Otherwise it scans only
+// memories whose owner_id and scope columns exactly equal the arguments.
+//
+// Scanning is paginated (pageSize memories per SQL round-trip) so corps with
+// more memories than a single batch are fully covered — the previous
+// implementation issued one LIMIT 500 query and silently dropped everything
+// past row 500.
+//
+// The returned count is the number of memories newly added to the vector
+// index (already-indexed memories are skipped).
 //
 // Reindex does NOT delete vector entries whose SQLite row was removed —
 // chromem-go's Delete is by ID, and the orphaned entries are already
 // filtered out at Search time by the repo.GetByID lookup.
 func (e *ChromemEngine) Reindex(ctx context.Context, ownerID, scope string) (int, error) {
-	// Load all matching memories from SQLite.
-	const batchSize = 500
-	memories, err := e.repo.ListByOwner(ctx, ownerID, scope, batchSize)
-	if err != nil {
-		return 0, fmt.Errorf("chromem reindex: list sqlite: %w", err)
-	}
+	const pageSize = 500
+	scanAll := ownerID == "" && scope == ""
 
 	added := 0
-	for _, mem := range memories {
-		// Skip if already indexed.
-		if _, err := e.collection.GetByID(ctx, mem.ID); err == nil {
-			continue
+	offset := 0
+	for {
+		// Load the next page of memories from SQLite. The "scan all" path
+		// uses ListAllPaged (no owner/scope filter) so it visits every row;
+		// the filtered path uses ListByOwnerPaged for a specific owner/scope.
+		var (
+			memories []*repository.Memory
+			err      error
+		)
+		if scanAll {
+			memories, err = e.repo.ListAllPaged(ctx, offset, pageSize)
+		} else {
+			memories, err = e.repo.ListByOwnerPaged(ctx, ownerID, scope, offset, pageSize)
+		}
+		if err != nil {
+			return added, fmt.Errorf("chromem reindex: list sqlite: %w", err)
 		}
 
-		embedding, err := e.embedder.Embed(ctx, mem.Content)
-		if err != nil {
-			slog.Warn("chromem reindex: embedding failed; skipping memory",
-				"corp_id", e.corpID, "memory_id", mem.ID, "error", err)
-			continue
+		for _, mem := range memories {
+			// Skip if already indexed.
+			if _, err := e.collection.GetByID(ctx, mem.ID); err == nil {
+				continue
+			}
+
+			embedding, err := e.embedder.Embed(ctx, mem.Content)
+			if err != nil {
+				slog.Warn("chromem reindex: embedding failed; skipping memory",
+					"corp_id", e.corpID, "memory_id", mem.ID, "error", err)
+				continue
+			}
+			doc := chromem.Document{
+				ID:        mem.ID,
+				Content:   mem.Content,
+				Embedding: embedding,
+				Metadata: map[string]string{
+					"category":   mem.Category,
+					"owner_id":   mem.OwnerID,
+					"scope":      mem.Scope,
+					"importance": fmt.Sprintf("%v", mem.Importance),
+				},
+			}
+			if err := e.collection.AddDocument(ctx, doc); err != nil {
+				slog.Warn("chromem reindex: add document failed; skipping memory",
+					"corp_id", e.corpID, "memory_id", mem.ID, "error", err)
+				continue
+			}
+			added++
 		}
-		doc := chromem.Document{
-			ID:        mem.ID,
-			Content:   mem.Content,
-			Embedding: embedding,
-			Metadata: map[string]string{
-				"category":   mem.Category,
-				"owner_id":   mem.OwnerID,
-				"scope":      mem.Scope,
-				"importance": fmt.Sprintf("%v", mem.Importance),
-			},
+
+		// Few than pageSize rows means we have exhausted the table.
+		if len(memories) < pageSize {
+			break
 		}
-		if err := e.collection.AddDocument(ctx, doc); err != nil {
-			slog.Warn("chromem reindex: add document failed; skipping memory",
-				"corp_id", e.corpID, "memory_id", mem.ID, "error", err)
-			continue
-		}
-		added++
+		offset += pageSize
 	}
 	if added > 0 {
 		slog.Info("chromem reindex: added memories to vector index",

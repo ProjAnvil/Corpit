@@ -78,6 +78,47 @@ func (r *MemoryRepo) ListByOwner(ctx context.Context, ownerID, scope string, lim
 	return scanMemories(rows)
 }
 
+// ListAllPaged returns up to limit memories starting at offset, ordered by id
+// for stable pagination. It applies no owner/scope filter, so callers can page
+// through the entire memories table regardless of how owner_id/scope columns
+// are populated. This is the "scan all" path used by ChromemEngine.Reindex
+// when the caller passes empty ownerID and scope.
+//
+// The id-based ordering (rather than importance DESC) is deliberate: it makes
+// the offset stable across pages even when concurrent Store/Delete operations
+// change row importance between page fetches. Reindex only needs to visit each
+// row once, so ordering does not affect correctness.
+func (r *MemoryRepo) ListAllPaged(ctx context.Context, offset, limit int) ([]*Memory, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, scope, owner_id, category, content, importance, COALESCE(tags,'[]'), created_at, accessed_at, expires_at
+		 FROM memories ORDER BY id LIMIT ? OFFSET ?`,
+		limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("list all memories paged: %w", err)
+	}
+	defer rows.Close()
+	return scanMemories(rows)
+}
+
+// ListByOwnerPaged returns up to limit memories for the given owner/scope
+// starting at offset, ordered by id for stable pagination. This is the
+// owner-filtered counterpart to ListAllPaged, used by ChromemEngine.Reindex
+// when the caller wants to reindex a specific owner/scope slice.
+//
+// ownerID and scope are matched with exact equality (NOT the empty-means-all
+// semantics); callers who want "all" must use ListAllPaged instead.
+func (r *MemoryRepo) ListByOwnerPaged(ctx context.Context, ownerID, scope string, offset, limit int) ([]*Memory, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, scope, owner_id, category, content, importance, COALESCE(tags,'[]'), created_at, accessed_at, expires_at
+		 FROM memories WHERE owner_id = ? AND scope = ? ORDER BY id LIMIT ? OFFSET ?`,
+		ownerID, scope, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("list memories by owner paged: %w", err)
+	}
+	defer rows.Close()
+	return scanMemories(rows)
+}
+
 // Search uses FTS5 full-text search against the memories table.
 func (r *MemoryRepo) Search(ctx context.Context, query, ownerID, scope string, limit int) ([]*Memory, error) {
 	rows, err := r.db.QueryContext(ctx,

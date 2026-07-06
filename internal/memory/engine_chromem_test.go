@@ -3,6 +3,7 @@ package memory_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/ProjAnvil/Corpit/internal/memory"
@@ -201,6 +202,123 @@ func TestChromemEngine_ReindexBackfillsMissing(t *testing.T) {
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, len(hits), 1)
 	assert.Contains(t, hits[0].Content, "backfill")
+}
+
+// TestChromemEngine_ReindexScanAllBackfillsAcrossOwners reproduces the bug
+// where Reindex(ctx, "", "") — the "scan all" path used by the UI's reindex
+// button — indexed zero memories because ListByOwner translated the empty
+// owner_id/scope into WHERE owner_id=” AND scope=”, which matches nothing
+// (real memories carry non-empty owner_id and scope).
+//
+// This test seeds SQLite with memories under several distinct owners (mirrors
+// the Corpit IT corp data), then calls Reindex with empty owner/scope and
+// asserts that ALL of them land in the vector index.
+func TestChromemEngine_ReindexScanAllBackfillsAcrossOwners(t *testing.T) {
+	t.Setenv("CORPIT_HOME", t.TempDir())
+	sdb, err := storage.OpenMemory()
+	require.NoError(t, err)
+	require.NoError(t, storage.Migrate(sdb.DB))
+	defer sdb.Close()
+
+	embedder := newFakeEmbedder([]string{"alpha", "beta", "gamma", "delta", "epsilon", "zeta"})
+	engine, err := memory.NewChromemEngine(sdb.DB, "corp-scan", "ScanCorp",
+		memory.ChromemOptions{CollectionName: "test_scanall"}, embedder)
+	require.NoError(t, err)
+	defer engine.Close()
+
+	ctx := context.Background()
+
+	// Seed 6 memories directly into SQLite under 3 distinct owners (simulates
+	// pre-existing FTS5-era data that predates a chromem/hybrid engine switch).
+	// None of them have owner_id='' or scope=''.
+	directRepo := repository.NewMemoryRepo(sdb.DB)
+	owners := []string{"owner-A", "owner-B", "owner-C"}
+	contents := []string{
+		"alpha fact", "beta fact", "gamma fact",
+		"delta fact", "epsilon fact", "zeta fact",
+	}
+	const total = 6
+	for i := range total {
+		require.NoError(t, directRepo.Create(ctx, &repository.Memory{
+			OwnerID:    owners[i%len(owners)],
+			Scope:      memory.ScopeAgent,
+			Category:   "fact",
+			Content:    contents[i],
+			Importance: 0.5,
+		}))
+	}
+
+	// Reindex with empty owner/scope = "scan all" (the UI reindex-button path).
+	added, err := engine.Reindex(ctx, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, total, added,
+		"Reindex(owner=\"\", scope=\"\") must backfill ALL memories across owners, "+
+			"not just those with empty owner_id/scope columns")
+
+	// Idempotent: a second pass finds nothing missing.
+	addedAgain, err := engine.Reindex(ctx, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, 0, addedAgain, "second Reindex must be a no-op")
+
+	// Each owner's memory is now searchable via semantic query.
+	for _, owner := range owners {
+		hits, err := engine.Search(ctx, owner, memory.ScopeAgent,
+			[]string{"alpha", "beta", "gamma", "delta", "epsilon", "zeta"}[0], 5)
+		require.NoError(t, err)
+		assert.NotEmpty(t, hits, "owner %s must have at least one indexed memory", owner)
+	}
+}
+
+// TestChromemEngine_ReindexPaginatesBeyondBatchSize guards against the latent
+// "hard LIMIT 500 with no pagination loop" bug: a corp with more memories than
+// the page size must have ALL of them backfilled, not just the first page.
+// We use an artificial reindex page size via the total-count assertion (the
+// page size is an unexported const, so we drive it by volume: 501 > 500).
+func TestChromemEngine_ReindexPaginatesBeyondBatchSize(t *testing.T) {
+	t.Setenv("CORPIT_HOME", t.TempDir())
+	sdb, err := storage.OpenMemory()
+	require.NoError(t, err)
+	require.NoError(t, storage.Migrate(sdb.DB))
+	defer sdb.Close()
+
+	// Vocab large enough that every memory gets a unique token so the fake
+	// embedder never returns a zero vector (which chromem-go rejects).
+	vocab := make([]string, 600)
+	for i := range vocab {
+		vocab[i] = fmt.Sprintf("tok%d", i)
+	}
+	embedder := newFakeEmbedder(vocab)
+	engine, err := memory.NewChromemEngine(sdb.DB, "corp-page", "PageCorp",
+		memory.ChromemOptions{CollectionName: "test_paginate"}, embedder)
+	require.NoError(t, err)
+	defer engine.Close()
+
+	ctx := context.Background()
+
+	// Seed 503 memories (> 500 page boundary) under a single owner/scope.
+	const total = 503
+	directRepo := repository.NewMemoryRepo(sdb.DB)
+	for i := range total {
+		require.NoError(t, directRepo.Create(ctx, &repository.Memory{
+			OwnerID:    "owner-page",
+			Scope:      memory.ScopeAgent,
+			Category:   "fact",
+			Content:    vocab[i],
+			Importance: 0.5,
+		}))
+	}
+
+	// Reindex the specific owner/scope — must page through all 503.
+	added, err := engine.Reindex(ctx, "owner-page", memory.ScopeAgent)
+	require.NoError(t, err)
+	assert.Equal(t, total, added,
+		"Reindex must paginate beyond the batch size; expected all %d indexed, got %d",
+		total, added)
+
+	// Idempotent second pass.
+	addedAgain, err := engine.Reindex(ctx, "owner-page", memory.ScopeAgent)
+	require.NoError(t, err)
+	assert.Equal(t, 0, addedAgain)
 }
 
 // TestNewMemoryEngineWithDeps_ChromemOllama verifies that the bare factory

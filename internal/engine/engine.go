@@ -107,18 +107,18 @@ type Engine struct {
 	// TaskOrchestrator manages complex task decomposition, team assembly, and execution.
 	TaskOrchestrator *TaskOrchestrator
 
-	schedMu          sync.RWMutex
-	schedulers       map[string]*RoomScheduler
-	edSchedulers     map[string]*EventDrivenScheduler   // event-driven schedulers
-	acSchedulers     map[string]*AutoChatScheduler      // auto group-chat schedulers
-	orchSchedulers   map[string]*OrchestrationScheduler // DSN_27: non-freeform modes
-	corpID           string
-	corpName         string
-	corpMission      string
+	schedMu        sync.RWMutex
+	schedulers     map[string]*RoomScheduler
+	edSchedulers   map[string]*EventDrivenScheduler   // event-driven schedulers
+	acSchedulers   map[string]*AutoChatScheduler      // auto group-chat schedulers
+	orchSchedulers map[string]*OrchestrationScheduler // DSN_27: non-freeform modes
+	corpID         string
+	corpName       string
+	corpMission    string
 	// status atomic.Value stores EngineStatus; concurrency-safe.
 	// 与 agent.Runtime.status 同模式（atomic.Value + string enum）。
 	// 零值未 Store 前 Load 会 panic，NewEngine 必须在 return 前 Store 一次。
-	status atomic.Value // stores EngineStatus
+	status           atomic.Value // stores EngineStatus
 	logger           *slog.Logger
 	providerLogger   *slog.Logger
 	agentLogger      *slog.Logger // corp-level agent activity log
@@ -134,6 +134,10 @@ type Engine struct {
 
 	// MetricsCollector aggregates provider and agent performance metrics.
 	MetricsCollector *provider.MetricsCollector
+
+	// reindexMu guards reindexJob. The mutex is zero-value-ready.
+	reindexMu  sync.Mutex
+	reindexJob *reindexJob // current or most-recent async reindex job
 }
 
 // NewEngine creates a new Corp Engine, initializing all sub-modules.
@@ -257,33 +261,19 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 
 	// DSN_28 §4.2: rebuild the MemoryEngine from the corp's persisted config.
 	// NewEngine left a default FTS5-backed MemoryManager in place; if the corp
-	// carries a non-empty Config we now swap it for the configured engine.
-	// NewMemoryEngine never returns an error (it degrades to FTS5 on any
-	// configuration problem), so this step cannot block corp startup. We still
-	// close the previous manager's engine (a no-op for FTS5) before replacing
-	// it to keep the resource lifecycle tidy for future non-FTS5 defaults.
-	//
-	// Phase 2: we inject e.resolveProviderCredentials as the APIKeyResolver so
-	// chromem-go can reuse Corpit's encrypted provider_configs store
-	// (DSN_25) rather than reading OPENAI_API_KEY from the environment.
+	// carries a non-empty Config we now swap it for the configured engine via
+	// ReloadMemoryEngine — the same method used by the runtime PATCH path so
+	// the swap is serialized with concurrent Store/Search under the Manager's
+	// write lock.
 	if corp.Config != "" {
-		newEngine := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
-			DB:         e.DB,
-			CorpID:     corp.ID,
-			CorpName:   corp.Name,
-			ConfigJSON: corp.Config,
-			KeyResolver: func(ctx context.Context, providerType string) (string, string, error) {
-				return e.resolveProviderCredentials(ctx, providerType, "")
-			},
-		})
-		if e.MemoryManager != nil {
-			if closeErr := e.MemoryManager.Close(); closeErr != nil {
-				e.logger.Warn("failed to close previous memory manager engine", "corp_id", corp.ID, "error", closeErr)
-			}
+		if err := e.ReloadMemoryEngine(ctx, corp.ID); err != nil {
+			// ReloadMemoryEngine degrades to FTS5 on any config problem
+			// (NewMemoryEngineWithDeps never errors), so an error here means
+			// the corp lookup itself failed — log and continue with the
+			// default FTS5 Manager from NewEngine.
+			e.logger.Warn("failed to reload memory engine; continuing with default FTS5",
+				"corp_id", corp.ID, "error", err)
 		}
-		e.MemoryManager = memory.NewManagerWithEngine(newEngine, e.DB)
-		e.logger.Info("memory engine wired from corp config",
-			"corp_id", corp.ID, "engine_type", fmt.Sprintf("%T", newEngine))
 	}
 
 	// Setup provider interaction log file under corp logs dir
@@ -1092,6 +1082,49 @@ func (e *Engine) CorpID() string {
 // SetCorpID switches the active corp. Use with caution: agents won't reload automatically.
 func (e *Engine) SetCorpID(id string) {
 	e.corpID = id
+}
+
+// ReloadMemoryEngine rebuilds the MemoryEngine from the corp's persisted config
+// and atomically swaps it into the MemoryManager via Manager.ReplaceEngine.
+//
+// This is the single entry point for both startup-time wiring (StartWithCorpID)
+// and runtime hot-swap (PATCH /corps/:id/memory-engine). The swap is serialized
+// with concurrent Store/Search/Delete under the Manager's write lock, so no
+// data race can occur even when agents are actively using memory while the
+// engine is replaced.
+//
+// NewMemoryEngineWithDeps never returns an error (it degrades to FTS5 on any
+// config problem), so the only error paths are corp-lookup failures or a nil
+// MemoryManager (which would indicate a construction-order bug).
+func (e *Engine) ReloadMemoryEngine(ctx context.Context, corpID string) error {
+	corp, err := e.CorpManager.GetCorp(ctx, corpID)
+	if err != nil {
+		return fmt.Errorf("get corp %s for memory reload: %w", corpID, err)
+	}
+
+	newEngine := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
+		DB:         e.DB,
+		CorpID:     corp.ID,
+		CorpName:   corp.Name,
+		ConfigJSON: corp.Config,
+		KeyResolver: func(ctx context.Context, providerType string) (string, string, error) {
+			return e.resolveProviderCredentials(ctx, providerType, "")
+		},
+	})
+
+	if e.MemoryManager == nil {
+		// Defensive: NewEngine always creates a Manager, so this only triggers
+		// in tests that construct a bare Engine. Create one now.
+		e.MemoryManager = memory.NewManagerWithEngine(newEngine, e.DB)
+	} else {
+		if err := e.MemoryManager.ReplaceEngine(newEngine); err != nil {
+			return fmt.Errorf("replace memory engine: %w", err)
+		}
+	}
+
+	e.logger.Info("memory engine reloaded",
+		"corp_id", corp.ID, "engine_type", fmt.Sprintf("%T", newEngine))
+	return nil
 }
 
 // InitManagers initializes ChatRoomManager, TaskManager, and other managers

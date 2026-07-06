@@ -14,6 +14,7 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -927,8 +928,9 @@ func (h *Handler) ListLogs(c fiber.Ctx) error {
 // ---------------------------------------------------------------------------
 
 type createCorpReq struct {
-	Name    string `json:"name"`
-	Mission string `json:"mission"`
+	Name         string               `json:"name"`
+	Mission      string               `json:"mission"`
+	MemoryEngine *memory.EngineConfig `json:"memory_engine,omitempty"`
 }
 
 // CreateCorp creates a new corp.
@@ -941,11 +943,8 @@ func (h *Handler) CreateCorp(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "name is required")
 	}
 	ctx := c.Context()
-	corp := &repository.Corp{
-		Name:    req.Name,
-		Mission: req.Mission,
-	}
-	if err := h.eng.CorpManager.CreateCorpRecord(ctx, corp); err != nil {
+	corp, err := h.eng.CorpManager.CreateCorpWithEngine(ctx, req.Name, req.Mission, req.MemoryEngine)
+	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 	return c.Status(fiber.StatusCreated).JSON(corpDTO{

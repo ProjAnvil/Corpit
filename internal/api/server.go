@@ -130,6 +130,12 @@ func (s *Server) setupRoutes() {
 	api.Get("/agents/:id/memories", h.ListAgentMemories)
 	api.Get("/corp/memories", h.ListCorpMemories)
 
+	// Memory engine configuration & reindex
+	api.Patch("/corps/:id/memory-engine", h.UpdateCorpMemoryEngine)
+	api.Post("/corps/:id/memory/reindex", h.ReindexCorpMemory)
+	api.Get("/corps/:id/memory/reindex", h.GetReindexStatus)
+	api.Post("/memory/probe-embedding-models", h.ProbeEmbeddingModels)
+
 	// Audit
 	api.Get("/logs", h.ListLogs)
 

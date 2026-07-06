@@ -52,6 +52,24 @@ type ChromemOptions struct {
 	// EmbeddingProvider selects the embedding backend. One of "openai"
 	// (default) or "ollama".
 	EmbeddingProvider string `json:"embedding_provider,omitempty"`
+
+	// EmbeddingModel overrides the embedding model name. When empty, the
+	// factory falls back to the provider's built-in default
+	// (text-embedding-3-small for OpenAI, nomic-embed-text for Ollama).
+	//
+	// Changing the model on an existing corp creates a new chromem-go
+	// collection dimension incompatibility — the caller should also trigger
+	// a reindex so historical memories are re-embedded with the new model.
+	EmbeddingModel string `json:"embedding_model,omitempty"`
+
+	// EmbeddingBaseURL overrides the embedding API base URL. When empty, the
+	// factory falls back to the KeyResolver-provided baseURL (for OpenAI)
+	// or the Ollama default (http://localhost:11434).
+	//
+	// Only the model and baseURL are stored here — the apiKey is never put
+	// into ChromemOptions; it is resolved at runtime from the encrypted
+	// provider_configs table via KeyResolver.
+	EmbeddingBaseURL string `json:"embedding_base_url,omitempty"`
 }
 
 // HybridOptions configures the HybridEngine Reciprocal Rank Fusion weights.

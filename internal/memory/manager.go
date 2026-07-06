@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -237,6 +238,73 @@ func (m *Manager) SyncToFile(ctx context.Context, ownerID, scope, memDir string)
 		return fmt.Errorf("create memory dir: %w", err)
 	}
 	return os.WriteFile(filepath.Join(memDir, "memories.md"), []byte(sb.String()), 0o644)
+}
+
+// ReplaceEngine atomically swaps the configured MemoryEngine, closing the old
+// one. It acquires the Manager's write lock so the swap is serialized with any
+// in-flight Store / Search / Delete: those operations complete on the old
+// engine before Close is called, and subsequent operations see the new engine.
+//
+// The old engine's Close error is logged but does NOT prevent the swap — by
+// the time Close runs the new engine is already in the engine field, so
+// returning an error would mislead the caller into thinking the swap failed.
+// For both FTS5Engine and ChromemEngine Close is a no-op today, so this path
+// is purely defensive.
+//
+// This method is the runtime-safe path used by Engine.ReloadMemoryEngine.
+// The startup-time path in StartWithCorpID may replace the entire
+// *MemoryManager pointer instead because no concurrent operations are in
+// flight during boot.
+func (m *Manager) ReplaceEngine(newEngine MemoryEngine) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	old := m.engine
+	m.engine = newEngine
+
+	if old != nil {
+		if err := old.Close(); err != nil {
+			slog.Warn("memory manager: close old engine during swap failed",
+				"error", err)
+		}
+	}
+	return nil
+}
+
+// Reindex rebuilds the auxiliary search index from the authoritative SQLite
+// data. It delegates to the current engine's Reindex method when the engine
+// implements the Reindexer interface (ChromemEngine and HybridEngine do;
+// FTS5Engine does not).
+//
+// The Manager's read lock is released before the potentially long-running
+// Reindex call so concurrent Store operations are not blocked. This is safe
+// because:
+//
+//   - SQLite and chromem-go are individually thread-safe.
+//   - If ReplaceEngine swaps the engine while Reindex is running, Reindex
+//     continues on the old engine. ChromemEngine.Close is a no-op, so the old
+//     engine's collection remains valid. Documents added to the old collection
+//     are harmless; the new engine would need its own Reindex.
+//
+// Returns an error when the current engine does not implement Reindexer.
+func (m *Manager) Reindex(ctx context.Context, ownerID, scope string) (int, error) {
+	m.mu.RLock()
+	engine := m.engine
+	m.mu.RUnlock()
+
+	r, ok := engine.(Reindexer)
+	if !ok {
+		return 0, fmt.Errorf("current engine (%T) does not support reindex", engine)
+	}
+	return r.Reindex(ctx, ownerID, scope)
+}
+
+// EngineForTest returns the current engine. Exported for test assertions only;
+// not part of any public interface contract.
+func (m *Manager) EngineForTest() MemoryEngine {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.engine
 }
 
 // Close releases the configured engine's resources. The Manager does not own

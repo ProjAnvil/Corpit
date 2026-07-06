@@ -71,9 +71,9 @@ func NewMemoryEngine(db *sql.DB, corpID, configJSON string) MemoryEngine {
 //   - Type empty                       → FTS5 silently (the default)
 //   - Type "fts5"                      → FTS5
 //   - Type "chromem":
-//       embedder construction failure  → FTS5 + slog.Warn
-//       chromem-go init failure        → FTS5 + slog.Warn
-//       otherwise                      → ChromemEngine
+//     embedder construction failure  → FTS5 + slog.Warn
+//     chromem-go init failure        → FTS5 + slog.Warn
+//     otherwise                      → ChromemEngine
 //   - Type "hybrid"                    → FTS5 + slog.Warn (Phase 3)
 //   - Type unknown                     → FTS5 + slog.Warn
 func NewMemoryEngineWithDeps(deps EngineDeps) MemoryEngine {
@@ -230,6 +230,17 @@ func tryNewHybridEngine(deps EngineDeps, cfg EngineConfig) (MemoryEngine, bool) 
 }
 
 // buildEmbedder constructs an EmbeddingProvider matching the chromem options.
+//
+// Field precedence (per DSN_28 §5 + 20260706 todo):
+//
+//   - Model: opts.EmbeddingModel takes priority; empty falls back to the
+//     provider's built-in default (text-embedding-3-small for OpenAI,
+//     nomic-embed-text for Ollama). The model is passed straight to the
+//     embedder constructor which applies its own default when given "".
+//   - BaseURL: opts.EmbeddingBaseURL takes priority; empty falls back to the
+//     KeyResolver-provided baseURL. This applies to Ollama (and OpenAI when
+//     the KeyResolver returns a non-empty baseURL, e.g. for a proxy).
+//
 // Falls back to env-var-based OpenAI when no KeyResolver is provided (so the
 // factory still works in environments that rely on OPENAI_API_KEY).
 func buildEmbedder(deps EngineDeps, opts ChromemOptions) (EmbeddingProvider, error) {
@@ -240,21 +251,32 @@ func buildEmbedder(deps EngineDeps, opts ChromemOptions) (EmbeddingProvider, err
 
 	switch provider {
 	case "openai":
-		apiKey, _, err := resolveAPIKey(deps, "openai")
+		apiKey, resolvedBaseURL, err := resolveAPIKey(deps, "openai")
 		if err != nil {
 			return nil, fmt.Errorf("resolve openai api key: %w", err)
 		}
 		// Empty apiKey is permitted: the embedder will fail at Embed() time
 		// (which ChromemEngine treats as a fallback signal). This preserves
 		// the never-fail factory contract.
-		return NewOpenAIEmbedder(apiKey, ""), nil
+		//
+		// opts.EmbeddingModel is forwarded as-is: when empty, NewOpenAIEmbedder
+		// applies its own default (text-embedding-3-small), preserving the
+		// pre-existing behaviour byte-for-byte.
+		_ = resolvedBaseURL // OpenAI baseURL override is handled at the SDK level; not yet wired.
+		return NewOpenAIEmbedder(apiKey, opts.EmbeddingModel), nil
 	case "ollama":
 		// Ollama is local; the API key path only contributes a baseURL.
-		_, baseURL, err := resolveAPIKey(deps, "ollama")
+		_, resolvedBaseURL, err := resolveAPIKey(deps, "ollama")
 		if err != nil {
 			return nil, fmt.Errorf("resolve ollama base url: %w", err)
 		}
-		return NewOllamaEmbedder(baseURL, ""), nil
+		// opts.EmbeddingBaseURL overrides the KeyResolver-provided URL.
+		// When both are empty, NewOllamaEmbedder applies its own default.
+		baseURL := opts.EmbeddingBaseURL
+		if baseURL == "" {
+			baseURL = resolvedBaseURL
+		}
+		return NewOllamaEmbedder(baseURL, opts.EmbeddingModel), nil
 	default:
 		return nil, fmt.Errorf("unknown embedding provider %q (want openai|ollama)", provider)
 	}

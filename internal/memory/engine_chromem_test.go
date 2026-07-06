@@ -28,8 +28,8 @@ func TestChromemEngine_StoreAndSemanticSearch(t *testing.T) {
 	// Synonym groups: each group maps to a single dimension so that any
 	// phrase drawn from the same groups produces non-zero cosine similarity.
 	embedder := newSemanticEmbedder([][]string{
-		{"database", "db"},        // dim 0
-		{"performance", "speed"},  // dim 1
+		{"database", "db"},         // dim 0
+		{"performance", "speed"},   // dim 1
 		{"tuning", "optimization"}, // dim 2
 	})
 
@@ -383,3 +383,114 @@ func (e *explodingEmbedder) Embed(_ context.Context, _ string) ([]float32, error
 }
 
 func (e *explodingEmbedder) Dimensions() int { return 8 }
+
+// TestChromemEngine_ModelSwitchNoDimensionLock is the 20260706 todo risk #3
+// regression guard. It verifies that switching the embedding model (and thus
+// the vector dimension count) on the same corp does NOT cause chromem-go to
+// reject writes or searches due to the collection's dimension lock.
+//
+// Scenario:
+//  1. Engine A uses a 3-dim fake embedder → stores "database performance tuning".
+//  2. Engine B uses a 4-dim fake embedder (different dims!) → stores "machine
+//     learning neural network".
+//  3. Engine B searches "ml ai deep" → semantic match finds the new memory.
+//  4. Engine B searches "database" → FTS5 fallback finds the old memory.
+//
+// Without the auto-suffix fix, step 2 would try to write a 4-dim vector into
+// the "memories" collection (locked to 3 dims by engine A) and chromem-go
+// would reject the write. With the fix, engine B automatically uses
+// "memories_4" (a fresh collection) and the write succeeds.
+//
+// This test MUST be run with -race to catch any concurrent collection access.
+func TestChromemEngine_ModelSwitchNoDimensionLock(t *testing.T) {
+	t.Setenv("CORPIT_HOME", t.TempDir())
+	sdb, err := storage.OpenMemory()
+	require.NoError(t, err)
+	require.NoError(t, storage.Migrate(sdb.DB))
+	defer sdb.Close()
+
+	ctx := context.Background()
+
+	// Embedder A: 3 synonym groups → 3 dimensions.
+	embedderA := newSemanticEmbedder([][]string{
+		{"database", "db"},
+		{"performance", "speed"},
+		{"tuning", "optimization"},
+	})
+	require.Equal(t, 3, embedderA.Dimensions(), "embedder A must be 3-dim")
+
+	// Engine A: default collection name → effective "memories_3".
+	engineA, err := memory.NewChromemEngine(sdb.DB, "corp-switch", "SwitchCorp",
+		memory.ChromemOptions{}, embedderA)
+	require.NoError(t, err)
+	defer engineA.Close()
+
+	// Store a memory via engine A.
+	_, err = engineA.Store(ctx, &repository.Memory{
+		OwnerID:    "agent-switch",
+		Scope:      memory.ScopeAgent,
+		Category:   "fact",
+		Content:    "database performance tuning",
+		Importance: 0.9,
+	})
+	require.NoError(t, err)
+
+	// Sanity: engine A can find it via semantic search.
+	hitsA, err := engineA.Search(ctx, "agent-switch", memory.ScopeAgent, "db optimization", 5)
+	require.NoError(t, err)
+	require.Len(t, hitsA, 1, "engine A semantic search baseline must work")
+
+	// Embedder B: 4 synonym groups → 4 dimensions (DIFFERENT from A).
+	embedderB := newSemanticEmbedder([][]string{
+		{"machine", "ml"},
+		{"learning", "ai"},
+		{"neural", "deep"},
+		{"network", "model"},
+	})
+	require.Equal(t, 4, embedderB.Dimensions(), "embedder B must be 4-dim (different from A)")
+
+	// Engine B: same corp, same empty CollectionName, but different model.
+	// The auto-suffix makes the effective collection "memories_4" (not
+	// "memories_3"), so no dimension conflict.
+	engineB, err := memory.NewChromemEngine(sdb.DB, "corp-switch", "SwitchCorp",
+		memory.ChromemOptions{}, embedderB)
+	require.NoError(t, err)
+	defer engineB.Close()
+
+	// Store a new memory via engine B — this MUST NOT fail with a dimension
+	// mismatch error (the whole point of the fix).
+	_, err = engineB.Store(ctx, &repository.Memory{
+		OwnerID:    "agent-switch",
+		Scope:      memory.ScopeAgent,
+		Category:   "fact",
+		Content:    "machine learning neural network",
+		Importance: 0.8,
+	})
+	require.NoError(t, err, "storing with a different-dimension model must not fail")
+
+	// Engine B semantic search for the NEW memory (using embedder B's
+	// synonym vocabulary, no keyword overlap with stored content).
+	hitsNew, err := engineB.Search(ctx, "agent-switch", memory.ScopeAgent, "ml ai deep model", 5)
+	require.NoError(t, err)
+	require.NotEmpty(t, hitsNew, "engine B semantic search must find the new memory")
+	assert.Contains(t, hitsNew[0].Content, "machine learning",
+		"the top hit must be the memory stored via embedder B")
+
+	// Engine B empty-query listing (FTS5 importance path) finds BOTH
+	// memories — old and new — because SQLite is shared across engines.
+	// This proves the old data is not lost after the model switch.
+	hitsAll, err := engineB.Search(ctx, "agent-switch", memory.ScopeAgent, "", 10)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(hitsAll), 2,
+		"engine B must list both old and new memories via empty-query FTS5 path")
+
+	// Verify both contents are present in the listing.
+	contents := make(map[string]bool, len(hitsAll))
+	for _, h := range hitsAll {
+		contents[h.Content] = true
+	}
+	assert.True(t, contents["database performance tuning"],
+		"old memory (stored via embedder A) must still be listable after model switch")
+	assert.True(t, contents["machine learning neural network"],
+		"new memory (stored via embedder B) must be listable")
+}

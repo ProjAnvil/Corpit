@@ -44,3 +44,16 @@ type MemoryEngine interface {
 	// (e.g. FTS5Engine) this is a no-op and never returns an error.
 	io.Closer
 }
+
+// Reindexer is an optional capability implemented by engines that maintain an
+// auxiliary search index alongside the authoritative SQLite layer (e.g.
+// ChromemEngine). Engines without an auxiliary index (FTS5Engine) do not
+// implement this interface; Manager.Reindex returns an error in that case.
+//
+// The Reindex method scans SQLite for memories missing from the auxiliary
+// index and adds them, returning the count of newly indexed memories. Callers
+// use it after switching a corp's engine from FTS5 to chromem, or to recover
+// from a period of embedding-backend outage.
+type Reindexer interface {
+	Reindex(ctx context.Context, ownerID, scope string) (int, error)
+}

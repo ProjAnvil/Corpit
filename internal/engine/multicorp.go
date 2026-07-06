@@ -90,6 +90,41 @@ func (cm *CorpManager) CreateCorpRecord(ctx context.Context, corp *repository.Co
 	return nil
 }
 
+// UpdateCorpMemoryEngine persists a new memory_engine configuration into the
+// corp's Config JSON column. The caller is expected to trigger an engine
+// reload (Engine.ReloadMemoryEngine) afterwards so the running engine picks
+// up the new config.
+//
+// The engineConfig is JSON-encoded under the "memory_engine" key (the same
+// canonical shape consumed by memory.NewMemoryEngine). When engineConfig is
+// nil the corp's Config is cleared (reverting to default FTS5).
+func (cm *CorpManager) UpdateCorpMemoryEngine(ctx context.Context, corpID string, engineConfig *memory.EngineConfig) error {
+	corp, err := cm.repo.GetByID(ctx, corpID)
+	if err != nil {
+		return fmt.Errorf("get corp for memory engine update: %w", err)
+	}
+
+	if engineConfig == nil {
+		corp.Config = ""
+	} else {
+		wrapped := struct {
+			MemoryEngine *memory.EngineConfig `json:"memory_engine"`
+		}{MemoryEngine: engineConfig}
+		data, err := json.Marshal(wrapped)
+		if err != nil {
+			return fmt.Errorf("marshal engine config: %w", err)
+		}
+		corp.Config = string(data)
+	}
+
+	if err := cm.repo.Update(ctx, corp); err != nil {
+		return fmt.Errorf("update corp config: %w", err)
+	}
+	cm.logger.Info("corp memory engine config updated", "corp_id", corpID,
+		"has_config", engineConfig != nil)
+	return nil
+}
+
 // SeedRoleTemplates upserts role templates for a corp.
 // New templates are inserted; existing ones (matched by name) are updated.
 func (cm *CorpManager) SeedRoleTemplates(ctx context.Context, templates []repository.RoleTemplate) error {

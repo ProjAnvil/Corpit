@@ -32,6 +32,10 @@ type ChromemEngine struct {
 	corpID     string
 }
 
+// defaultCollectionName is the base name used when the caller does not
+// explicitly set ChromemOptions.CollectionName.
+const defaultCollectionName = "memories"
+
 // NewChromemEngine constructs a ChromemEngine bound to the given SQLite DB
 // and on-disk chromem-go persistence directory.
 //
@@ -39,7 +43,20 @@ type ChromemEngine struct {
 // ~/.corpit/corps/{corpName}/chromem/. corpName falls back to corpID when
 // empty (e.g. when the engine is constructed without a corp record on hand).
 //
-// collectionName defaults to "memories" when empty.
+// Collection naming (20260706 todo risk #3 — dimension locking):
+//
+//   - When CollectionName is EMPTY (the default), the effective name is
+//     "{defaultCollectionName}_{dimensions}" (e.g. "memories_768" for
+//     nomic-embed-text, "memories_1024" for mxbai-embed-large). This
+//     automatically isolates models with different vector dimensions into
+//     separate collections, so switching model = switching collection = no
+//     dimension-mismatch rejection from chromem-go.
+//   - When CollectionName is explicitly set, it is used verbatim. The caller
+//     is responsible for ensuring it matches the model's dimension; a
+//     dimension mismatch will cause chromem-go to reject writes with a
+//     dimension error (which ChromemEngine logs as a warning and degrades to
+//     FTS5). This path is for advanced users who want stable collection names
+//     across restarts with the same model.
 //
 // embedder is required (nil returns an error). Use NewOpenAIEmbedder /
 // NewOllamaEmbedder from the factory; tests can pass a fake.
@@ -67,10 +84,8 @@ func NewChromemEngine(db *sql.DB, corpID, corpName string, opts ChromemOptions, 
 		return nil, fmt.Errorf("chromem engine: open persistent db: %w", err)
 	}
 
-	collectionName := opts.CollectionName
-	if collectionName == "" {
-		collectionName = "memories"
-	}
+	// Resolve collection name with dimension-based auto-suffixing.
+	collectionName := effectiveCollectionName(opts, embedder.Dimensions())
 
 	collection, err := chromemDB.GetOrCreateCollection(collectionName, nil, asChromemEmbeddingFunc(embedder))
 	if err != nil {
@@ -85,6 +100,25 @@ func NewChromemEngine(db *sql.DB, corpID, corpName string, opts ChromemOptions, 
 		embedder:   embedder,
 		corpID:     corpID,
 	}, nil
+}
+
+// effectiveCollectionName computes the chromem-go collection name from the
+// options and the embedder's vector dimension count.
+//
+// When the caller explicitly set opts.CollectionName, it is returned as-is
+// (with a logged warning about the dimension-locking caveat). Otherwise the
+// name is "{defaultCollectionName}_{dims}" so different models land in
+// different collections automatically.
+func effectiveCollectionName(opts ChromemOptions, dims int) string {
+	if opts.CollectionName != "" {
+		// Explicit override: use the user's name. Log a breadcrumb so operators
+		// who later switch models know they may need to change the collection
+		// name too.
+		slog.Info("chromem: using explicit collection name",
+			"collection_name", opts.CollectionName, "dimensions", dims)
+		return opts.CollectionName
+	}
+	return fmt.Sprintf("%s_%d", defaultCollectionName, dims)
 }
 
 // Store writes the memory to SQLite (authoritative) and then indexes it in

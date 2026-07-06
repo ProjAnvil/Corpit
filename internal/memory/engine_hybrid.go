@@ -37,12 +37,12 @@ const rrfConstant = 60.0
 // SQLite INSERT and hit a PRIMARY KEY conflict — the DSN §3.3 example has
 // this latent bug; we avoid it by writing once through chromemEngine.
 type HybridEngine struct {
-	fts5Engine   *FTS5Engine
+	fts5Engine    *FTS5Engine
 	chromemEngine *ChromemEngine
-	fts5Weight   float64
-	vectorWeight float64
-	repo         *repository.MemoryRepo
-	db           *sql.DB
+	fts5Weight    float64
+	vectorWeight  float64
+	repo          *repository.MemoryRepo
+	db            *sql.DB
 }
 
 // NewHybridEngine constructs a HybridEngine. Both engine arguments are
@@ -224,6 +224,14 @@ func (e *HybridEngine) Delete(ctx context.Context, memoryID string) error {
 // there is nothing to flush.
 func (e *HybridEngine) Close() error { return nil }
 
+// Reindex delegates to the chromem leg's Reindex. The FTS5 leg needs no
+// reindexing — its index is maintained by SQLite triggers on every Store /
+// Delete. Only the vector index can fall behind after an embedding-backend
+// outage or an engine switch.
+func (e *HybridEngine) Reindex(ctx context.Context, ownerID, scope string) (int, error) {
+	return e.chromemEngine.Reindex(ctx, ownerID, scope)
+}
+
 // mergeByRRF fuses two ranked result lists via Reciprocal Rank Fusion.
 //
 // For each result d, the fused score is:
@@ -313,4 +321,3 @@ func capResults(in []SearchResult, limit int) []SearchResult {
 	}
 	return in[:limit]
 }
-

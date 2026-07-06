@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"os/exec"
 	"strings"
 	"sync"
@@ -30,6 +31,37 @@ type ClaudeProvider struct {
 
 // defaultBuiltinTools are the Claude CLI built-in tools enabled in restricted mode.
 var defaultBuiltinTools = []string{"Read", "Write", "Edit", "Bash"}
+
+// DefaultClaudeModel is the fallback model used when an agent has no model
+// configured (opts.Model == ""). This mirrors the DefaultModel in
+// internal/engine/seed.go defaultRoleTemplates. Keeping agents on a known-good
+// model prevents the Claude CLI from using its own default (which may differ
+// across CLI versions) and avoids extra requests that can accelerate 429 rate
+// limiting. Historical agents (e.g. Alice, agent_id 01KN7DWNP5PNP6ETQ8ZBHSHTWC)
+// may have an empty model in the DB due to older seed/config paths; this
+// fallback ensures they always resolve to a concrete model.
+const DefaultClaudeModel = "claude-sonnet-4-20250514"
+
+// Retry configuration for transient Claude errors (429 rate limiting, etc.).
+const (
+	// retryMaxAttempts is the total number of attempts (1 initial + 2 retries).
+	retryMaxAttempts = 3
+	// retryBaseDelay is the base for exponential backoff: 1s, 2s, 4s.
+	retryBaseDelay = 1 * time.Second
+)
+
+// claudeErrorResultPrefix is the sentinel prefix the SDK uses when it replaces
+// a trailing ProcessError with the structured error result text. See
+// claude-agent-sdk-golang@v0.2.110/internal/query.go:530-534.
+const claudeErrorResultPrefix = "Claude Code returned an error result: "
+
+// claudeQuerySyncFn is the package-level indirection for claude.QuerySync,
+// allowing white-box tests to inject mock behavior without spawning the CLI.
+var claudeQuerySyncFn = claude.QuerySync
+
+// claudeQueryFn is the package-level indirection for claude.Query (streaming),
+// allowing white-box tests to inject mock behavior.
+var claudeQueryFn = claude.Query
 
 // NewClaudeProvider creates a new Claude provider instance.
 func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, error) {
@@ -104,9 +136,20 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 		slog.Info("claude provider sdk tools", "names", toolNames)
 	}
 
+	// P0-c: model fallback. An empty model lets the CLI pick its own default,
+	// which may differ across CLI versions and can cause extra requests that
+	// accelerate 429 rate limiting. Fall back to DefaultClaudeModel.
+	model := opts.Model
+	if model == "" {
+		model = DefaultClaudeModel
+		slog.Warn("claude provider: model empty, falling back to default",
+			"fallback_model", DefaultClaudeModel,
+		)
+	}
+
 	claudeOpts := &claude.ClaudeAgentOptions{
 		SystemPrompt:           opts.SystemPrompt,
-		Model:                  opts.Model,
+		Model:                  model,
 		MaxTurns:               opts.MaxTurns,
 		CWD:                    opts.WorkingDir,
 		AllowedTools:           allowed,
@@ -235,91 +278,96 @@ func (p *ClaudeProvider) Ping(ctx context.Context) error {
 }
 
 func (p *ClaudeProvider) QuerySync(ctx context.Context, prompt string, opts *QueryOptions) ([]ProviderMessage, error) {
-	// Capture stderr from Claude CLI for diagnostics
-	var stderrMu sync.Mutex
-	var stderrLines []string
+	return withRetry(ctx, func(ctx context.Context) ([]ProviderMessage, error) {
+		// Capture stderr from Claude CLI for diagnostics
+		var stderrMu sync.Mutex
+		var stderrLines []string
 
-	queryOpts := *p.opts // shallow copy to avoid mutating shared state
-	mergeSafeOpts(&queryOpts, opts)
-	queryOpts.StderrCallback = func(line string) {
-		stderrMu.Lock()
-		stderrLines = append(stderrLines, line)
-		stderrMu.Unlock()
-		slog.Info("claude stderr", "line", line)
-	}
+		queryOpts := *p.opts // shallow copy to avoid mutating shared state
+		mergeSafeOpts(&queryOpts, opts)
+		queryOpts.StderrCallback = func(line string) {
+			stderrMu.Lock()
+			stderrLines = append(stderrLines, line)
+			stderrMu.Unlock()
+			slog.Info("claude stderr", "line", line)
+		}
 
-	messages, err := claude.QuerySync(ctx, prompt, &queryOpts)
-	if err != nil {
-		var processErr *claude.ProcessError
-		if errors.As(err, &processErr) && processErr.Stderr != "" {
-			return nil, fmt.Errorf("claude query: %w\nstderr: %s", err, processErr.Stderr)
+		messages, err := claudeQuerySyncFn(ctx, prompt, &queryOpts)
+		if err != nil {
+			return nil, wrapClaudeError("claude query", err, &stderrMu, &stderrLines)
 		}
-		time.Sleep(200 * time.Millisecond)
-		stderrMu.Lock()
-		captured := strings.Join(stderrLines, "\n")
-		stderrMu.Unlock()
-		if captured != "" {
-			return nil, fmt.Errorf("claude query: %w\nstderr: %s", err, captured)
-		}
-		return nil, fmt.Errorf("claude query: %w", err)
-	}
 
-	var result []ProviderMessage
-	for _, msg := range messages {
-		if pm := convertFromClaudeMessage(msg); pm != nil {
-			result = append(result, *pm)
+		var result []ProviderMessage
+		for _, msg := range messages {
+			if pm := convertFromClaudeMessage(msg); pm != nil {
+				result = append(result, *pm)
+			}
 		}
-	}
-	return result, nil
+		return result, nil
+	})
 }
 
 // QueryStream implements StreamingProvider by using the SDK's channel-based
 // Query function. Each StreamEvent with a text_delta is forwarded to the
 // callback; the final []ProviderMessage is returned exactly like QuerySync.
+//
+// Retry semantics: when a retryable error (e.g. 429) occurs mid-stream, the
+// entire query is retried. In the 429 scenario the CLI fails before streaming
+// meaningful content (the API rejects the request immediately), so retrying
+// produces a fresh complete response without observable duplication.
 func (p *ClaudeProvider) QueryStream(ctx context.Context, prompt string, opts *QueryOptions, callback StreamCallback) ([]ProviderMessage, error) {
-	queryOpts := *p.opts // shallow copy to avoid mutating shared state
-	mergeSafeOpts(&queryOpts, opts)
-	queryOpts.StderrCallback = func(line string) {
-		slog.Info("claude stderr (stream)", "line", line)
-	}
+	return withRetry(ctx, func(ctx context.Context) ([]ProviderMessage, error) {
+		// Capture stderr from Claude CLI for diagnostics (aligned with QuerySync)
+		var stderrMu sync.Mutex
+		var stderrLines []string
 
-	messages, errs := claude.Query(ctx, prompt, &queryOpts)
+		queryOpts := *p.opts // shallow copy to avoid mutating shared state
+		mergeSafeOpts(&queryOpts, opts)
+		queryOpts.StderrCallback = func(line string) {
+			stderrMu.Lock()
+			stderrLines = append(stderrLines, line)
+			stderrMu.Unlock()
+			slog.Info("claude stderr (stream)", "line", line)
+		}
 
-	var result []ProviderMessage
-	var errsClosed bool
-	for {
-		// Once the errs channel is closed, stop selecting on it to avoid
-		// a busy loop (a closed channel is always ready to receive).
-		if errsClosed {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case msg, ok := <-messages:
-				if !ok {
-					return result, nil
+		messages, errs := claudeQueryFn(ctx, prompt, &queryOpts)
+
+		var result []ProviderMessage
+		var errsClosed bool
+		for {
+			// Once the errs channel is closed, stop selecting on it to avoid
+			// a busy loop (a closed channel is always ready to receive).
+			if errsClosed {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case msg, ok := <-messages:
+					if !ok {
+						return result, nil
+					}
+					p.handleStreamMsg(msg, callback, &result)
 				}
-				p.handleStreamMsg(msg, callback, &result)
-			}
-		} else {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case err, ok := <-errs:
-				if !ok {
-					errsClosed = true
-					continue
+			} else {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case err, ok := <-errs:
+					if !ok {
+						errsClosed = true
+						continue
+					}
+					if err != nil {
+						return nil, wrapClaudeError("claude stream", err, &stderrMu, &stderrLines)
+					}
+				case msg, ok := <-messages:
+					if !ok {
+						return result, nil
+					}
+					p.handleStreamMsg(msg, callback, &result)
 				}
-				if err != nil {
-					return nil, fmt.Errorf("claude stream: %w", err)
-				}
-			case msg, ok := <-messages:
-				if !ok {
-					return result, nil
-				}
-				p.handleStreamMsg(msg, callback, &result)
 			}
 		}
-	}
+	})
 }
 
 // handleStreamMsg processes a single message from the SDK stream channel.
@@ -360,6 +408,145 @@ func extractTextDelta(event map[string]interface{}) string {
 
 func (p *ClaudeProvider) Close() error {
 	return nil
+}
+
+// ─── Retry & diagnostics helpers (P0-a / P0-b) ─────────────────────
+
+// isRetryableClaudeError reports whether err represents a transient failure
+// that warrants a retry (e.g. 429 rate limiting surfaced as "error result:
+// success"). It returns false for context cancellation and for subtypes where
+// retrying is pointless (error_max_turns).
+func isRetryableClaudeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	// Context cancellation / deadline — never retry; the caller already gave up.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, claudeErrorResultPrefix) {
+		// Not the SDK's error-result pattern (transport error, CLI crash, etc.).
+		// Retry conservatively — many of these are transient.
+		return true
+	}
+	detail := parseClaudeErrorSubtype(err)
+	// error_max_turns: the agent exhausted its turn budget; retrying the same
+	// prompt will hit the same limit.
+	if detail == "error_max_turns" {
+		return false
+	}
+	// Everything else is retryable:
+	//   - "success" → the canonical 429 rate-limit signature (subtype falls back
+	//     to "success" when errors[] is empty).
+	//   - "" / "unknown error" → unclassifiable; retry conservatively.
+	//   - "error_during_execution" / joined errors → may be transient; the TODO
+	//     specifies retrying unless we can definitively classify as non-transient.
+	return true
+}
+
+// parseClaudeErrorSubtype extracts the detail portion from an SDK error-result
+// message. The SDK formats these as "Claude Code returned an error result: <X>"
+// where X is the subtype (when errors[] is empty) or the joined errors. Any
+// trailing text (e.g. "\nstderr: ...") is stripped.
+func parseClaudeErrorSubtype(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	idx := strings.Index(msg, claudeErrorResultPrefix)
+	if idx < 0 {
+		return ""
+	}
+	detail := msg[idx+len(claudeErrorResultPrefix):]
+	// Strip any trailing context appended by error wrapping (e.g. stderr).
+	if nl := strings.IndexByte(detail, '\n'); nl >= 0 {
+		detail = detail[:nl]
+	}
+	return strings.TrimSpace(detail)
+}
+
+// withRetry executes op with exponential backoff (1s/2s/4s ± 20% jitter) when
+// isRetryableClaudeError returns true. It performs at most retryMaxAttempts
+// total attempts. If all attempts fail, the last error is returned wrapped with
+// a "retried N times" annotation (the original error is preserved via %w so
+// callers can still errors.As / errors.Is it).
+func withRetry[T any](ctx context.Context, op func(context.Context) (T, error)) (T, error) {
+	var zero T
+	var lastErr error
+	start := time.Now()
+
+	for attempt := 1; attempt <= retryMaxAttempts; attempt++ {
+		result, err := op(ctx)
+		if err == nil {
+			return result, nil
+		}
+		lastErr = err
+
+		if !isRetryableClaudeError(err) {
+			return zero, err
+		}
+		if attempt == retryMaxAttempts {
+			break
+		}
+
+		// Exponential backoff: retryBaseDelay * 2^(attempt-1) → 1s, 2s, 4s, ...
+		backoff := retryBaseDelay * time.Duration(1<<(attempt-1))
+		// ±20% jitter: rand.Float64()*0.4 - 0.2 ∈ [-0.2, +0.2)
+		jitter := time.Duration(float64(backoff) * (rand.Float64()*0.4 - 0.2))
+		wait := backoff + jitter
+
+		slog.Warn("claude query retrying after retryable error",
+			"attempt", attempt,
+			"max_attempts", retryMaxAttempts,
+			"backoff", wait.String(),
+			"elapsed", time.Since(start).Round(time.Millisecond).String(),
+			"error", err.Error(),
+		)
+
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+
+	return zero, fmt.Errorf("claude query failed: retried %d times in %s: %w",
+		retryMaxAttempts, time.Since(start).Round(time.Millisecond), lastErr)
+}
+
+// wrapClaudeError enriches a Claude SDK error with stderr output and logs
+// structured result-message fields for post-mortem diagnostics. prefix is
+// "claude query" or "claude stream" depending on the call path.
+func wrapClaudeError(prefix string, err error, stderrMu *sync.Mutex, stderrLines *[]string) error {
+	// Log result-message fields so the next 429 can be confirmed from logs
+	// without guessing (P0-b). The SDK replaces ProcessError with a formatted
+	// string, so we parse the subtype/errors detail out of the message text.
+	if detail := parseClaudeErrorSubtype(err); detail != "" {
+		slog.Error("claude error result",
+			"path", prefix,
+			"is_error", true,
+			"subtype", detail,
+			"error", err.Error(),
+		)
+	}
+
+	var processErr *claude.ProcessError
+	if errors.As(err, &processErr) && processErr.Stderr != "" {
+		return fmt.Errorf("%s: %w\nstderr: %s", prefix, err, processErr.Stderr)
+	}
+
+	// Brief pause to let any pending stderr callbacks drain into stderrLines.
+	time.Sleep(200 * time.Millisecond)
+
+	stderrMu.Lock()
+	captured := strings.Join(*stderrLines, "\n")
+	stderrMu.Unlock()
+
+	if captured != "" {
+		return fmt.Errorf("%s: %w\nstderr: %s", prefix, err, captured)
+	}
+	return fmt.Errorf("%s: %w", prefix, err)
 }
 
 func convertToClaudeTools(tools []ToolDefinition) []claude.SdkMcpTool {

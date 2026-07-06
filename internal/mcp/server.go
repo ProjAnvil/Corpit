@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -25,7 +26,19 @@ const (
 	protocolVersion = "2024-11-05"
 	serverName      = "corpit-mcp"
 	serverVersion   = "0.4.0"
+
+	// lastCreatedRoomTTL is how long a create_room result remains a valid
+	// fallback target for the agent that created it. Kept short so stale
+	// entries do not silently misroute later calls.
+	lastCreatedRoomTTL = 60 * time.Second
 )
+
+// lastRoomEntry records the most recent room an agent created, along with the
+// timestamp used to enforce lastCreatedRoomTTL.
+type lastRoomEntry struct {
+	roomID    string
+	createdAt time.Time
+}
 
 // Server implements the Model Context Protocol over HTTP+SSE.
 type Server struct {
@@ -36,16 +49,25 @@ type Server struct {
 	logger   *slog.Logger // stderr/stdout logger
 	mcpLog   *slog.Logger // corp log file logger
 	logFile  io.Closer
+
+	// lastCreatedRoom tracks each agent's most recently created room so that
+	// subsequent invite/send_message/get_messages calls without an explicit
+	// room_id can fall back to it within lastCreatedRoomTTL. This prevents
+	// the common "create room → invite without room_id → misroutes to the
+	// prior DM room" failure mode.
+	lastCreatedRoom map[string]lastRoomEntry
+	lastRoomMu      sync.Mutex
 }
 
 // NewServer creates a new MCP server backed by the engine.
 func NewServer(eng *engine.Engine) *Server {
 	s := &Server{
-		engine:   eng,
-		sessions: NewSessionManager(),
-		tools:    NewToolRegistry(),
-		limiter:  NewRateLimiter(),
-		logger:   slog.With("component", "mcp"),
+		engine:          eng,
+		sessions:        NewSessionManager(),
+		tools:           NewToolRegistry(),
+		limiter:         NewRateLimiter(),
+		logger:          slog.With("component", "mcp"),
+		lastCreatedRoom: make(map[string]lastRoomEntry),
 	}
 	s.registerAllTools()
 	return s
@@ -226,7 +248,10 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 	// Permission check (RBAC)
 	if s.engine != nil && s.engine.PermissionManager != nil {
 		if err := checkToolPermission(ctx, s.engine.PermissionManager, session.AgentID, params.Name); err != nil {
-			s.logToolEvent(session, params.Name, "permission_denied", map[string]any{"error": err.Error()})
+			s.logToolEvent(session, params.Name, "permission_denied", map[string]any{
+				"error": err.Error(),
+				"args":  redactArgs(params.Arguments),
+			})
 			return jsonrpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
@@ -238,7 +263,9 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 	// Rate limiting
 	category := toolRateCategory(params.Name)
 	if !s.limiter.Allow(session.AgentID, category) {
-		s.logToolEvent(session, params.Name, "rate_limited", nil)
+		s.logToolEvent(session, params.Name, "rate_limited", map[string]any{
+			"args": redactArgs(params.Arguments),
+		})
 		return jsonrpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -250,7 +277,10 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 
 	result, err := s.tools.Call(ctx, session, params.Name, params.Arguments)
 	if err != nil {
-		s.logToolEvent(session, params.Name, "error", map[string]any{"error": err.Error()})
+		s.logToolEvent(session, params.Name, "error", map[string]any{
+			"error": err.Error(),
+			"args":  redactArgs(params.Arguments),
+		})
 		return jsonrpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -258,7 +288,10 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 		}
 	}
 
-	s.logToolEvent(session, params.Name, "ok", nil)
+	s.logToolEvent(session, params.Name, "ok", map[string]any{
+		"args":           redactArgs(params.Arguments),
+		"result_preview": truncateString(toJSON(result), 200),
+	})
 
 	return jsonrpcResponse{
 		JSONRPC: "2.0",
@@ -446,6 +479,55 @@ func toJSON(v any) string {
 	return string(b)
 }
 
+// sensitiveArgKeys are argument key names (case-insensitive) whose values are
+// redacted in logs to prevent leaking credentials. The list covers common
+// naming variants; add entries here as new sensitive fields are introduced.
+var sensitiveArgKeys = map[string]bool{
+	"api_key":       true,
+	"apikey":        true,
+	"key":           true,
+	"token":         true,
+	"password":      true,
+	"passwd":        true,
+	"secret":        true,
+	"access_token":  true,
+	"refresh_token": true,
+	"authorization": true,
+	"auth":          true,
+	"credential":    true,
+}
+
+// redactArgs returns a shallow copy of args with sensitive keys replaced by
+// "[REDACTED]". Nested maps are redacted recursively. A nil input returns nil.
+func redactArgs(args map[string]any) map[string]any {
+	if args == nil {
+		return nil
+	}
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		if sensitiveArgKeys[strings.ToLower(k)] {
+			out[k] = "[REDACTED]"
+			continue
+		}
+		if nested, ok := v.(map[string]any); ok {
+			out[k] = redactArgs(nested)
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// truncateString truncates s to at most maxLen bytes, appending "..." if
+// truncation occurred. If maxLen <= 3 the string is returned as-is (no room
+// for a meaningful truncation marker).
+func truncateString(s string, maxLen int) string {
+	if maxLen <= 3 || len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen-3] + "..."
+}
+
 // resolveCurrentRoom returns the agent's current room from the Runtime context.
 // Returns empty string if unavailable.
 func (s *Server) resolveCurrentRoom(sess *Session) string {
@@ -455,6 +537,53 @@ func (s *Server) resolveCurrentRoom(sess *Session) string {
 		}
 	}
 	return ""
+}
+
+// resolveRoomID resolves the target room ID for a tool call using a three-layer
+// fallback that prevents the common "agent created a room then forgot to pass
+// room_id on the follow-up call" failure mode:
+//  1. explicit room_id argument (authoritative)
+//  2. the agent's current room context (resolveCurrentRoom)
+//  3. the most recently created room by this agent, if within lastCreatedRoomTTL
+//
+// Returns an error only when no layer can supply a room ID. Callers that still
+// have a tool-specific error message (e.g. send_message also requires content)
+// should keep their own validation after this call.
+func (s *Server) resolveRoomID(sess *Session, args map[string]any) (string, error) {
+	if explicit, _ := args["room_id"].(string); explicit != "" {
+		return explicit, nil
+	}
+	if current := s.resolveCurrentRoom(sess); current != "" {
+		return current, nil
+	}
+	if entry, ok := s.getLastCreatedRoom(sess.AgentID); ok {
+		return entry.roomID, nil
+	}
+	return "", fmt.Errorf("room_id is required (not in a room context)")
+}
+
+// setLastCreatedRoom records the room an agent just created, overwriting any
+// prior entry. Safe for concurrent use by multiple agents.
+func (s *Server) setLastCreatedRoom(agentID, roomID string) {
+	s.lastRoomMu.Lock()
+	defer s.lastRoomMu.Unlock()
+	s.lastCreatedRoom[agentID] = lastRoomEntry{roomID: roomID, createdAt: time.Now()}
+}
+
+// getLastCreatedRoom returns the agent's last created room entry if it is still
+// within lastCreatedRoomTTL. Expired entries are deleted lazily.
+func (s *Server) getLastCreatedRoom(agentID string) (lastRoomEntry, bool) {
+	s.lastRoomMu.Lock()
+	defer s.lastRoomMu.Unlock()
+	entry, ok := s.lastCreatedRoom[agentID]
+	if !ok {
+		return lastRoomEntry{}, false
+	}
+	if time.Since(entry.createdAt) > lastCreatedRoomTTL {
+		delete(s.lastCreatedRoom, agentID)
+		return lastRoomEntry{}, false
+	}
+	return entry, true
 }
 
 // ─── Agent tool bridge ─────────────────────────────────────────────
@@ -483,13 +612,17 @@ func (s *Server) AsProviderTools(agentID, agentName, corpID string) []provider.T
 // applying permission checks, rate limiting, auditing, and logging.
 func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolHandler {
 	return func(ctx context.Context, args map[string]any) (map[string]any, error) {
-		slog.Info("mcp bridge: tool called", "tool", toolName, "agent", session.AgentID, "args", args)
+		redacted := redactArgs(args)
+		slog.Info("mcp bridge: tool called", "tool", toolName, "agent", session.AgentID, "args", redacted)
 
 		// Permission check (RBAC)
 		if s.engine != nil && s.engine.PermissionManager != nil {
 			if err := checkToolPermission(ctx, s.engine.PermissionManager, session.AgentID, toolName); err != nil {
 				slog.Warn("mcp bridge: permission denied", "tool", toolName, "agent", session.AgentID, "error", err)
-				s.logToolEvent(session, toolName, "permission_denied", map[string]any{"error": err.Error()})
+				s.logToolEvent(session, toolName, "permission_denied", map[string]any{
+					"error": err.Error(),
+					"args":  redacted,
+				})
 				return nil, err
 			}
 		}
@@ -497,6 +630,7 @@ func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolH
 		// Rate limiting
 		category := toolRateCategory(toolName)
 		if !s.limiter.Allow(session.AgentID, category) {
+			s.logToolEvent(session, toolName, "rate_limited", map[string]any{"args": redacted})
 			return nil, fmt.Errorf("rate limit exceeded for tool %s", toolName)
 		}
 
@@ -507,13 +641,20 @@ func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolH
 		result, err := s.tools.Call(ctx, session, toolName, args)
 		if err != nil {
 			slog.Error("mcp bridge: tool error", "tool", toolName, "error", err)
-			s.logToolEvent(session, toolName, "error", map[string]any{"error": err.Error()})
+			s.logToolEvent(session, toolName, "error", map[string]any{
+				"error": err.Error(),
+				"args":  redacted,
+			})
 			return nil, err
 		}
 
 		wrapped := wrapToolResult(result)
-		slog.Info("mcp bridge: tool ok", "tool", toolName, "result_preview", toJSON(wrapped)[:min(200, len(toJSON(wrapped)))])
-		s.logToolEvent(session, toolName, "ok", nil)
+		resultJSON := toJSON(wrapped)
+		slog.Info("mcp bridge: tool ok", "tool", toolName, "result_preview", truncateString(resultJSON, 200))
+		s.logToolEvent(session, toolName, "ok", map[string]any{
+			"args":           redacted,
+			"result_preview": truncateString(resultJSON, 200),
+		})
 		return wrapped, nil
 	}
 }

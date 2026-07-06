@@ -13,7 +13,7 @@ import (
 func (s *Server) registerChatTools() {
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_create_room",
-		Description: "Create a new chat room for discussion or collaboration",
+		Description: "Create a new chat room for discussion or collaboration. After creation you have joined this room. To invite others or send messages in the new room, pass the returned room_id explicitly on subsequent calls.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -36,7 +36,15 @@ func (s *Server) registerChatTools() {
 		if err := s.engine.ChatRoomManager.JoinRoom(ctx, room.ID, sess.AgentID); err != nil {
 			return nil, err
 		}
-		return map[string]any{"room_id": room.ID, "name": name, "message": "Room created and joined"}, nil
+		// Record the freshly created room so that follow-up calls (invite /
+		// send_message / get_messages) without an explicit room_id can fall
+		// back to it within lastCreatedRoomTTL.
+		s.setLastCreatedRoom(sess.AgentID, room.ID)
+		return map[string]any{
+			"room_id": room.ID,
+			"name":    name,
+			"message": fmt.Sprintf("Room '%s' created (id: %s). You have joined. To invite others or send messages here, pass room_id=%s explicitly.", name, room.ID, room.ID),
+		}, nil
 	})
 
 	s.tools.Register(ToolSchema{
@@ -62,7 +70,7 @@ func (s *Server) registerChatTools() {
 
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_send_message",
-		Description: "Send a message to a chat room you are a member of. If room_id is omitted, the current room context is used.",
+		Description: "Send a message to a chat room you are a member of. If room_id is omitted, the current room context is used. If you just created a room, pass that room_id explicitly; otherwise the call may target the wrong room.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -72,13 +80,13 @@ func (s *Server) registerChatTools() {
 			"required": []string{"content"},
 		},
 	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
-		roomID, _ := args["room_id"].(string)
+		roomID, err := s.resolveRoomID(sess, args)
 		content, _ := args["content"].(string)
-		if roomID == "" {
-			roomID = s.resolveCurrentRoom(sess)
+		if err != nil {
+			return nil, err
 		}
-		if roomID == "" || content == "" {
-			return nil, fmt.Errorf("room_id and content are required")
+		if content == "" {
+			return nil, fmt.Errorf("content is required")
 		}
 
 		// Verify membership
@@ -104,7 +112,7 @@ func (s *Server) registerChatTools() {
 
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_get_messages",
-		Description: "Get recent messages from a chat room you are a member of. If room_id is omitted, the current room context is used.",
+		Description: "Get recent messages from a chat room you are a member of. If room_id is omitted, the current room context is used. If you just created a room, pass that room_id explicitly; otherwise the call may target the wrong room.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -113,12 +121,9 @@ func (s *Server) registerChatTools() {
 			},
 		},
 	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
-		roomID, _ := args["room_id"].(string)
-		if roomID == "" {
-			roomID = s.resolveCurrentRoom(sess)
-		}
-		if roomID == "" {
-			return nil, fmt.Errorf("room_id is required (not in a room context)")
+		roomID, err := s.resolveRoomID(sess, args)
+		if err != nil {
+			return nil, err
 		}
 		limit := 20
 		if l, ok := args["limit"].(float64); ok && l > 0 {
@@ -151,7 +156,7 @@ func (s *Server) registerChatTools() {
 
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_invite_agent",
-		Description: "Invite another agent to a chat room you are a member of. Provide either agent_id or agent_name (partial name is OK). If room_id is omitted, the current room context is used.",
+		Description: "Invite another agent to a chat room you are a member of. Provide either agent_id or agent_name (partial name is OK). If room_id is omitted, the current room context is used. If you just created a room, pass that room_id explicitly; otherwise the call may target the wrong room.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -161,15 +166,12 @@ func (s *Server) registerChatTools() {
 			},
 		},
 	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
-		roomID, _ := args["room_id"].(string)
+		roomID, err := s.resolveRoomID(sess, args)
+		if err != nil {
+			return nil, err
+		}
 		agentID, _ := args["agent_id"].(string)
 		agentName, _ := args["agent_name"].(string)
-		if roomID == "" {
-			roomID = s.resolveCurrentRoom(sess)
-		}
-		if roomID == "" {
-			return nil, fmt.Errorf("room_id is required (not in a room context)")
-		}
 
 		resolvedID, err := s.resolveAgentID(ctx, sess, agentID, agentName)
 		if err != nil {

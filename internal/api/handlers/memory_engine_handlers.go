@@ -66,6 +66,31 @@ func (h *Handler) UpdateCorpMemoryEngine(c fiber.Ctx) error {
 }
 
 // ---------------------------------------------------------------------------
+// Corp memory-engine read (GET /corps/:id/memory-engine)
+// ---------------------------------------------------------------------------
+
+// GetCorpMemoryEngine returns the corp's persisted memory_engine configuration
+// in the same JSON shape consumed by PATCH /corps/:id/memory-engine, so the
+// frontend can populate the form on page open without a separate DTO.
+//
+// Legacy corps (no memory_engine segment) receive `{"type":"fts5"}` so the
+// response always carries a concrete engine type — the frontend does not have
+// to special-case "no config".
+func (h *Handler) GetCorpMemoryEngine(c fiber.Ctx) error {
+	corpID := c.Params("id")
+	if corpID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "corp id is required")
+	}
+
+	ctx := c.Context()
+	cfg, err := h.eng.CorpManager.GetCorpMemoryEngine(ctx, corpID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(cfg)
+}
+
+// ---------------------------------------------------------------------------
 // Memory reindex (POST /corps/:id/memory/reindex)
 // ---------------------------------------------------------------------------
 

@@ -132,6 +132,7 @@ func (s *Server) setupRoutes() {
 
 	// Memory engine configuration & reindex
 	api.Patch("/corps/:id/memory-engine", h.UpdateCorpMemoryEngine)
+	api.Get("/corps/:id/memory-engine", h.GetCorpMemoryEngine)
 	api.Post("/corps/:id/memory/reindex", h.ReindexCorpMemory)
 	api.Get("/corps/:id/memory/reindex", h.GetReindexStatus)
 	api.Post("/memory/probe-embedding-models", h.ProbeEmbeddingModels)

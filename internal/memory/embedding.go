@@ -3,6 +3,9 @@ package memory
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
+	"time"
 
 	"github.com/philippgille/chromem-go"
 )
@@ -113,21 +116,96 @@ type OllamaEmbedder struct {
 // model may be "" (defaults to "nomic-embed-text", the most common embedding
 // model bundled with Ollama). baseURL may be "" (defaults to Ollama's default
 // "http://localhost:11434/api" inside chromem-go).
+//
+// baseURL normalization: chromem-go's ollama embedding function appends
+// "/embeddings" to baseURL, so the caller MUST include the "/api" path
+// segment (e.g. "http://localhost:11434/api"). Users typically supply the
+// bare root URL ("http://localhost:11434") — normalizeOllamaBaseURL
+// transparently appends "/api" in that case so the final request hits
+// "/api/embeddings" (not "/embeddings" which 404s).
+//
+// dims defaults to 768 (nomic-embed-text). The factory should call
+// ProbeDimensions after construction to discover the real dimension count
+// for the configured model; see ProbeDimensions godoc.
 func NewOllamaEmbedder(baseURL, model string) *OllamaEmbedder {
 	m := model
 	if m == "" {
 		m = "nomic-embed-text"
 	}
+	normalizedURL := normalizeOllamaBaseURL(baseURL)
 	return &OllamaEmbedder{
-		baseURL: baseURL,
+		baseURL: normalizedURL,
 		model:   m,
-		wrapped: chromem.NewEmbeddingFuncOllama(m, baseURL),
-		// nomic-embed-text outputs 768-dim vectors. We treat this as the
-		// default; if the operator configures a different model the first
-		// Embed call reveals the true dimension and chromem-go enforces
-		// consistency from there.
+		wrapped: chromem.NewEmbeddingFuncOllama(m, normalizedURL),
+		// Default to nomic-embed-text's 768 dims. The factory overrides
+		// this via ProbeDimensions when a real ollama is reachable.
 		dims: 768,
 	}
+}
+
+// normalizeOllamaBaseURL ensures the baseURL ends with "/api", which is what
+// chromem-go's ollama embedding function expects. chromem-go appends
+// "/embeddings" to baseURL internally; without the "/api" prefix the request
+// hits "/embeddings" instead of "/api/embeddings" and gets a 404.
+//
+// Examples:
+//
+//	"http://localhost:11434"      → "http://localhost:11434/api"
+//	"http://localhost:11434/"     → "http://localhost:11434/api"
+//	"http://localhost:11434/api"  → "http://localhost:11434/api" (unchanged)
+//	"http://host:port/sub/api"    → "http://host:port/sub/api"  (unchanged)
+//	""                             → "" (let chromem-go use its own default)
+//
+// This function does NOT affect the probe endpoint (embedding_probe.go),
+// which uses the root URL + "/api/tags". The two baseURLs serve different
+// purposes and must not be mixed.
+func normalizeOllamaBaseURL(baseURL string) string {
+	if baseURL == "" {
+		return ""
+	}
+	u := strings.TrimRight(baseURL, "/")
+	if !strings.HasSuffix(u, "/api") {
+		u += "/api"
+	}
+	return u
+}
+
+// ProbeDimensions makes a single embedding request to the ollama backend to
+// determine the configured model's actual vector dimension count. On success
+// it updates the embedder's dims field, which Dimensions() subsequently
+// returns. On failure it logs a warning and leaves the default (768) in
+// place — the never-block-startup contract is preserved.
+//
+// This method is called by the factory (buildEmbedder) after construction
+// and before the embedder is installed via Manager.ReplaceEngine. The caller
+// MUST ensure no concurrent goroutine reads Dimensions() while the probe is
+// in flight; in practice this is guaranteed because the probe runs in the
+// factory's construction goroutine before the embedder is shared.
+//
+// The probe uses a 5-second timeout so an unreachable ollama does not stall
+// engine startup. If the timeout fires, dims stays at 768 and Embed will
+// fail at runtime, triggering ChromemEngine's FTS5 fallback.
+func (e *OllamaEmbedder) ProbeDimensions(ctx context.Context) error {
+	if e.wrapped == nil {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	vec, err := e.wrapped(probeCtx, "dimension probe")
+	if err != nil {
+		slog.Warn("ollama embedder: dimension probe failed; using default dims",
+			"base_url", e.baseURL, "model", e.model,
+			"default_dims", e.dims, "error", err)
+		return err
+	}
+	realDims := len(vec)
+	if realDims > 0 {
+		e.dims = realDims
+		slog.Info("ollama embedder: dimension probe succeeded",
+			"model", e.model, "dimensions", realDims)
+	}
+	return nil
 }
 
 // Embed calls the configured Ollama /api/embeddings endpoint.

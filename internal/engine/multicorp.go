@@ -90,6 +90,31 @@ func (cm *CorpManager) CreateCorpRecord(ctx context.Context, corp *repository.Co
 	return nil
 }
 
+// GetCorpMemoryEngine reads the corp's persisted memory_engine configuration.
+//
+// Returns a non-nil *memory.EngineConfig always — when the corp has no
+// memory_engine segment (legacy corps, empty Config), the returned config
+// has Type="fts5" so callers can hand it directly to clients that expect a
+// concrete engine type. This mirrors the factory's degrade-to-FTS5 policy:
+// the caller never has to special-case "no config".
+//
+// Mirrors UpdateCorpMemoryEngine so the API layer has a symmetric read/write
+// pair on the same JSON shape.
+func (cm *CorpManager) GetCorpMemoryEngine(ctx context.Context, corpID string) (*memory.EngineConfig, error) {
+	corp, err := cm.repo.GetByID(ctx, corpID)
+	if err != nil {
+		return nil, fmt.Errorf("get corp for memory engine read: %w", err)
+	}
+
+	cfg, ok := memory.ParseEngineConfigJSON(corp.Config)
+	if !ok || cfg.Type == "" {
+		// No persisted config — return the canonical default so the API
+		// response is always a concrete engine type.
+		return &memory.EngineConfig{Type: string(memory.EngineTypeFTS5)}, nil
+	}
+	return &cfg, nil
+}
+
 // UpdateCorpMemoryEngine persists a new memory_engine configuration into the
 // corp's Config JSON column. The caller is expected to trigger an engine
 // reload (Engine.ReloadMemoryEngine) afterwards so the running engine picks

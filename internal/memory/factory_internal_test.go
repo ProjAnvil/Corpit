@@ -27,9 +27,9 @@ func TestBuildEmbedder_NewFieldsBackwardCompatible(t *testing.T) {
 		require := assertOllamaEmbedder(t, embedder)
 		// Empty model → NewOllamaEmbedder defaults to nomic-embed-text.
 		assert.Equal(t, "nomic-embed-text", require.ModelForTest())
-		// Empty baseURL + no resolver → NewOllamaEmbedder applies its own
-		// default (chromem-go's "http://localhost:11434/api"). Our
-		// BaseURLForTest returns "" because we forwarded "".
+		// Empty baseURL + no resolver → normalizeOllamaBaseURL("") = "" →
+		// chromem-go applies its own default internally. BaseURLForTest
+		// returns "" because that is what we stored.
 		assert.Equal(t, "", require.BaseURLForTest())
 	})
 
@@ -46,7 +46,8 @@ func TestBuildEmbedder_NewFieldsBackwardCompatible(t *testing.T) {
 		assert.NoError(t, err)
 		oe := assertOllamaEmbedder(t, embedder)
 		assert.Equal(t, "nomic-embed-text", oe.ModelForTest())
-		assert.Equal(t, "http://resolved:11434", oe.BaseURLForTest())
+		// normalizeOllamaBaseURL appends /api to the resolver-provided URL.
+		assert.Equal(t, "http://resolved:11434/api", oe.BaseURLForTest())
 	})
 
 	t.Run("openai empty model falls through to SDK default", func(t *testing.T) {
@@ -72,6 +73,9 @@ func TestBuildEmbedder_NewFieldsBackwardCompatible(t *testing.T) {
 // TestBuildEmbedder_NewFieldsConfigApplied verifies that non-empty
 // EmbeddingModel / EmbeddingBaseURL values are forwarded to the embedder
 // constructor and override the defaults / resolver-provided values.
+//
+// Note: NewOllamaEmbedder normalizes the baseURL to include /api (Bug 1 fix).
+// The assertions below reflect the normalized form.
 func TestBuildEmbedder_NewFieldsConfigApplied(t *testing.T) {
 	t.Run("ollama custom model and baseURL override resolver", func(t *testing.T) {
 		deps := EngineDeps{
@@ -90,8 +94,9 @@ func TestBuildEmbedder_NewFieldsConfigApplied(t *testing.T) {
 		oe := assertOllamaEmbedder(t, embedder)
 		assert.Equal(t, "mxbai-embed-large", oe.ModelForTest(),
 			"opts.EmbeddingModel must override the default")
-		assert.Equal(t, "http://ollama-proxy:8080", oe.BaseURLForTest(),
-			"opts.EmbeddingBaseURL must override the resolver-provided URL")
+		// Normalized: /api appended.
+		assert.Equal(t, "http://ollama-proxy:8080/api", oe.BaseURLForTest(),
+			"opts.EmbeddingBaseURL must override the resolver-provided URL (with /api normalization)")
 	})
 
 	t.Run("ollama custom model only, baseURL falls back to resolver", func(t *testing.T) {
@@ -108,8 +113,9 @@ func TestBuildEmbedder_NewFieldsConfigApplied(t *testing.T) {
 		assert.NoError(t, err)
 		oe := assertOllamaEmbedder(t, embedder)
 		assert.Equal(t, "bge-m3", oe.ModelForTest())
-		assert.Equal(t, "http://fallback:11434", oe.BaseURLForTest(),
-			"empty opts.EmbeddingBaseURL must fall back to resolver URL")
+		// Normalized: /api appended to the resolver-provided URL.
+		assert.Equal(t, "http://fallback:11434/api", oe.BaseURLForTest(),
+			"empty opts.EmbeddingBaseURL must fall back to resolver URL (with /api normalization)")
 	})
 
 	t.Run("ollama custom baseURL only, model falls back to default", func(t *testing.T) {
@@ -123,7 +129,8 @@ func TestBuildEmbedder_NewFieldsConfigApplied(t *testing.T) {
 		assert.NoError(t, err)
 		oe := assertOllamaEmbedder(t, embedder)
 		assert.Equal(t, "nomic-embed-text", oe.ModelForTest())
-		assert.Equal(t, "http://custom:11434", oe.BaseURLForTest())
+		// Normalized: /api appended.
+		assert.Equal(t, "http://custom:11434/api", oe.BaseURLForTest())
 	})
 
 	t.Run("openai custom model changes dimensions", func(t *testing.T) {

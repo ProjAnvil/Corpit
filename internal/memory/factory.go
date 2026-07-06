@@ -276,7 +276,13 @@ func buildEmbedder(deps EngineDeps, opts ChromemOptions) (EmbeddingProvider, err
 		if baseURL == "" {
 			baseURL = resolvedBaseURL
 		}
-		return NewOllamaEmbedder(baseURL, opts.EmbeddingModel), nil
+		embedder := NewOllamaEmbedder(baseURL, opts.EmbeddingModel)
+		// Probe real embedding dimensions. Best-effort: on failure the
+		// embedder keeps its default dims (768). NewOllamaEmbedder already
+		// normalizes the baseURL (appends /api if missing) so the probe
+		// hits /api/embeddings rather than /embeddings.
+		_ = embedder.ProbeDimensions(context.Background())
+		return embedder, nil
 	default:
 		return nil, fmt.Errorf("unknown embedding provider %q (want openai|ollama)", provider)
 	}
@@ -291,6 +297,19 @@ func resolveAPIKey(deps EngineDeps, providerType string) (apiKey, baseURL string
 		return "", "", nil
 	}
 	return deps.KeyResolver(context.Background(), providerType)
+}
+
+// ParseEngineConfigJSON parses the Corp.Config blob into an EngineConfig.
+// It accepts both the canonical wrapped shape
+// ({"memory_engine": {...}}) and a bare EngineConfig JSON ({...}).
+// Returns (cfg, true) on success, (zero, false) on any parse error so the
+// caller can apply the degrade-to-FTS5 policy uniformly.
+//
+// Exported so the API layer can read back the persisted engine config for
+// the GET /corps/:id/memory-engine endpoint without duplicating the parse
+// precedence (wrapped-then-bare).
+func ParseEngineConfigJSON(configJSON string) (EngineConfig, bool) {
+	return parseEngineConfigJSON(configJSON)
 }
 
 // parseEngineConfigJSON parses the Corp.Config blob into an EngineConfig.

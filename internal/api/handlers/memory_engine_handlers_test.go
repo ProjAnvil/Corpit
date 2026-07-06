@@ -50,6 +50,7 @@ func setupMemoryEnv(t *testing.T) *memTestEnv {
 
 	api.Post("/corps", h.CreateCorp)
 	api.Patch("/corps/:id/memory-engine", h.UpdateCorpMemoryEngine)
+	api.Get("/corps/:id/memory-engine", h.GetCorpMemoryEngine)
 	api.Post("/corps/:id/memory/reindex", h.ReindexCorpMemory)
 	api.Get("/corps/:id/memory/reindex", h.GetReindexStatus)
 	api.Post("/memory/probe-embedding-models", h.ProbeEmbeddingModels)
@@ -237,6 +238,99 @@ func TestProbeEmbeddingModels_BadGatewayOnUnreachable(t *testing.T) {
 
 	respBody, _ := io.ReadAll(resp.Body)
 	assert.Contains(t, string(respBody), "ollama probe")
+}
+
+// TestGetCorpMemoryEngine_DefaultFTS5 verifies that a corp with no persisted
+// memory_engine configuration (the legacy / default case) returns a concrete
+// `{"type":"fts5"}` response rather than an empty object — the frontend relies
+// on this so it never has to special-case "no config".
+func TestGetCorpMemoryEngine_DefaultFTS5(t *testing.T) {
+	env := setupMemoryEnv(t)
+	corpID := env.corpID
+
+	// Fresh setupMemoryEnv corp has no memory_engine segment.
+	req, _ := http.NewRequest("GET", "/api/v1/corps/"+corpID+"/memory-engine", nil)
+	resp, err := env.app.Test(req)
+	require.NoError(t, err)
+	assert.Equal(t, fiber.StatusOK, resp.StatusCode)
+
+	var cfg memory.EngineConfig
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&cfg))
+	assert.Equal(t, string(memory.EngineTypeFTS5), cfg.Type)
+	assert.Nil(t, cfg.ChromemOptions, "default FTS5 response should not carry chromem_options")
+	assert.Nil(t, cfg.HybridOptions, "default FTS5 response should not carry hybrid_options")
+}
+
+// TestGetCorpMemoryEngine_AfterPatchReturnsChromem verifies that the GET
+// endpoint round-trips a chromem configuration written via PATCH, preserving
+// the chromem_options sub-fields the frontend needs to repopulate the form
+// (provider/model/base_url).
+func TestGetCorpMemoryEngine_AfterPatchReturnsChromem(t *testing.T) {
+	env := setupMemoryEnv(t)
+	corpID := env.corpID
+
+	// First PATCH a chromem config in.
+	patchBody := `{
+		"memory_engine": {
+			"type": "chromem",
+			"chromem_options": {
+				"embedding_provider": "ollama",
+				"embedding_model": "nomic-embed-text",
+				"embedding_base_url": "http://localhost:11434"
+			}
+		}
+	}`
+	patchReq, _ := http.NewRequest("PATCH", "/api/v1/corps/"+corpID+"/memory-engine", strings.NewReader(patchBody))
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchResp, err := env.app.Test(patchReq)
+	require.NoError(t, err)
+	require.Equal(t, fiber.StatusOK, patchResp.StatusCode)
+
+	// Now GET it back.
+	getReq, _ := http.NewRequest("GET", "/api/v1/corps/"+corpID+"/memory-engine", nil)
+	getResp, err := env.app.Test(getReq)
+	require.NoError(t, err)
+	assert.Equal(t, fiber.StatusOK, getResp.StatusCode)
+
+	var cfg memory.EngineConfig
+	require.NoError(t, json.NewDecoder(getResp.Body).Decode(&cfg))
+	assert.Equal(t, "chromem", cfg.Type)
+	require.NotNil(t, cfg.ChromemOptions, "chromem_options must be populated")
+	assert.Equal(t, "ollama", cfg.ChromemOptions.EmbeddingProvider)
+	assert.Equal(t, "nomic-embed-text", cfg.ChromemOptions.EmbeddingModel)
+	assert.Equal(t, "http://localhost:11434", cfg.ChromemOptions.EmbeddingBaseURL)
+}
+
+// TestGetCorpMemoryEngine_HybridPreservesWeights verifies the GET endpoint
+// returns the hybrid_options sub-fields (used by the frontend to repopulate
+// the fts5_weight / vector_weight sliders).
+func TestGetCorpMemoryEngine_HybridPreservesWeights(t *testing.T) {
+	env := setupMemoryEnv(t)
+	corpID := env.corpID
+
+	patchBody := `{
+		"memory_engine": {
+			"type": "hybrid",
+			"hybrid_options": {"fts5_weight": 0.25, "vector_weight": 0.75}
+		}
+	}`
+	patchReq, _ := http.NewRequest("PATCH", "/api/v1/corps/"+corpID+"/memory-engine", strings.NewReader(patchBody))
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchResp, err := env.app.Test(patchReq)
+	require.NoError(t, err)
+	require.Equal(t, fiber.StatusOK, patchResp.StatusCode)
+
+	getReq, _ := http.NewRequest("GET", "/api/v1/corps/"+corpID+"/memory-engine", nil)
+	getResp, err := env.app.Test(getReq)
+	require.NoError(t, err)
+	assert.Equal(t, fiber.StatusOK, getResp.StatusCode)
+
+	var cfg memory.EngineConfig
+	require.NoError(t, json.NewDecoder(getResp.Body).Decode(&cfg))
+	assert.Equal(t, "hybrid", cfg.Type)
+	require.NotNil(t, cfg.HybridOptions)
+	assert.InDelta(t, 0.25, cfg.HybridOptions.FTS5Weight, 1e-9)
+	assert.InDelta(t, 0.75, cfg.HybridOptions.VectorWeight, 1e-9)
 }
 
 // Compile-time assertion to keep memory import used.

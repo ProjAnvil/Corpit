@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -611,8 +610,6 @@ type PriorityRoundRobin struct {
 	lastSpeakerIdx int
 }
 
-var mentionRegex = regexp.MustCompile(`@(\w+)`)
-
 func (s *PriorityRoundRobin) NextSpeaker(
 	ctx context.Context,
 	room *repository.ChatRoom,
@@ -646,16 +643,16 @@ func (s *PriorityRoundRobin) NextSpeaker(
 		}
 	}
 
-	// Priority 1: @mention
-	mentions := mentionRegex.FindAllStringSubmatch(lastMsg.Content, -1)
-	for _, match := range mentions {
-		name := match[1]
-		for _, c := range candidates {
-			if rt, ok := registry.Get(c); ok {
-				if strings.EqualFold(rt.Profile.Name, name) {
-					return c, nil
-				}
-			}
+	// Priority 1: @mention (DSN_31 §3.5.3 — unified ExtractMentions helper;
+	// first-name / alias / agent_id literals resolve identically to every
+	// other scheduler path).
+	candidateSet := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		candidateSet[c] = true
+	}
+	for _, mm := range ExtractMentions(lastMsg.Content, registry) {
+		if candidateSet[mm.AgentID] {
+			return mm.AgentID, nil
 		}
 	}
 

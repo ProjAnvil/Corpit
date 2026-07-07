@@ -36,6 +36,11 @@ type Profile struct {
 	AllowedTools  []string
 	MaxTurns      int
 	Participation ParticipationConfig
+	// Aliases are additional names by which this agent may be @mentioned
+	// (DSN_31 §3.5.2). Examples: "Bob" for "Bob Wu", a nickname, or a
+	// short handle. Resolution is case-insensitive and must be unique
+	// across the corp to fire. Omit or leave nil to disable alias matching.
+	Aliases []string `json:"aliases,omitempty"`
 }
 
 // Temperament represents the agent's personality style, mapped to a provider temperature.

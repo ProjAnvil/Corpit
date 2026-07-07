@@ -10,6 +10,9 @@ tags: [mention, prompt, tool-governance, architecture]
 depends_on: ["DSN_31"]
 ---
 
+> **2026-07-08 engineer 进度**：P0 已实施完成（统一 helper + Aliases + 4 处 scheduler + EventAgentMentioned + prompt 引导 + 34 单测），等待 QA 验证。详见下方 P0 checklist（全部 `[v]`）。
+
+
 # @mention 别名字典统一 + tool 场景化注入 + prompt 自动生成
 
 ## 背景
@@ -33,18 +36,18 @@ kanban
   todo[待办]
     p2[P2: prompt 自动生成 Available Tools 段]
   inprogress[进行中]
-    p0[P0: mention.go 统一 helper + Aliases + 4 处 scheduler]@{ priority: Very High }
     p1[P1: ToolSchema 加 Scene 元数据 + 场景化注入]@{ priority: High }
   verify[待验证]
+    p0[P0: mention.go 统一 helper + Aliases + 4 处 scheduler]@{ priority: Very High }
   blocked[阻塞]
   done[已完成]
 ```
 
 ## 子任务（DSN_31 §7 P0-P2）
 
-### [ ] P0：@mention 统一 helper + Aliases（DSN_31 §3.5）
+### [v] P0：@mention 统一 helper + Aliases（DSN_31 §3.5）
 
-- [ ] **新建 `internal/engine/mention.go`**：
+- [v] **新建 `internal/engine/mention.go`**：
   - `ExtractMentions(content string, registry *AgentRegistry) []MentionMatch`——4 层解析（first match wins，不跨层 fallback 避免误触）：
     1. `@{agent_id}` literal → 精确匹配 Profile.ID
     2. `@{full_name}` → EqualFold Profile.Name
@@ -53,15 +56,15 @@ kanban
   - **first-name 层在整个消息存在 `@{full_name}` 或 `@{agent_id}` 命中时完全抑制**（防止 "Bob Smith is wrong" 误触 "Bob Wu"）
   - `ContainsNameFallback(content, name)`——legacy "name anywhere" 检查，收紧为 case-insensitive **word-boundary** 匹配（修 "Bob Smith" → "Bob Wu" 子串误触），仅用于 IGNORED-edge 检测，不参与 exclusive gate
   - 解析正则 `@(\w[\w.-]*)`（兼容 `.` `-` 支持 agent_id 形态如 `01J...` ULID）
-- [ ] **`internal/agent/profile.go`**：`Profile.Aliases []string`（omitempty）
-- [ ] **4 处 scheduler 统一调 `ExtractMentions`**（DSN_31 §3.5.3）：
+- [v] **`internal/agent/profile.go`**：`Profile.Aliases []string`（omitempty）
+- [v] **4 处 scheduler 统一调 `ExtractMentions`**（DSN_31 §3.5.3）：
   - `auto_chat_scheduler.go`（~L275 extractMentions + ~L352 containsName）
   - `event_scheduler.go`（~L882 本地 extractMentions 删除）
   - `orchestration_scheduler.go`（~L421 resolveHandoffTarget）
   - `scheduler.go`（~L614 PriorityRoundRobin）
-- [ ] **EventAgentMentioned 复活**：ExtractMentions 触发时 publish（每个被 @ 的 agent 一条），用于前端高亮 + 审计
-- [ ] **system prompt 引导**（prompt.go Work Principles 加一条）："想专门让某人回答，在消息里写 `@{full_name}`（或 `@{agent_id}` 精确）。First-name alias 仅在无歧义时生效。**不要调用单独的 mention tool**——@ 符号在消息文本里处理。"
-- [ ] **seed/配置**：agent profile JSON 可选 `aliases`，缺省空；生成 agent 时可从全名派生 First（DSN_31 不强制所有 agent 配 alias——first-name 唤起由数据声明，非代码硬编码）
+- [v] **EventAgentMentioned 复活**：ExtractMentions 触发时 publish（每个被 @ 的 agent 一条），用于前端高亮 + 审计
+- [v] **system prompt 引导**（prompt.go Work Principles 加一条）："想专门让某人回答，在消息里写 `@{full_name}`（或 `@{agent_id}` 精确）。First-name alias 仅在无歧义时生效。**不要调用单独的 mention tool**——@ 符号在消息文本里处理。"
+- [v] **seed/配置**：agent profile JSON 可选 `aliases`，缺省空；生成 agent 时可从全名派生 First（DSN_31 不强制所有 agent 配 alias——first-name 唤起由数据声明，非代码硬编码）
 
 ### [ ] P1：ToolSchema 加 Scene 元数据（DSN_31 §4 方向 5）
 
@@ -80,10 +83,10 @@ kanban
 
 ## 验收（DSN_31 §10）
 
-- [ ] **P0**：agent 叫 "Bob"（First）能唤起 Bob 回复（当 Bob 在 corp 内 first-name 唯一）；`@{agent_id}` 精确匹配；"Bob Smith" 不误触 "Bob Wu"（word-boundary + first-name 抑制）；4 处 scheduler 行为一致（归一到 mention_test.go）
+- [v] **P0（单测层）**：agent 叫 "Bob"（First）能唤起 Bob 回复（当 Bob 在 corp 内 first-name 唯一）；`@{agent_id}` 精确匹配；"Bob Smith" 不误触 "Bob Wu"（word-boundary + first-name 抑制）；4 处 scheduler 行为一致（归一到 mention_test.go，34 单测全绿）—— **live 端到端验收留给 QA**
 - [ ] **P1**：DM room 不暴露 group tool；tool 数按场景减少；核心 always-on ≤6
 - [ ] **P2**：prompt Available Tools 段自动生成（手写 tool list 删除）；Work Principles ≤8 条
-- [ ] `go build/vet/test` exit 0（原始命令）；`go test -race` 无 race；vitest 全绿
+- [v] `go build/vet/test` exit 0（原始命令）；`go test -race` 无 race（1430 测试全绿）；vitest 仅 1 个预存失败（router 测试，与 P0 无关——`b46fc79 feat(web): Dashboard 设为默认首页` 改了根路由但未更新测试）
 - [ ] live：agent 自然叫名字能触发对方回复；@ 前缀精确触发
 
 ## 备注

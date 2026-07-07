@@ -271,14 +271,31 @@ func (s *AutoChatScheduler) onMessage(ctx context.Context, event Event) {
 		s.detectIgnored(ctx, msg)
 	}
 
-	// Extract @mentions
-	mentionedIDs := s.extractMentions(msg.Content)
+	// Extract @mentions (DSN_31 §3.5 — unified helper replaces per-scheduler
+	// local implementations; first-name/alias resolution is now consistent
+	// across all 4 scheduler paths).
+	mentionMatches := ExtractMentions(msg.Content, s.registry)
+	mentionedIDs := MentionIDs(mentionMatches)
 
-	// Record MENTIONED interactions
-	if s.socialGraph != nil {
-		for _, mid := range mentionedIDs {
-			_ = s.socialGraph.RecordInteraction(ctx, msg.SenderID, mid, "MENTIONED")
+	// Record MENTIONED interactions + publish EventAgentMentioned for each
+	// resolved @mention (DSN_31 §3.5.4 — revives the previously dead event
+	// definition; one event per mentioned agent for frontend highlight +
+	// audit).
+	for _, mm := range mentionMatches {
+		if s.socialGraph != nil {
+			_ = s.socialGraph.RecordInteraction(ctx, msg.SenderID, mm.AgentID, "MENTIONED")
 		}
+		s.eventBus.Publish(Event{
+			Type:    EventAgentMentioned,
+			RoomID:  s.roomID,
+			AgentID: mm.AgentID,
+			Data: map[string]string{
+				"agent_id":   mm.AgentID,
+				"matched_by": mm.MatchedBy,
+				"sender_id":  msg.SenderID,
+				"message_id": msg.ID,
+			},
+		})
 	}
 
 	// Get room members
@@ -349,7 +366,7 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 		return
 	}
 
-	mentioned := contains(mentionedIDs, agentID) || containsName(msg.Content, rt.Profile.Name)
+	mentioned := contains(mentionedIDs, agentID) || ContainsNameFallback(msg.Content, rt.Profile.Name)
 
 	// Degradation: MINIMAL mode only responds to @mentions
 	if s.config.DegradationMode == DegradeMinimal && !mentioned {
@@ -1049,13 +1066,13 @@ func (s *AutoChatScheduler) detectIgnored(ctx context.Context, currentMsg *repos
 		if m.SenderID != senderID {
 			continue
 		}
-		mentioned := s.extractMentions(m.Content)
-		for _, mid := range mentioned {
+		mentioned := ExtractMentions(m.Content, s.registry)
+		for _, mid := range MentionIDs(mentioned) {
 			respondedTo[mid] = true
 		}
 		for speakerID := range spoken {
 			if rt, ok := s.registry.Get(speakerID); ok {
-				if containsName(m.Content, rt.Profile.Name) {
+				if ContainsNameFallback(m.Content, rt.Profile.Name) {
 					respondedTo[speakerID] = true
 				}
 			}
@@ -1068,28 +1085,6 @@ func (s *AutoChatScheduler) detectIgnored(ctx context.Context, currentMsg *repos
 			_ = s.socialGraph.RecordInteraction(ctx, senderID, speakerID, "IGNORED")
 		}
 	}
-}
-
-func (s *AutoChatScheduler) extractMentions(content string) []string {
-	// Extract @mentions from content — match @name patterns
-	var ids []string
-	words := strings.Fields(content)
-	for _, w := range words {
-		if strings.HasPrefix(w, "@") {
-			name := strings.TrimPrefix(w, "@")
-			name = strings.Trim(name, ",.!?;:")
-			if name != "" {
-				// Try to resolve by name
-				for _, rt := range s.registry.List() {
-					if strings.EqualFold(rt.Profile.Name, name) {
-						ids = append(ids, rt.Profile.ID)
-						break
-					}
-				}
-			}
-		}
-	}
-	return ids
 }
 
 func (s *AutoChatScheduler) getSenderInfo(ctx context.Context, senderID string) (string, string) {
@@ -1109,8 +1104,4 @@ func contains(slice []string, val string) bool {
 		}
 	}
 	return false
-}
-
-func containsName(content, name string) bool {
-	return strings.Contains(strings.ToLower(content), strings.ToLower(name))
 }

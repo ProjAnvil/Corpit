@@ -417,29 +417,42 @@ func (s *OrchestrationScheduler) buildSequentialOrder(members []*repository.Room
 }
 
 // resolveHandoffTarget parses @mentions from the latest non-system message and
-// returns the first mentioned agent that is a current member.
+// returns the first mentioned agent that is a current member. Uses the
+// unified ExtractMentions helper (DSN_31 §3.5.3) so first-name / alias /
+// agent_id literals resolve identically to every other scheduler path.
 func (s *OrchestrationScheduler) resolveHandoffTarget(ctx context.Context, members []*repository.RoomMember) (string, bool) {
 	msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, 5)
 	if err != nil || len(msgs) == 0 {
 		return "", false
 	}
 	present := make(map[string]bool, len(members))
-	byName := make(map[string]string, len(members))
 	for _, m := range members {
 		present[m.AgentID] = true
-		if rt, exists := s.registry.Get(m.AgentID); exists && rt != nil {
-			// Use the agent's registered profile name; fall back to ID.
-			byName[strings.ToLower(rt.Profile.Name)] = m.AgentID
-		}
 	}
 	for i := len(msgs) - 1; i >= 0; i-- {
 		msg := msgs[i]
 		if msg.SenderID == "system" {
 			continue
 		}
-		for name, id := range byName {
-			if strings.Contains(strings.ToLower(msg.Content), "@"+name) && present[id] {
-				return id, true
+		// Use the unified helper so resolution order (agent_id → full_name
+		// → alias → first_name) is identical across all 4 schedulers.
+		matches := ExtractMentions(msg.Content, s.registry)
+		for _, mm := range matches {
+			if present[mm.AgentID] {
+				// Publish the resolved mention for audit/UI parity with
+				// the other scheduler paths (DSN_31 §3.5.4).
+				s.eventBus.Publish(Event{
+					Type:    EventAgentMentioned,
+					RoomID:  s.roomID,
+					AgentID: mm.AgentID,
+					Data: map[string]string{
+						"agent_id":   mm.AgentID,
+						"matched_by": mm.MatchedBy,
+						"sender_id":  msg.SenderID,
+						"message_id": msg.ID,
+					},
+				})
+				return mm.AgentID, true
 			}
 		}
 		// Only inspect the most recent message for handoff target.

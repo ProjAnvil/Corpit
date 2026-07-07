@@ -150,6 +150,10 @@ type AgentConfig struct {
 	ToolMode             string            `json:"tool_mode"             yaml:"tool_mode"`
 	DisabledBuiltinTools []string          `json:"disabled_builtin_tools" yaml:"disabled_builtin_tools"`
 	PermissionMode       string            `json:"permission_mode"        yaml:"permission_mode"`
+	// Aliases are optional @mention aliases for this agent (DSN_31 §3.5.2).
+	// Each entry is matched case-insensitively and must be unique across
+	// the corp to fire. Omit for the default (no aliases).
+	Aliases []string `json:"aliases" yaml:"aliases"`
 }
 
 type PersonalityConfig struct {

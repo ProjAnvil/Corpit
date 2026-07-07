@@ -426,6 +426,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		},
 		AllowedTools: agentCfg.AllowedTools,
 		MaxTurns:     agentCfg.MaxTurns,
+		Aliases:      agentCfg.Aliases,
 	}
 
 	// Build system prompt

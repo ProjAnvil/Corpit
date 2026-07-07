@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -429,8 +428,11 @@ func (s *EventDrivenScheduler) handleExecutionMessage(ctx context.Context, msg *
 		return
 	}
 
-	// Check for @mentions
-	mentionedAgents := s.extractMentions(ctx, msg.Content)
+	// Check for @mentions (DSN_31 §3.5 — unified ExtractMentions helper
+	// replaces the per-scheduler local implementation; first-name/alias
+	// resolution is now consistent across all 4 scheduler paths).
+	mentionedAgents := MentionIDs(ExtractMentions(msg.Content, s.registry))
+	s.publishMentionEvents(msg)
 	for _, agentID := range mentionedAgents {
 		aid := agentID
 		go func() {
@@ -466,7 +468,8 @@ func (s *EventDrivenScheduler) handleReviewMessage(ctx context.Context, msg *rep
 		return
 	}
 
-	mentionedAgents := s.extractMentions(ctx, msg.Content)
+	mentionedAgents := MentionIDs(ExtractMentions(msg.Content, s.registry))
+	s.publishMentionEvents(msg)
 	for _, agentID := range mentionedAgents {
 		aid := agentID
 		go func() {
@@ -877,24 +880,25 @@ func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID s
 	return sb.String(), nil
 }
 
-var edsMentionRegex = regexp.MustCompile(`@(\w+)`)
-
-func (s *EventDrivenScheduler) extractMentions(ctx context.Context, content string) []string {
-	matches := edsMentionRegex.FindAllStringSubmatch(content, -1)
-	if len(matches) == 0 {
-		return nil
+// publishMentionEvents publishes EventAgentMentioned for every agent
+// resolved from msg.Content via the unified ExtractMentions helper
+// (DSN_31 §3.5.4 — revives the previously dead event definition). One
+// event per mentioned agent; frontend uses it for highlight + audit log.
+func (s *EventDrivenScheduler) publishMentionEvents(msg *repository.Message) {
+	matches := ExtractMentions(msg.Content, s.registry)
+	for _, mm := range matches {
+		s.eventBus.Publish(Event{
+			Type:    EventAgentMentioned,
+			RoomID:  s.roomID,
+			AgentID: mm.AgentID,
+			Data: map[string]string{
+				"agent_id":   mm.AgentID,
+				"matched_by": mm.MatchedBy,
+				"sender_id":  msg.SenderID,
+				"message_id": msg.ID,
+			},
+		})
 	}
-
-	var agentIDs []string
-	for _, match := range matches {
-		name := match[1]
-		for _, rt := range s.registry.List() {
-			if strings.EqualFold(rt.Profile.Name, name) {
-				agentIDs = append(agentIDs, rt.Profile.ID)
-			}
-		}
-	}
-	return agentIDs
 }
 
 func (s *EventDrivenScheduler) checkTermination() bool {

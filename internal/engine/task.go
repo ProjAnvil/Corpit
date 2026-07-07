@@ -36,8 +36,13 @@ func NewTaskManager(
 	}
 }
 
-// CreateTask creates a new task and optionally creates an associated chat room.
-func (tm *TaskManager) CreateTask(ctx context.Context, title, description, createdBy string, priority int, autoRoom bool) (*repository.Task, error) {
+// CreateTask creates a new task bound to the given room context.
+//
+// roomID is the parent room this task lives in; it may be empty for legacy
+// callers, but MCP/HTTP entry points are expected to validate a non-empty
+// room_id before reaching here. The TaskManager never auto-creates a room for
+// a task — that decision belongs to the caller.
+func (tm *TaskManager) CreateTask(ctx context.Context, title, description, createdBy string, priority int, roomID string) (*repository.Task, error) {
 	if priority == 0 {
 		priority = 3
 	}
@@ -49,22 +54,13 @@ func (tm *TaskManager) CreateTask(ctx context.Context, title, description, creat
 		CreatedBy:   createdBy,
 		Status:      repository.TaskStatusCreated,
 		Priority:    priority,
+		RoomID:      roomID,
 	}
 	if err := tm.taskRepo.Create(ctx, task); err != nil {
 		return nil, fmt.Errorf("create task: %w", err)
 	}
 
-	// Optionally create an associated chatroom
-	if autoRoom && tm.chatMgr != nil {
-		roomName := fmt.Sprintf("task-%s", task.ID[:8])
-		room, err := tm.chatMgr.CreateRoom(ctx, roomName, title, createdBy)
-		if err == nil {
-			task.RoomID = room.ID
-			tm.taskRepo.UpdateRoomID(ctx, task.ID, room.ID)
-		}
-	}
-
-	tm.logger.Info("task created", "id", task.ID, "title", title, "by", createdBy)
+	tm.logger.Info("task created", "id", task.ID, "title", title, "by", createdBy, "room", roomID)
 	tm.eventBus.Publish(Event{
 		Type:   EventTaskCreated,
 		CorpID: tm.corpID,

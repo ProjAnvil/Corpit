@@ -157,7 +157,9 @@ func (to *TaskOrchestrator) RejectPlan(taskID, feedback string) error {
 }
 
 // onTaskCreated handles EventTaskCreated. Root tasks (no parent) are automatically
-// orchestrated: find CEO, create room, and begin decomposition.
+// orchestrated inside the task's parent room: the task must already carry a
+// RoomID (its context room). Tasks without a RoomID are skipped — the
+// orchestrator never creates a new room per task.
 func (to *TaskOrchestrator) onTaskCreated(event Event) {
 	task, ok := event.Data.(*repository.Task)
 	if !ok {
@@ -167,6 +169,13 @@ func (to *TaskOrchestrator) onTaskCreated(event Event) {
 	if task.ParentID != "" {
 		return
 	}
+
+	// A task must be bound to a room context. Never auto-create one.
+	if task.RoomID == "" {
+		to.logger.Warn("task has no room_id, cannot orchestrate", "task", task.ID)
+		return
+	}
+	roomID := task.RoomID
 
 	ctx := context.Background()
 
@@ -183,23 +192,9 @@ func (to *TaskOrchestrator) onTaskCreated(event Event) {
 		return
 	}
 
-	// Ensure the task has a room
-	roomID := task.RoomID
-	if roomID == "" && to.engine.ChatRoomManager != nil {
-		roomName := fmt.Sprintf("orchestration-%s", task.ID[:8])
-		room, err := to.engine.ChatRoomManager.CreateRoom(ctx, roomName, task.Title, "system")
-		if err != nil {
-			to.logger.Error("failed to create orchestration room", "task", task.ID, "error", err)
-			return
-		}
-		roomID = room.ID
-		if err := to.engine.taskRepo.UpdateRoomID(ctx, task.ID, roomID); err != nil {
-			to.logger.Warn("failed to update task room_id", "task", task.ID, "error", err)
-		}
-	}
-
-	// Invite CEO to the room
-	if roomID != "" && to.engine.ChatRoomManager != nil {
+	// Ensure the CEO is in the task's parent room (idempotent — CEO may already
+	// be a member). This joins the existing context room; it never creates one.
+	if to.engine.ChatRoomManager != nil {
 		if err := to.engine.ChatRoomManager.JoinRoom(ctx, roomID, ceoID); err != nil {
 			to.logger.Warn("failed to invite CEO to room", "ceo", ceoID, "room", roomID, "error", err)
 		}

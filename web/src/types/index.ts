@@ -145,6 +145,10 @@ export interface Task {
   status: string
   priority: number
   room_id?: string
+  /** Echoed by the backend (task DTO) so the UI can render the context room
+   *  name without a separate room lookup. TasksView still falls back to its
+   *  own roomMap for resilience. */
+  room_name?: string
   created_at: string
   updated_at: string
   completed_at?: string

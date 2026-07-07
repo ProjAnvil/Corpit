@@ -55,6 +55,7 @@ func TestTaskOrchestrator_OnTaskCreated_FindsCEO(t *testing.T) {
 	task := &repository.Task{
 		ID:       "task-1",
 		Title:    "Build feature",
+		RoomID:   "room-1",
 		ParentID: "",
 	}
 	eb.Publish(Event{
@@ -70,7 +71,7 @@ func TestTaskOrchestrator_OnTaskCreated_FindsCEO(t *testing.T) {
 	assert.Equal(t, "ceo-1", state.CEOID)
 }
 
-func TestTaskOrchestrator_OnTaskCreated_CreatesRoom(t *testing.T) {
+func TestTaskOrchestrator_OnTaskCreated_SkipsWithoutRoomID(t *testing.T) {
 	eb := NewEventBus()
 	reg := NewAgentRegistry()
 
@@ -78,10 +79,10 @@ func TestTaskOrchestrator_OnTaskCreated_CreatesRoom(t *testing.T) {
 	require.NoError(t, reg.Register(ceoRT))
 
 	eng := &Engine{
-		AgentRegistry:  reg,
-		EventBus:       eb,
-		TaskManager:    &TaskManager{eventBus: eb},
-		taskRepo:       &repository.TaskRepo{},
+		AgentRegistry: reg,
+		EventBus:      eb,
+		TaskManager:   &TaskManager{eventBus: eb},
+		taskRepo:      &repository.TaskRepo{},
 	}
 
 	to := NewTaskOrchestrator(eng, eb, OrchestrationConfig{
@@ -92,8 +93,10 @@ func TestTaskOrchestrator_OnTaskCreated_CreatesRoom(t *testing.T) {
 	to.Start(t.Context())
 	defer to.Stop()
 
+	// A root task without a room_id must NOT be orchestrated and must NOT
+	// trigger creation of a new room. It is simply skipped.
 	task := &repository.Task{
-		ID:       "task-2",
+		ID:       "task-no-room",
 		Title:    "Build feature",
 		RoomID:   "",
 		ParentID: "",
@@ -106,10 +109,52 @@ func TestTaskOrchestrator_OnTaskCreated_CreatesRoom(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 
-	state, err := to.GetState("task-2")
+	_, err := to.GetState("task-no-room")
+	assert.Error(t, err, "task without room_id must not create orchestration state")
+}
+
+func TestTaskOrchestrator_OnTaskCreated_UsesParentRoom(t *testing.T) {
+	eb := NewEventBus()
+	reg := NewAgentRegistry()
+
+	ceoRT := makeOrchestratorRuntime("ceo-1", "Big Boss", "CEO", agent.LevelCEO)
+	require.NoError(t, reg.Register(ceoRT))
+
+	eng := &Engine{
+		AgentRegistry: reg,
+		EventBus:      eb,
+		TaskManager:   &TaskManager{eventBus: eb},
+		taskRepo:      &repository.TaskRepo{},
+	}
+
+	to := NewTaskOrchestrator(eng, eb, OrchestrationConfig{
+		AutoDecompose:   false,
+		AutoAssign:      false,
+		RequireApproval: false,
+	})
+	to.Start(t.Context())
+	defer to.Stop()
+
+	// A task with an explicit RoomID is orchestrated inside that room; the
+	// orchestrator must use it as-is and never spawn a new room.
+	parentRoom := "parent-room-1"
+	task := &repository.Task{
+		ID:       "task-with-room",
+		Title:    "Build feature",
+		RoomID:   parentRoom,
+		ParentID: "",
+	}
+	eb.Publish(Event{
+		Type:   EventTaskCreated,
+		CorpID: "corp-1",
+		Data:   task,
+	})
+
+	time.Sleep(50 * time.Millisecond)
+
+	state, err := to.GetState("task-with-room")
 	require.NoError(t, err)
-	// When ChatRoomManager is nil, no room is created
-	assert.Equal(t, "", state.RoomID)
+	assert.Equal(t, parentRoom, state.RoomID, "orchestrator must use the task's parent room")
 }
 
 func TestTaskOrchestrator_AssembleTeam_InvitesAgents(t *testing.T) {

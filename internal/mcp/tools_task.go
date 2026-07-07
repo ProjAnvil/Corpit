@@ -10,14 +10,14 @@ import (
 func (s *Server) registerTaskTools() {
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_create_task",
-		Description: "Create a new task, optionally with an auto-created discussion room",
+		Description: "Create a new task in the current room context. The task is orchestrated inside this room — no separate room is created. room_id resolves via explicit argument, the agent's current room, or the last created room.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"title":       map[string]any{"type": "string", "description": "Task title"},
 				"description": map[string]any{"type": "string", "description": "Task description"},
 				"priority":    map[string]any{"type": "number", "description": "Priority 1-5 (1=highest, default 3)"},
-				"auto_room":   map[string]any{"type": "boolean", "description": "Create an associated chat room (default true)"},
+				"room_id":     map[string]any{"type": "string", "description": "Optional room context. Defaults to the agent's current room."},
 			},
 			"required": []string{"title"},
 		},
@@ -28,16 +28,19 @@ func (s *Server) registerTaskTools() {
 		if p, ok := args["priority"].(float64); ok && p > 0 {
 			priority = int(p)
 		}
-		autoRoom := true
-		if ar, ok := args["auto_room"].(bool); ok {
-			autoRoom = ar
-		}
 
 		if s.engine.TaskManager == nil {
 			return nil, fmt.Errorf("task manager not available")
 		}
 
-		task, err := s.engine.TaskManager.CreateTask(ctx, title, desc, sess.AgentID, priority, autoRoom)
+		// A task must be bound to a room context (the room it is created in).
+		// Resolve via the same three-layer fallback as other room-scoped tools.
+		roomID, err := s.resolveRoomID(sess, args)
+		if err != nil {
+			return nil, fmt.Errorf("task requires a room context: %w", err)
+		}
+
+		task, err := s.engine.TaskManager.CreateTask(ctx, title, desc, sess.AgentID, priority, roomID)
 		if err != nil {
 			return nil, err
 		}

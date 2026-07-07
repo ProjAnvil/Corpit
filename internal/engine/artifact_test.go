@@ -47,7 +47,7 @@ func TestArtifactVersioning(t *testing.T) {
 	}
 	require.NoError(t, eng.OrgManager.CreateAgent(ctx, ag))
 
-	task, err := eng.TaskManager.CreateTask(ctx, "Build feature", "", ag.ID, 1, false)
+	task, err := eng.TaskManager.CreateTask(ctx, "Build feature", "", ag.ID, 1, "")
 	require.NoError(t, err)
 
 	am := engine.NewArtifactManager(db, eng.TaskManager, eng.EventBus)
@@ -94,7 +94,7 @@ func TestArtifactReview(t *testing.T) {
 	}
 	require.NoError(t, eng.OrgManager.CreateAgent(ctx, reviewer))
 
-	task, err := eng.TaskManager.CreateTask(ctx, "Review task", "", author.ID, 1, false)
+	task, err := eng.TaskManager.CreateTask(ctx, "Review task", "", author.ID, 1, "")
 	require.NoError(t, err)
 
 	am := engine.NewArtifactManager(db, eng.TaskManager, eng.EventBus)

@@ -211,13 +211,35 @@ func TestCreateTask_And_ListTasks(t *testing.T) {
 		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
-	body := `{"title":"Build API","description":"Build REST API","created_by":"` + ag.ID + `","priority":1,"auto_room":false}`
+	// Task must be bound to a room context (room_id required).
+	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "task-room", "for task", ag.ID)
+	require.NoError(t, err)
+	body := `{"title":"Build API","description":"Build REST API","created_by":"` + ag.ID + `","priority":1,"room_id":"` + room.ID + `"}`
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/tasks", body)
 	assert.Equal(t, http.StatusCreated, resp.StatusCode)
 	created := readBody(t, resp)
 	assert.Equal(t, "Build API", created["title"])
+	assert.Equal(t, room.ID, created["room_id"], "task DTO must echo the room_id")
+	assert.Equal(t, "task-room", created["room_name"], "task DTO must include room_name")
 	resp2 := doGet(t, env.app, "/api/v1/tasks")
 	assert.Equal(t, http.StatusOK, resp2.StatusCode)
+}
+
+func TestCreateTask_RequiresRoomID(t *testing.T) {
+	env := setupEnv(t)
+	ctx := context.Background()
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+	ag := &repository.Agent{
+		CorpID: env.eng.CorpID(), DeptID: dept.ID,
+		Name: "Dev", Role: "Dev", Level: "IC",
+		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
+	// Missing room_id must be rejected with 400, never auto-create a room.
+	body := `{"title":"No Room","description":"fail","created_by":"` + ag.ID + `","priority":1}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/tasks", body)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
 
 func TestGetTask_NotFound(t *testing.T) {
@@ -237,7 +259,7 @@ func TestListArtifacts(t *testing.T) {
 		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
-	task, err := env.eng.TaskManager.CreateTask(ctx, "T1", "", ag.ID, 1, false)
+	task, err := env.eng.TaskManager.CreateTask(ctx, "T1", "", ag.ID, 1, "")
 	require.NoError(t, err)
 	_, err = env.eng.TaskManager.CreateArtifact(ctx, task.ID, ag.ID, "code", "main.go", "package main")
 	require.NoError(t, err)

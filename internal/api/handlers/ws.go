@@ -160,7 +160,7 @@ func normalizeEventData(evt engine.Event) any {
 	case *repository.ChatRoom:
 		return toRoomDTO(d)
 	case *repository.Task:
-		return toTaskDTO(d)
+		return toTaskDTO(d, "")
 	default:
 		return evt.Data
 	}

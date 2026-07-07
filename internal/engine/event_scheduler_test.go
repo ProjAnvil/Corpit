@@ -354,7 +354,7 @@ func TestEventDrivenScheduler_TaskAssigned_InExecution(t *testing.T) {
 	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
 
 	// Create a task with the room
-	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, false)
+	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, "")
 	require.NoError(t, err)
 
 	// Move to execution
@@ -388,7 +388,7 @@ func TestEventDrivenScheduler_TaskAssigned_InPlanning_NoWork(t *testing.T) {
 	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "Task done!")
 	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
 
-	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, false)
+	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, "")
 	require.NoError(t, err)
 
 	// Room stays in planning phase (default)
@@ -515,7 +515,7 @@ func TestEventDrivenScheduler_PhaseChanged_ToExecution_TriggersAgents(t *testing
 	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
 
 	// Create and assign a task in the room
-	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, false)
+	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, "")
 	require.NoError(t, err)
 	taskRepo := repository.NewTaskRepo(db.DB)
 	require.NoError(t, taskRepo.UpdateRoomID(ctx, task.ID, room.ID))
@@ -580,7 +580,7 @@ func TestEventDrivenScheduler_DependencyResolved(t *testing.T) {
 	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
 
 	// Create and assign a task
-	task, err := taskMgr.CreateTask(ctx, "Build Frontend", "React UI", "human", 2, false)
+	task, err := taskMgr.CreateTask(ctx, "Build Frontend", "React UI", "human", 2, "")
 	require.NoError(t, err)
 	taskRepo := repository.NewTaskRepo(db.DB)
 	require.NoError(t, taskRepo.UpdateRoomID(ctx, task.ID, room.ID))

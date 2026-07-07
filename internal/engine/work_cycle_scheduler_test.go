@@ -146,7 +146,7 @@ func TestWorkCycleScheduler_OnTaskAssigned_TriggersWork(t *testing.T) {
 	require.NoError(t, agentRepo.Create(ctx, agentRec))
 
 	// Create a task
-	task, err := eng.TaskManager.CreateTask(ctx, "Test Task", "Test description", "human", 3, false)
+	task, err := eng.TaskManager.CreateTask(ctx, "Test Task", "Test description", "human", 3, "")
 	require.NoError(t, err)
 
 	// Assign to the DB-backed agent
@@ -167,9 +167,9 @@ func TestWorkCycleScheduler_AutoAssignCreatedTasks(t *testing.T) {
 	ctx := context.Background()
 
 	// Create tasks with no assignee
-	task1, err := eng.TaskManager.CreateTask(ctx, "Task 1", "Build backend API", "human", 2, false)
+	task1, err := eng.TaskManager.CreateTask(ctx, "Task 1", "Build backend API", "human", 2, "")
 	require.NoError(t, err)
-	task2, err := eng.TaskManager.CreateTask(ctx, "Task 2", "Design frontend UI", "human", 3, false)
+	task2, err := eng.TaskManager.CreateTask(ctx, "Task 2", "Design frontend UI", "human", 3, "")
 	require.NoError(t, err)
 
 	// Create the work cycle scheduler

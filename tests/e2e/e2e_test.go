@@ -132,7 +132,7 @@ func TestE2E_CreateTask_AssignToAgent_VerifyStatus(t *testing.T) {
 	require.NotEmpty(t, charlieID)
 
 	// Create a task
-	task, err := env.Engine.TaskManager.CreateTask(ctx, "Build API endpoint", "Implement the /api/v1/users endpoint", "human", 3, false)
+	task, err := env.Engine.TaskManager.CreateTask(ctx, "Build API endpoint", "Implement the /api/v1/users endpoint", "human", 3, "")
 	require.NoError(t, err, "create task should succeed")
 	assert.NotEmpty(t, task.ID)
 	assert.Equal(t, repository.TaskStatusCreated, task.Status)

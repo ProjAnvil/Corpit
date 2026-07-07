@@ -56,6 +56,16 @@ type QueryOptions struct {
 	Partner                 string   // langchain-only: which partner backend ("anthropic" / "openai" / "ollama"); ignored by other providers
 	PermissionMode          string   // "default" or "supervised"
 
+	// OnRetry, if non-nil, is invoked by the provider before each retry
+	// backoff and once on final exhaustion. See RetryCallback for the full
+	// contract. Read once at the start of QuerySync/QueryStream; it is NOT
+	// merged via mergeSafeOpts (OnRetry is per-call state).
+	//
+	// DSN_30 §4.1: providers that implement retry (Claude, LangChain) MUST
+	// invoke this callback; providers without retry simply function and the
+	// application layer treats all errors as final failures.
+	OnRetry RetryCallback
+
 	// ToolApprovalCallback is called when the Claude CLI requests permission
 	// to use a tool. Only set when PermissionMode is "supervised".
 	// The callback blocks until the human responds. It receives the tool
@@ -104,7 +114,53 @@ type StreamCallback func(token string)
 // The implementation typically blocks waiting for human input.
 type ToolApprovalCallback func(toolName string, input map[string]any) (allow bool, err error)
 
+// RetryCallback reports each retry attempt taken by a provider's internal
+// retry logic. Providers that implement retry (Claude, LangChain, future
+// OpenAI/Gemini) MUST invoke this callback before each retry sleep, so the
+// application layer can surface "retrying N/M" to the user.
+//
+// Contract (DSN_30 §4.1):
+//   - attempt     : 1-based index of the FAILED attempt that triggered this retry
+//   - maxAttempts : total attempt budget (e.g. 3 = 1 initial + 2 retries)
+//   - err         : the error that caused the retry (already classified
+//     as retryable by the provider's isRetryable*Error check)
+//   - willRetry   : true = another attempt will follow after backoff;
+//     false = this is the last attempt (final failure imminent)
+//
+// Providers MUST call OnRetry exactly once per retry decision. The final
+// failure (maxAttempts reached) MUST also trigger a call with willRetry=false
+// so the application layer can transition state without inspecting the
+// returned error chain.
+//
+// Non-retryable errors (errors that the provider's isRetryable*Error rejected)
+// do NOT trigger OnRetry — the application layer's failure handler runs
+// ClassifyError on the returned error instead.
+//
+// Nil opts or nil OnRetry = no-op; providers MUST handle nil safely.
+type RetryCallback func(attempt, maxAttempts int, err error, willRetry bool)
+
 // AIProvider is the interface all AI backends must implement.
+//
+// Retry contract (DSN_30 §4.1):
+// Implementations SHOULD implement retry for transient errors (429 rate limit,
+// transport errors, 5xx server errors) with exponential backoff. Before each
+// retry backoff, implementations MUST invoke opts.OnRetry (if non-nil) with
+// the failed attempt number, max attempts, the triggering error, and
+// willRetry=true. On final exhaustion (max attempts reached), implementations
+// MUST invoke opts.OnRetry with willRetry=false so the application layer can
+// transition state without parsing the returned error chain.
+//
+// Non-retryable errors MUST NOT trigger OnRetry; the application layer will
+// run ClassifyError on the returned error and surface the appropriate UX.
+//
+// Implementations without retry still function; the application layer will
+// treat all errors as final failures (no retrying state shown to the user).
+//
+// Error classification contract (DSN_30 §4.2):
+// Implementations SHOULD ensure their returned errors are classifiable by the
+// package-level ClassifyError function. Claude-specific errors are recognized
+// via parseClaudeErrorSubtype; other providers fall through to ErrCatUnknown
+// (retryable=true) until they wire their own subtype detection.
 type AIProvider interface {
 	Name() string
 	// Ping performs a lightweight connectivity check (e.g. list-models API).

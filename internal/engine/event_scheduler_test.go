@@ -1543,10 +1543,19 @@ func TestEventDrivenScheduler_StreamOutputTrue_PublishesStreamEnd(t *testing.T) 
 	var sawStreamEnd atomic.Bool
 	var sawStreamDelta atomic.Bool
 	var endEvent engine.Event
+	var endEventMu sync.Mutex
 	eventBus.Subscribe(engine.EventStreamEnd, func(e engine.Event) {
 		if e.RoomID == room.ID && e.AgentID == ag.ID {
-			sawStreamEnd.Store(true)
+			// DSN_30: write endEvent under the mutex BEFORE releasing via
+			// sawStreamEnd.Store. The test main goroutine polls
+			// sawStreamEnd.Load() and only reads endEvent after seeing true,
+			// so the mutex-locked write provides the happens-before edge that
+			// the previous bare assignment (Store-then-assign) lacked — that
+			// ordering was flagged by -race as a data race.
+			endEventMu.Lock()
 			endEvent = e
+			endEventMu.Unlock()
+			sawStreamEnd.Store(true)
 		}
 	})
 	eventBus.Subscribe(engine.EventStreamDelta, func(e engine.Event) {
@@ -1562,7 +1571,11 @@ func TestEventDrivenScheduler_StreamOutputTrue_PublishesStreamEnd(t *testing.T) 
 		"stream.end must fire after the streaming branch runs")
 	assert.True(t, sawStreamDelta.Load(), "stream.delta must fire before stream.end")
 
-	data, ok := endEvent.Data.(map[string]string)
+	// Read endEvent under the same mutex that guards the handler's write.
+	endEventMu.Lock()
+	endData := endEvent.Data
+	endEventMu.Unlock()
+	data, ok := endData.(map[string]string)
 	require.True(t, ok, "stream.end Data must be map[string]string")
 	assert.NotEmpty(t, data["message_id"], "stream.end must carry the pre-allocated message ID")
 	assert.Contains(t, data["content"], "streaming reply",

@@ -34,6 +34,21 @@ type Runtime struct {
 	currentRoom  atomic.Value // stores string; concurrency-safe room ID
 	Inbox        chan InboxMessage
 
+	// retryCB is a per-call provider RetryCallback injected by the scheduler
+	// before Chat/ChatStream/ChatWithDetails so provider-layer retry attempts
+	// surface as agent.retry events on the EventBus. Per-call invariant:
+	// scheduler sets it, runtime reads it via buildQueryOptions, scheduler
+	// defers cleanup to nil.
+	//
+	// Backed by atomic.Pointer so the race detector is satisfied even when
+	// the scheduler's CAS-protected invokeAgent runs back-to-back on the
+	// same Runtime (DSN_30 §8 R10). The CAS serializes the chat path, but
+	// the defer cleanup (SetRetryCallback(nil)) and the next invocation's
+	// SetRetryCallback(cb) are not formally synchronized without this
+	// atomic — the race detector flagged the previous bare-assignment
+	// version in TestEventDrivenScheduler_ConcurrentEvents.
+	retryCB atomic.Pointer[provider.RetryCallback]
+
 	// toolMsgSent is set to 1 when the agent sends a message via a tool during Chat().
 	// Schedulers should check this to avoid posting a duplicate response.
 	toolMsgSent atomic.Int32
@@ -137,7 +152,7 @@ func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb Status
 		"status", "thinking")
 	start := time.Now()
 
-	msgs, err := r.provider.QuerySync(ctx, message, nil)
+	msgs, err := r.provider.QuerySync(ctx, message, r.buildQueryOptions())
 	if err != nil {
 		elapsed := time.Since(start)
 		r.SetStatus(StatusIdle)
@@ -229,7 +244,7 @@ func (r *Runtime) ChatStream(ctx context.Context, message string, onDelta Stream
 		"message_len", len(message))
 	start := time.Now()
 
-	msgs, err := sp.QueryStream(ctx, message, nil, func(token string) {
+	msgs, err := sp.QueryStream(ctx, message, r.buildQueryOptions(), func(token string) {
 		if onDelta != nil {
 			onDelta(token, "text")
 		}
@@ -330,6 +345,34 @@ func (r *Runtime) MarkToolMessageSent() { r.toolMsgSent.Store(1) }
 
 // DidSendToolMessage returns true if the agent sent a message via a tool since last reset.
 func (r *Runtime) DidSendToolMessage() bool { return r.toolMsgSent.Load() != 0 }
+
+// SetRetryCallback sets a per-call provider RetryCallback (DSN_30 §5.2.1).
+// Pass nil to clear. The scheduler must call this BEFORE Chat/ChatStream/
+// ChatWithDetails and clear it via defer to avoid leaking the callback to the
+// next invocation.
+//
+// Backed by atomic.Pointer so concurrent defer-cleanup + next-invocation
+// sequences don't trip the race detector (DSN_30 §8 R10).
+func (r *Runtime) SetRetryCallback(cb provider.RetryCallback) {
+	if cb == nil {
+		r.retryCB.Store(nil)
+		return
+	}
+	r.retryCB.Store(&cb)
+}
+
+// buildQueryOptions constructs per-call provider QueryOptions. Only OnRetry is
+// populated today; the rest of the QueryOptions surface is set at provider
+// construction time (per the mergeSafeOpts convention in claude.go /
+// langchain.go). Returns nil when no per-call state is needed, preserving the
+// pre-DSN_30 calling convention (providers handle nil opts as no-op).
+func (r *Runtime) buildQueryOptions() *provider.QueryOptions {
+	cbPtr := r.retryCB.Load()
+	if cbPtr == nil {
+		return nil
+	}
+	return &provider.QueryOptions{OnRetry: *cbPtr}
+}
 
 // CreateMemoryTools returns MCP tool definitions for memory operations.
 func (r *Runtime) CreateMemoryTools() []provider.ToolDefinition {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -477,8 +478,16 @@ func (s *OrchestrationScheduler) invokeAgentSequential(ctx context.Context, agen
 
 	thinkCtx, cancel := context.WithTimeout(ctx, s.thinkTimeout)
 	defer cancel()
+	// DSN_30 §5.2.2: pre-allocate retryMsgID + inject retry callback so
+	// provider-layer retries surface as agent.retry; on failure publish
+	// agent.failed (one-shot path, streamOutput=false — frontend creates a
+	// failed entry in streamingMessages keyed by retryMsgID).
+	retryMsgID := repository.NewID()
+	rt.SetRetryCallback(s.buildOrchRetryCallback(agentID, retryMsgID))
+	defer rt.SetRetryCallback(nil)
 	reply, err := rt.Chat(thinkCtx, prompt)
 	if err != nil {
+		s.handleOrchFailure(agentID, retryMsgID, err, false)
 		return "", fmt.Errorf("agent chat: %w", err)
 	}
 	return reply, nil
@@ -757,11 +766,66 @@ func (s *OrchestrationScheduler) generateFanoutReply(ctx context.Context, agentI
 
 	thinkCtx, cancel := context.WithTimeout(ctx, s.thinkTimeout)
 	defer cancel()
+	// DSN_30 §5.2.2: pre-allocate retryMsgID + inject retry callback for the
+	// fanout path (also one-shot). Same wiring as invokeAgentSequential.
+	retryMsgID := repository.NewID()
+	rt.SetRetryCallback(s.buildOrchRetryCallback(agentID, retryMsgID))
+	defer rt.SetRetryCallback(nil)
 	reply, err := rt.Chat(thinkCtx, sb.String())
 	if err != nil {
+		s.handleOrchFailure(agentID, retryMsgID, err, false)
 		return "", fmt.Errorf("agent chat: %w", err)
 	}
 	return reply, nil
+}
+
+// buildOrchRetryCallback constructs a provider.RetryCallback that publishes
+// agent.retry events on each provider retry attempt (DSN_30 §5.2.2). Mirrors
+// EventDrivenScheduler.buildRetryCallback; kept on OrchestrationScheduler so
+// the closure captures s.roomID / s.eventBus directly.
+func (s *OrchestrationScheduler) buildOrchRetryCallback(agentID, messageID string) provider.RetryCallback {
+	return func(attempt, maxAttempts int, err error, willRetry bool) {
+		info := provider.ClassifyError(err)
+		s.eventBus.Publish(Event{
+			Type:    EventAgentRetry,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data: map[string]any{
+				"message_id":   messageID,
+				"attempt":      attempt,
+				"max_attempts": maxAttempts,
+				"category":     string(info.Category),
+				"will_retry":   willRetry,
+			},
+		})
+	}
+}
+
+// handleOrchFailure is the central failure dispatcher for the
+// OrchestrationScheduler (DSN_30 §5.2.2). OrchestrationScheduler has no
+// streaming path today, so streamOutput is always false and the cancelled
+// branch simply does not publish (the agent's CAS-driven idle transition
+// already handles cleanup). Non-cancelled failures publish agent.failed so
+// the frontend can render a failure bubble with a manual retry button.
+func (s *OrchestrationScheduler) handleOrchFailure(agentID, messageID string, err error, streamOutput bool) {
+	info := provider.ClassifyError(err)
+	if info.Category == provider.ErrCatCancelled {
+		// Silent cleanup. OrchestrationScheduler has no streaming bubble to
+		// drain, so there is nothing to publish — the agent's idle transition
+		// (driven by the caller's publishIdle / CAS) is sufficient.
+		return
+	}
+	s.eventBus.Publish(Event{
+		Type:    EventAgentFailed,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data: map[string]any{
+			"message_id": messageID,
+			"category":   string(info.Category),
+			"message":    info.Message,
+			"retryable":  info.Retryable,
+		},
+	})
 }
 
 // recordFanoutDecision writes a DecisionRecord for a fanout turn.

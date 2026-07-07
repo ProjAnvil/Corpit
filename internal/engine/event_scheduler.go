@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
+	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -565,10 +566,18 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 	// single Chat call and posts the assembled reply once it returns. Both
 	// paths converge on the same PASS-handling + SendMessage + turn bookkeeping
 	// logic below so behavior is identical except for the live delta delivery.
+	//
+	// DSN_30 §5.2.2: both paths share a retryMsgID (the streaming path already
+	// pre-allocated one; the sync path now also pre-allocates so the frontend's
+	// streamingMessages Map can associate agent.retry / agent.failed events
+	// even when no stream.delta ever fires). A retry callback is injected so
+	// provider-layer retries surface as agent.retry events; on failure the
+	// helper publishes agent.failed (cancelled errors are silent).
 	var response string
-	var streamMsgID string
+	streamMsgID := repository.NewID()
+	rt.SetRetryCallback(s.buildRetryCallback(agentID, streamMsgID))
+	defer rt.SetRetryCallback(nil)
 	if s.streamOutput {
-		streamMsgID = repository.NewID()
 		onDelta := func(delta string, blockType string) {
 			s.eventBus.Publish(Event{
 				Type:    EventStreamDelta,
@@ -586,6 +595,7 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 		if streamErr != nil {
 			s.logger.Error("agent chat stream failed", "agent", agentID, "error", streamErr)
 			s.logCorp(slog.LevelError, "agent_chat_error", "agent", agentID, "elapsed_ms", chatElapsed.Milliseconds(), "error", streamErr.Error(), "stream", true)
+			s.handleAgentFailure(agentID, streamMsgID, streamErr, true)
 			return fmt.Errorf("agent chat: %w", streamErr)
 		}
 		response = chatResult.Response
@@ -596,6 +606,7 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 		if chatErr != nil {
 			s.logger.Error("agent chat failed", "agent", agentID, "error", chatErr)
 			s.logCorp(slog.LevelError, "agent_chat_error", "agent", agentID, "elapsed_ms", chatElapsed.Milliseconds(), "error", chatErr.Error(), "stream", false)
+			s.handleAgentFailure(agentID, streamMsgID, chatErr, s.streamOutput)
 			return fmt.Errorf("agent chat: %w", chatErr)
 		}
 	}
@@ -681,6 +692,64 @@ func (s *EventDrivenScheduler) publishStreamEnd(agentID, streamMsgID, content st
 		Data: map[string]string{
 			"message_id": streamMsgID,
 			"content":    content,
+		},
+	})
+}
+
+// buildRetryCallback constructs a provider.RetryCallback that publishes
+// agent.retry events on each retry attempt (DSN_30 §5.2.2). The closure
+// captures roomID, agentID and the pre-allocated messageID so the frontend's
+// streamingMessages Map can correlate retries with the streaming bubble.
+//
+// The category is computed from the triggering error so the frontend can
+// localize the retry hint (e.g. "rate_limited" → "AI 服务繁忙").
+func (s *EventDrivenScheduler) buildRetryCallback(agentID, messageID string) provider.RetryCallback {
+	return func(attempt, maxAttempts int, err error, willRetry bool) {
+		info := provider.ClassifyError(err)
+		s.eventBus.Publish(Event{
+			Type:    EventAgentRetry,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data: map[string]any{
+				"message_id":   messageID,
+				"attempt":      attempt,
+				"max_attempts": maxAttempts,
+				"category":     string(info.Category),
+				"will_retry":   willRetry,
+			},
+		})
+	}
+}
+
+// handleAgentFailure is the central failure dispatcher for the
+// EventDrivenScheduler (DSN_30 §5.2.2). It classifies the error and publishes
+// either:
+//   - cancelled (silent): a stream.end with empty content so the frontend
+//     deletes any in-flight streaming bubble. No agent.failed event fires —
+//     the user explicitly cancelled, so showing an error banner would be noise.
+//   - rate_limited / max_turns / unknown: an agent.failed event so the
+//     frontend can render a failure bubble with retry button (when retryable).
+//
+// streamOutput controls whether the silent-cancel branch emits stream.end
+// (only the streaming path pre-allocated a bubble that needs cleanup).
+func (s *EventDrivenScheduler) handleAgentFailure(agentID, messageID string, err error, streamOutput bool) {
+	info := provider.ClassifyError(err)
+	if info.Category == provider.ErrCatCancelled {
+		// Silent cleanup: cancelled errors never produce an error banner.
+		if streamOutput {
+			s.publishStreamEnd(agentID, messageID, "")
+		}
+		return
+	}
+	s.eventBus.Publish(Event{
+		Type:    EventAgentFailed,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data: map[string]any{
+			"message_id": messageID,
+			"category":   string(info.Category),
+			"message":    info.Message,
+			"retryable":  info.Retryable,
 		},
 	})
 }

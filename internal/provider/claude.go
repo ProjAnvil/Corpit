@@ -50,6 +50,12 @@ const (
 	retryBaseDelay = 1 * time.Second
 )
 
+// retryBackoffScale is a test-only multiplier applied to the computed backoff
+// (1.0 in production). Tests that exercise the retry-exhaustion path set this
+// to a near-zero value so the full 1+2+4=7s backoff doesn't slow the suite.
+// Mirrors the test-injection pattern used by claudeQuerySyncFn.
+var retryBackoffScale = 1.0
+
 // claudeErrorResultPrefix is the sentinel prefix the SDK uses when it replaces
 // a trailing ProcessError with the structured error result text. See
 // claude-agent-sdk-golang@v0.2.110/internal/query.go:530-534.
@@ -278,7 +284,13 @@ func (p *ClaudeProvider) Ping(ctx context.Context) error {
 }
 
 func (p *ClaudeProvider) QuerySync(ctx context.Context, prompt string, opts *QueryOptions) ([]ProviderMessage, error) {
-	return withRetry(ctx, func(ctx context.Context) ([]ProviderMessage, error) {
+	// Extract OnRetry once — DSN_30 §4.1: OnRetry is per-call, intentionally
+	// NOT merged via mergeSafeOpts (which only handles SystemPrompt/MaxTurns).
+	var onRetry RetryCallback
+	if opts != nil {
+		onRetry = opts.OnRetry
+	}
+	return withRetry(ctx, onRetry, func(ctx context.Context) ([]ProviderMessage, error) {
 		// Capture stderr from Claude CLI for diagnostics
 		var stderrMu sync.Mutex
 		var stderrLines []string
@@ -316,7 +328,13 @@ func (p *ClaudeProvider) QuerySync(ctx context.Context, prompt string, opts *Que
 // meaningful content (the API rejects the request immediately), so retrying
 // produces a fresh complete response without observable duplication.
 func (p *ClaudeProvider) QueryStream(ctx context.Context, prompt string, opts *QueryOptions, callback StreamCallback) ([]ProviderMessage, error) {
-	return withRetry(ctx, func(ctx context.Context) ([]ProviderMessage, error) {
+	// Extract OnRetry once — DSN_30 §4.1: OnRetry is per-call, intentionally
+	// NOT merged via mergeSafeOpts.
+	var onRetry RetryCallback
+	if opts != nil {
+		onRetry = opts.OnRetry
+	}
+	return withRetry(ctx, onRetry, func(ctx context.Context) ([]ProviderMessage, error) {
 		// Capture stderr from Claude CLI for diagnostics (aligned with QuerySync)
 		var stderrMu sync.Mutex
 		var stderrLines []string
@@ -471,7 +489,14 @@ func parseClaudeErrorSubtype(err error) string {
 // total attempts. If all attempts fail, the last error is returned wrapped with
 // a "retried N times" annotation (the original error is preserved via %w so
 // callers can still errors.As / errors.Is it).
-func withRetry[T any](ctx context.Context, op func(context.Context) (T, error)) (T, error) {
+//
+// DSN_30 §4.3.1: onRetry is invoked before each retry backoff (willRetry=true)
+// and once on final exhaustion (willRetry=false). Nil onRetry = no-op.
+// Non-retryable errors do NOT trigger onRetry — the application layer's
+// failure handler will run ClassifyError on the returned error.
+// Context cancellation during backoff short-circuits to ctx.Err() WITHOUT
+// calling onRetry, so the application layer treats it as cancelled (silent).
+func withRetry[T any](ctx context.Context, onRetry RetryCallback, op func(context.Context) (T, error)) (T, error) {
 	var zero T
 	var lastErr error
 	start := time.Now()
@@ -484,17 +509,25 @@ func withRetry[T any](ctx context.Context, op func(context.Context) (T, error)) 
 		lastErr = err
 
 		if !isRetryableClaudeError(err) {
+			// Non-retryable: do NOT call onRetry (no retry happened). The
+			// application layer's failed-event handler will run on the
+			// returned error via ClassifyError.
 			return zero, err
 		}
 		if attempt == retryMaxAttempts {
 			break
 		}
 
+		// Notify BEFORE sleeping so the frontend can render "retrying N/M".
+		if onRetry != nil {
+			onRetry(attempt, retryMaxAttempts, err, true)
+		}
+
 		// Exponential backoff: retryBaseDelay * 2^(attempt-1) → 1s, 2s, 4s, ...
 		backoff := retryBaseDelay * time.Duration(1<<(attempt-1))
 		// ±20% jitter: rand.Float64()*0.4 - 0.2 ∈ [-0.2, +0.2)
 		jitter := time.Duration(float64(backoff) * (rand.Float64()*0.4 - 0.2))
-		wait := backoff + jitter
+		wait := time.Duration(float64(backoff+jitter) * retryBackoffScale)
 
 		slog.Warn("claude query retrying after retryable error",
 			"attempt", attempt,
@@ -506,9 +539,18 @@ func withRetry[T any](ctx context.Context, op func(context.Context) (T, error)) 
 
 		select {
 		case <-ctx.Done():
+			// ctx-cancel during backoff: surface as cancelled, no more retry.
+			// Don't call onRetry here — ClassifyError(ctx.Err()) = cancelled,
+			// which the application layer treats as silent cleanup.
 			return zero, ctx.Err()
 		case <-time.After(wait):
 		}
+	}
+
+	// Final exhaustion: notify with willRetry=false so the application layer
+	// can transition from retrying → failed state without parsing the error.
+	if onRetry != nil {
+		onRetry(retryMaxAttempts, retryMaxAttempts, lastErr, false)
 	}
 
 	return zero, fmt.Errorf("claude query failed: retried %d times in %s: %w",

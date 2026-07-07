@@ -241,6 +241,79 @@ export interface StreamEndData {
   thinking?: string
 }
 
+/**
+ * Error category as classified by the backend provider.ClassifyError
+ * (DSN_30 §4.2). The frontend maps each value to a localized message via
+ * `chat.error.<category>` in the i18n namespace.
+ */
+export type AgentErrorCategory = 'rate_limited' | 'max_turns' | 'cancelled' | 'unknown'
+
+/**
+ * agent.retry event payload (DSN_30 §5.1). Published before each provider
+ * retry backoff (will_retry=true) and once on final exhaustion
+ * (will_retry=false).
+ */
+export interface AgentRetryData {
+  message_id: string
+  attempt: number
+  max_attempts: number
+  category: AgentErrorCategory
+  will_retry: boolean
+}
+
+/**
+ * agent.failed event payload (DSN_30 §5.1). Published when the provider call
+ * fails permanently (retries exhausted or non-retryable). Cancelled errors
+ * do NOT publish this event — they go through stream.end silently.
+ */
+export interface AgentFailedData {
+  message_id: string
+  category: AgentErrorCategory
+  /** English developer-readable message; the frontend localizes via category. */
+  message: string
+  /** When false, the manual retry button is disabled (e.g. max_turns). */
+  retryable: boolean
+}
+
+/**
+ * Streaming bubble lifecycle state (DSN_30 §5.3.1). The state machine is:
+ *
+ *   stream.delta → [streaming] --agent.retry--> [retrying] --agent.failed--> [failed]
+ *                         ^                          │                          │
+ *                         └────── stream.delta ──────┘                          │
+ *                          (clears content,                          user clicks retry
+ *                           starts a new attempt)                              ↓
+ *                                                                  [clear entry, new stream]
+ */
+export type StreamingStatus = 'streaming' | 'retrying' | 'failed' | 'cancelled'
+
+/**
+ * StreamingEntry is the value type of the rooms store's streamingMessages
+ * Map. The first four fields (agentId, roomId, content, thinking) are the
+ * pre-DSN_30 happy-path shape; the rest drive the retry / failed UX.
+ *
+ * `content` and `thinking` accumulate deltas in the streaming and retrying
+ * states. In the retrying state the content is CLEARED on each agent.retry
+ * event so provider mid-stream retry doesn't show duplicated text (DSN_30
+ * §5.3.2 — frontend dedup; provider-level delta buffering is deferred to P2).
+ */
+export interface StreamingEntry {
+  agentId: string
+  roomId: string
+  content: string
+  thinking: string
+  /** Lifecycle state; defaults to 'streaming' for pre-DSN_30 callers. */
+  status: StreamingStatus
+  /** retrying-state fields (set when status === 'retrying'). */
+  attempt?: number
+  maxAttempts?: number
+  category?: AgentErrorCategory
+  willRetry?: boolean
+  /** failed-state fields (set when status === 'failed'). */
+  errorMessage?: string
+  retryable?: boolean
+}
+
 // Corp-level AI settings
 export interface AISettings {
   stream_output: boolean

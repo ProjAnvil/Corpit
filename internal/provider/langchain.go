@@ -2,10 +2,13 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/projanvil/langchain-golang/core/language"
 	"github.com/projanvil/langchain-golang/core/messages"
@@ -29,6 +32,124 @@ const (
 	PartnerOpenAI    = "openai"
 	PartnerOllama    = "ollama"
 )
+
+// Retry configuration for transient langchain errors (429 rate limiting,
+// transport errors, etc.). Mirrors the Claude provider's backoff (DSN_30 §4.4).
+const (
+	// langchainRetryMaxAttempts is the total number of attempts (1 initial + 2 retries).
+	langchainRetryMaxAttempts = 3
+	// langchainRetryBaseDelay is the base for exponential backoff: 1s, 2s, 4s.
+	langchainRetryBaseDelay = 1 * time.Second
+)
+
+// langchainRetryBackoffScale is a test-only multiplier applied to the computed
+// backoff (1.0 in production). Tests that exercise the retry-exhaustion path
+// set this to a near-zero value so the full 1+2+4=7s backoff doesn't slow the
+// suite. Mirrors the test-injection pattern used by claudeQuerySyncFn.
+var langchainRetryBackoffScale = 1.0
+
+// isRetryableLangChainError classifies a langchain-golang error as retryable
+// (DSN_30 §4.4.1). LangChain partner errors are wrapped langchain-golang
+// errors; the underlying HTTP status is often only available in the error
+// string (langchain-golang does not yet expose a typed error).
+//
+// Policy:
+//   - nil → false
+//   - context.Canceled / DeadlineExceeded → false (caller gave up)
+//   - error string contains definitive non-retryable signals → false
+//   - everything else → true (conservative; matches Claude's stance that
+//     "retry unless we can definitively classify as non-transient")
+func isRetryableLangChainError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	// Definitively non-retryable signals. LangChain surfaces HTTP 4xx as
+	// "Unexpected status code 4xx" — 400/401/403/404 are caller-side mistakes
+	// that retries cannot fix. Note 429 is conspicuously absent: it is the
+	// canonical rate-limit code and SHOULD be retried.
+	for _, sig := range []string{
+		"status code 400",
+		"status code 401", // unauthorized
+		"status code 403", // forbidden
+		"status code 404", // not found
+		"status code 413", // payload too large
+		"status code 422", // unprocessable
+		// "empty response" is the LangChain provider's own sentinel for a
+		// deterministic config error (partner returned 200 OK with no usable
+		// text — typically invalid model id / partner mismatch). Retrying
+		// produces the same empty result; surface immediately.
+		"empty response",
+	} {
+		if strings.Contains(msg, sig) {
+			return false
+		}
+	}
+	// Otherwise retry conservatively (transient transport errors, 429 rate
+	// limit, 5xx server errors, timeouts, etc.). Once langchain-golang
+	// exposes typed errors we can tighten this.
+	return true
+}
+
+// withLangChainRetry mirrors Claude's withRetry but uses langchain's
+// isRetryableLangChainError classifier. Reuses the same RetryCallback contract
+// for symmetry across providers (DSN_30 §4.4.1).
+//
+// onRetry is invoked before each retry backoff (willRetry=true) and once on
+// final exhaustion (willRetry=false). Nil onRetry = no-op. Context cancellation
+// during backoff short-circuits to ctx.Err() WITHOUT calling onRetry.
+func withLangChainRetry[T any](ctx context.Context, onRetry RetryCallback, op func(context.Context) (T, error)) (T, error) {
+	var zero T
+	var lastErr error
+	start := time.Now()
+
+	for attempt := 1; attempt <= langchainRetryMaxAttempts; attempt++ {
+		result, err := op(ctx)
+		if err == nil {
+			return result, nil
+		}
+		lastErr = err
+
+		if !isRetryableLangChainError(err) {
+			return zero, err
+		}
+		if attempt == langchainRetryMaxAttempts {
+			break
+		}
+
+		if onRetry != nil {
+			onRetry(attempt, langchainRetryMaxAttempts, err, true)
+		}
+
+		backoff := langchainRetryBaseDelay * time.Duration(1<<(attempt-1))
+		jitter := time.Duration(float64(backoff) * (rand.Float64()*0.4 - 0.2))
+		wait := time.Duration(float64(backoff+jitter) * langchainRetryBackoffScale)
+
+		slog.Warn("langchain query retrying after retryable error",
+			"attempt", attempt,
+			"max_attempts", langchainRetryMaxAttempts,
+			"backoff", wait.String(),
+			"elapsed", time.Since(start).Round(time.Millisecond).String(),
+			"error", err.Error(),
+		)
+
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+
+	if onRetry != nil {
+		onRetry(langchainRetryMaxAttempts, langchainRetryMaxAttempts, lastErr, false)
+	}
+
+	return zero, fmt.Errorf("langchain query failed: retried %d times in %s: %w",
+		langchainRetryMaxAttempts, time.Since(start).Round(time.Millisecond), lastErr)
+}
 
 // LangChainProvider implements AIProvider and StreamingProvider using the
 // langchain-golang CreateAgent execution engine. It is the second agent
@@ -166,20 +287,33 @@ func (p *LangChainProvider) buildAgent() (*agents.Agent, error) {
 // returned instead of a silent zero-length result — this catches the
 // model-id-not-recognized / partner-mismatch failure mode where the endpoint
 // connects and returns 200 OK with an empty body.
+//
+// DSN_30 §4.4.2: the agent invocation is wrapped in withLangChainRetry so
+// transient errors (429 rate limit, transport, 5xx) trigger up to 2 retries
+// with the same backoff the Claude provider uses. opts.OnRetry is invoked
+// before each retry backoff and on final exhaustion, mirroring the Claude
+// provider's contract. OnRetry is per-call — read once here, NOT merged
+// via mergeSafeOpts.
 func (p *LangChainProvider) QuerySync(ctx context.Context, prompt string, opts *QueryOptions) ([]ProviderMessage, error) {
-	agent, err := p.buildAgent()
-	if err != nil {
-		return nil, err
+	var onRetry RetryCallback
+	if opts != nil {
+		onRetry = opts.OnRetry
 	}
-	out, err := agent.Invoke(ctx, toLangChainMessages(prompt))
-	if err != nil {
-		return nil, fmt.Errorf("langchain query: %w", err)
-	}
-	result := fromLangChainMessages(out)
-	if isEmptyProviderMessages(result) {
-		return nil, fmt.Errorf("langchain query: %s", p.emptyResponseError())
-	}
-	return result, nil
+	return withLangChainRetry(ctx, onRetry, func(ctx context.Context) ([]ProviderMessage, error) {
+		agent, err := p.buildAgent()
+		if err != nil {
+			return nil, err
+		}
+		out, err := agent.Invoke(ctx, toLangChainMessages(prompt))
+		if err != nil {
+			return nil, fmt.Errorf("langchain query: %w", err)
+		}
+		result := fromLangChainMessages(out)
+		if isEmptyProviderMessages(result) {
+			return nil, fmt.Errorf("langchain query: %s", p.emptyResponseError())
+		}
+		return result, nil
+	})
 }
 
 // QueryStream runs the agent with token-level streaming via langchain-golang
@@ -196,87 +330,101 @@ func (p *LangChainProvider) QuerySync(ctx context.Context, prompt string, opts *
 // Error handling: a stream-level Next error or a terminal StreamEnd.Err is
 // wrapped and returned. ctx cancellation propagates via stream.Close (deferred)
 // which signals the producer goroutine to unwind.
+//
+// DSN_30 §4.4.2: the stream is wrapped in withLangChainRetry so transient
+// errors (429 / transport / 5xx) trigger up to 2 retries with the same backoff
+// as QuerySync. opts.OnRetry is invoked before each retry backoff and on final
+// exhaustion. NOTE: on mid-stream retry, the cb may re-emit deltas already
+// produced in the previous attempt — the frontend handles this by clearing
+// content on agent.retry events (DSN_30 §5.3.2). True provider-level delta
+// buffering is deferred to P2.
 func (p *LangChainProvider) QueryStream(ctx context.Context, prompt string, opts *QueryOptions, cb StreamCallback) ([]ProviderMessage, error) {
-	agent, err := p.buildAgent()
-	if err != nil {
-		return nil, err
+	var onRetry RetryCallback
+	if opts != nil {
+		onRetry = opts.OnRetry
 	}
-
-	stream, err := agent.StreamEvents(ctx, toLangChainMessages(prompt))
-	if err != nil {
-		return nil, fmt.Errorf("langchain stream: %w", err)
-	}
-	defer stream.Close()
-
-	var result []ProviderMessage
-	var terminalErr error
-	sawTerminal := false
-
-	for {
-		ev, ok, err := stream.Next(ctx)
+	return withLangChainRetry(ctx, onRetry, func(ctx context.Context) ([]ProviderMessage, error) {
+		agent, err := p.buildAgent()
 		if err != nil {
-			// Stream-level error (ctx cancel or producer failure before the
-			// terminal event). Surface as-is; do not also run the empty-response
-			// defense — the caller can distinguish "got an error mid-stream"
-			// from "stream succeeded but yielded no text".
+			return nil, err
+		}
+
+		stream, err := agent.StreamEvents(ctx, toLangChainMessages(prompt))
+		if err != nil {
 			return nil, fmt.Errorf("langchain stream: %w", err)
 		}
-		if !ok {
-			// Channel closed. We expect to have seen StreamEnd first; if not,
-			// the producer exited abnormally (e.g. panic in graph.InvokeStream).
-			if !sawTerminal {
-				return nil, fmt.Errorf("langchain stream: stream closed without a terminal event")
+		defer stream.Close()
+
+		var result []ProviderMessage
+		var terminalErr error
+		sawTerminal := false
+
+		for {
+			ev, ok, err := stream.Next(ctx)
+			if err != nil {
+				// Stream-level error (ctx cancel or producer failure before the
+				// terminal event). Surface as-is; do not also run the empty-response
+				// defense — the caller can distinguish "got an error mid-stream"
+				// from "stream succeeded but yielded no text".
+				return nil, fmt.Errorf("langchain stream: %w", err)
 			}
-			break
+			if !ok {
+				// Channel closed. We expect to have seen StreamEnd first; if not,
+				// the producer exited abnormally (e.g. panic in graph.InvokeStream).
+				if !sawTerminal {
+					return nil, fmt.Errorf("langchain stream: stream closed without a terminal event")
+				}
+				break
+			}
+
+			switch ev.Type {
+			case agents.StreamModelDelta:
+				// Per-chunk text delta. The bridge populates Text for text-delta
+				// events and leaves it empty for non-text (tool_call_chunk etc.),
+				// so a non-empty Text guard is both a correctness check and a
+				// minor optimization.
+				if cb != nil && ev.Text != "" {
+					cb(ev.Text)
+				}
+			case agents.StreamEnd:
+				sawTerminal = true
+				if ev.Err != nil {
+					terminalErr = ev.Err
+					continue
+				}
+				// Extract the full final trajectory from State["messages"],
+				// matching QuerySync's contract (Invoke returns state["messages"]).
+				// We deliberately do NOT also pull from ev.Message here: Message is
+				// just the last entry of State["messages"], so iterating it alone
+				// would drop intermediate AI/Tool messages from multi-turn agent
+				// runs. Reading State gives parity with QuerySync.
+				if stateMsgs, ok := ev.State["messages"].([]messages.Message); ok && len(stateMsgs) > 0 {
+					result = fromLangChainMessages(stateMsgs)
+				} else if ev.Message != nil {
+					// Fallback for the (theoretically impossible) case where State
+					// has no messages slice but Message is populated.
+					result = fromLangChainMessages([]messages.Message{*ev.Message})
+				}
+			case agents.StreamModelEnd:
+				// Intentionally ignored: model_end fires once per model call with
+				// that call's assembled AI message. Surfacing it here as a
+				// ProviderMessage would duplicate the StreamEnd trajectory (each
+				// model_end message is also an entry in State["messages"]). cb has
+				// already received this text as deltas.
+				// no-op
+			}
 		}
 
-		switch ev.Type {
-		case agents.StreamModelDelta:
-			// Per-chunk text delta. The bridge populates Text for text-delta
-			// events and leaves it empty for non-text (tool_call_chunk etc.),
-			// so a non-empty Text guard is both a correctness check and a
-			// minor optimization.
-			if cb != nil && ev.Text != "" {
-				cb(ev.Text)
-			}
-		case agents.StreamEnd:
-			sawTerminal = true
-			if ev.Err != nil {
-				terminalErr = ev.Err
-				continue
-			}
-			// Extract the full final trajectory from State["messages"],
-			// matching QuerySync's contract (Invoke returns state["messages"]).
-			// We deliberately do NOT also pull from ev.Message here: Message is
-			// just the last entry of State["messages"], so iterating it alone
-			// would drop intermediate AI/Tool messages from multi-turn agent
-			// runs. Reading State gives parity with QuerySync.
-			if stateMsgs, ok := ev.State["messages"].([]messages.Message); ok && len(stateMsgs) > 0 {
-				result = fromLangChainMessages(stateMsgs)
-			} else if ev.Message != nil {
-				// Fallback for the (theoretically impossible) case where State
-				// has no messages slice but Message is populated.
-				result = fromLangChainMessages([]messages.Message{*ev.Message})
-			}
-		case agents.StreamModelEnd:
-			// Intentionally ignored: model_end fires once per model call with
-			// that call's assembled AI message. Surfacing it here as a
-			// ProviderMessage would duplicate the StreamEnd trajectory (each
-			// model_end message is also an entry in State["messages"]). cb has
-			// already received this text as deltas.
-			// no-op
+		if terminalErr != nil {
+			return nil, fmt.Errorf("langchain stream: %w", terminalErr)
 		}
-	}
-
-	if terminalErr != nil {
-		return nil, fmt.Errorf("langchain stream: %w", terminalErr)
-	}
-	if isEmptyProviderMessages(result) {
-		return nil, fmt.Errorf("langchain stream: %s", p.emptyResponseError())
-	}
-	slog.Debug("langchain QueryStream delivered via StreamEvents",
-		"messages", len(result))
-	return result, nil
+		if isEmptyProviderMessages(result) {
+			return nil, fmt.Errorf("langchain stream: %s", p.emptyResponseError())
+		}
+		slog.Debug("langchain QueryStream delivered via StreamEvents",
+			"messages", len(result))
+		return result, nil
+	})
 }
 
 // isEmptyProviderMessages reports whether the converted ProviderMessages

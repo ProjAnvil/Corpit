@@ -50,6 +50,20 @@ export default {
     typePlaceholder: 'Type a message...',
     noRoomSelected: 'Select a chat room to start',
     noRooms: 'No chat rooms',
+    // DSN_30 §6: streaming bubble lifecycle + failure UX copy. Localized
+    // per ErrorCategory via `chat.error.<category>`.
+    generating: 'Generating',
+    retrying: 'Retrying ({n}/{m})',
+    retryingHint: 'AI service busy, auto-retrying...',
+    retryButton: 'Retry',
+    viewPartialContent: 'View partial content',
+    partialContentHidden: 'Generated content (collapsed)',
+    error: {
+      rate_limited: 'AI service is busy. Please retry later.',
+      max_turns: 'AI exceeded its thinking limit. Try simplifying or start a new chat.',
+      cancelled: 'Cancelled',
+      unknown: 'Generation failed. Please retry.',
+    },
   },
   agents: {
     title: 'Team Members',

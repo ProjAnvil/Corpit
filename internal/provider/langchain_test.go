@@ -342,6 +342,18 @@ func emptyResponseProviderOpts() *QueryOptions {
 	}
 }
 
+// fastLangChainRetryBackoff speeds up the langchain retry backoff for the
+// duration of a test (DSN_30). Tests that trigger retry-exhaustion paths use
+// this so the full 1+2+4=7s backoff doesn't slow the suite. The original scale
+// is restored via t.Cleanup. Mirrors the test-injection pattern of
+// claudeQuerySyncFn.
+func fastLangChainRetryBackoff(t *testing.T) {
+	t.Helper()
+	original := langchainRetryBackoffScale
+	langchainRetryBackoffScale = 0.001 // 1+2+4=7ms instead of 7s
+	t.Cleanup(func() { langchainRetryBackoffScale = original })
+}
+
 // TestLangChainProvider_QuerySync_EmptyResponse_ReturnsDescriptiveError
 // verifies that when the agent returns a trajectory with no non-empty AI text
 // (the endpoint accepted the request but produced no output), QuerySync fails
@@ -481,7 +493,13 @@ func TestLangChainProvider_Ping_RealError_StillPropagated(t *testing.T) {
 
 // TestLangChainProvider_QuerySync_RealError_StillPropagated is the QuerySync
 // counterpart of the error-passthrough guard.
+//
+// DSN_30 §4.4: real errors now flow through withLangChainRetry. The
+// "no more responses" test artifact is retryable, so the error is wrapped with
+// a "retried 3 times" prefix on exhaustion; the original error text survives
+// via %w and the assertions still hold.
 func TestLangChainProvider_QuerySync_RealError_StillPropagated(t *testing.T) {
+	fastLangChainRetryBackoff(t)
 	model := &fakeChatModel{responses: nil}
 
 	p := &LangChainProvider{
@@ -748,7 +766,11 @@ func TestLangChainProvider_QueryStream_StreamEvents_NilCallbackDoesNotPanic(t *t
 // TestLangChainProvider_QueryStream_StreamEvents_ModelError_Propagated ensures a
 // genuine model error (not an empty response) is wrapped and returned, and
 // the empty-response defense does NOT fire.
+//
+// DSN_30 §4.4: real errors flow through withLangChainRetry; assertions still
+// hold because the original error text survives via %w.
 func TestLangChainProvider_QueryStream_StreamEvents_ModelError_Propagated(t *testing.T) {
+	fastLangChainRetryBackoff(t)
 	// fakeChatModel with streamChunks set but no responses: Stream returns
 	// "no more responses" error, which surfaces through the terminal StreamEnd
 	// event's Err field.
@@ -775,7 +797,11 @@ func TestLangChainProvider_QueryStream_StreamEvents_ModelError_Propagated(t *tes
 // StreamEvents path rather than silently degrading to one-shot output, because
 // langchain-golang 0.3.x invokes model.Stream unconditionally when a sink is
 // active (see invokeModelStreaming, create_agent.go:1411).
+//
+// DSN_30 §4.4: errors flow through withLangChainRetry; use fast-backoff so the
+// 3-attempt retry-exhaustion (~7s) doesn't slow the suite.
 func TestLangChainProvider_QueryStream_LegacyFakeChatModel_FallsBackToInvoke(t *testing.T) {
+	fastLangChainRetryBackoff(t)
 	model := &fakeChatModel{
 		responses: []messages.Message{
 			messages.AI("hi"),

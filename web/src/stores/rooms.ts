@@ -1,6 +1,6 @@
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
-import type { Room, Message, RoomMember, StreamDeltaData, StreamEndData, ToolApproval, ApprovalDecision, SSEEvent, ChatOrchestrationMode, OrchestrationConfig } from '@/types'
+import type { Room, Message, RoomMember, StreamDeltaData, StreamEndData, ToolApproval, ApprovalDecision, SSEEvent, ChatOrchestrationMode, OrchestrationConfig, StreamingEntry, AgentRetryData, AgentFailedData } from '@/types'
 import {
   listRooms,
   getRoom,
@@ -46,8 +46,17 @@ export const useRoomsStore = defineStore('rooms', () => {
   /** SSE connection state: true = connected, false = disconnected/reconnecting */
   const sseConnected = ref(true)
 
-  /** Active streaming messages: message_id → { agentId, roomId, content, thinking } */
-  const streamingMessages = ref<Map<string, { agentId: string; roomId: string; content: string; thinking: string }>>(new Map())
+  /**
+   * Active streaming messages: message_id → StreamingEntry.
+   *
+   * DSN_30 §5.3.1: the entry shape now carries a status field that drives the
+   * StreamingBubble's 4-state render (streaming / retrying / failed / cancelled).
+   * The streaming/retrying states render the in-progress content; the failed
+   * state renders an error banner with a manual retry button. New entries
+   * default to status='streaming' to preserve the pre-DSN_30 happy-path
+   * behavior for stream.delta events.
+   */
+  const streamingMessages = ref<Map<string, StreamingEntry>>(new Map())
 
   /** Pending tool approvals: approval_id → ToolApproval */
   const pendingApprovals = ref<Map<string, ToolApproval>>(new Map())
@@ -342,22 +351,28 @@ export const useRoomsStore = defineStore('rooms', () => {
           if (roomId === currentRoom.value.id) {
             const existing = streamingMessages.value.get(data.message_id)
             if (existing) {
-              // Create a new object to guarantee Vue's reactive Map detects
-              // the change — in-place mutation (existing.content += delta) may
-              // not reliably trigger v-for re-renders because Map.set() only
-              // fires change effects when the value reference differs.
+              // DSN_30 §5.3.2: if we receive a stream.delta while the entry
+              // is in 'retrying' state, the provider has started a new
+              // attempt. Clear the partial content so the new attempt's
+              // deltas don't append to (and duplicate) the previous attempt's
+              // text. The status transitions back to 'streaming'.
+              const isFirstDeltaOfNewAttempt = existing.status === 'retrying'
+              const baseContent = isFirstDeltaOfNewAttempt ? '' : existing.content
+              const baseThinking = isFirstDeltaOfNewAttempt ? '' : existing.thinking
               streamingMessages.value.set(data.message_id, {
                 agentId: existing.agentId,
                 roomId: existing.roomId,
-                content: data.block_type !== 'thinking' ? existing.content + data.delta : existing.content,
-                thinking: data.block_type === 'thinking' ? existing.thinking + data.delta : existing.thinking,
+                content: data.block_type !== 'thinking' ? baseContent + data.delta : baseContent,
+                thinking: data.block_type === 'thinking' ? baseThinking + data.delta : baseThinking,
+                status: 'streaming',
               })
             } else {
-              const entry = {
+              const entry: StreamingEntry = {
                 agentId: evt.agent_id ?? '',
                 roomId,
                 content: data.block_type === 'text' ? data.delta : '',
                 thinking: data.block_type === 'thinking' ? data.delta : '',
+                status: 'streaming',
               }
               streamingMessages.value.set(data.message_id, entry)
             }
@@ -370,8 +385,99 @@ export const useRoomsStore = defineStore('rooms', () => {
           const rec = asRecord(evt.data)
           if (!rec) return
           const data = rec as unknown as StreamEndData
-          // Remove streaming entry; the final message will arrive via room.message
+          // Remove streaming entry; the final message will arrive via room.message.
+          // DSN_30 §5.3.4: stream.end is also used for silent cleanup on
+          // cancelled errors (the backend does NOT publish agent.failed for
+          // cancelled — it relies on this branch to delete the entry).
           streamingMessages.value.delete(data.message_id)
+        }
+        // DSN_30 §5.3.3: provider retry attempt → mark entry retrying.
+        // The 'retrying' state tells StreamingBubble to show a "Retrying N/M"
+        // spinner and, on the next stream.delta, clear partial content so the
+        // retried attempt's text replaces the previous one (§5.3.2 dedup).
+        if (evt.type === 'agent.retry' && currentRoom.value) {
+          const rec = asRecord(evt.data)
+          if (!rec) return
+          const data = rec as unknown as AgentRetryData
+          const roomId = evt.room_id ?? ''
+          if (roomId !== currentRoom.value.id) return
+          const messageId = data.message_id
+          if (!messageId) return
+          const existing = streamingMessages.value.get(messageId)
+          if (existing) {
+            streamingMessages.value.set(messageId, {
+              ...existing,
+              status: 'retrying',
+              attempt: data.attempt,
+              maxAttempts: data.max_attempts,
+              category: data.category,
+              willRetry: data.will_retry,
+              // Clear content so the next stream.delta starts fresh — this is
+              // the R2 mitigation: provider mid-stream retry may re-emit
+              // deltas already sent in the previous attempt; clearing here
+              // prevents visible duplication.
+              content: '',
+            })
+          } else {
+            // One-shot path: no stream.delta ever fired for this message_id.
+            // Create a retrying entry so the UI is uniform with the streaming
+            // path (the thinking bubble is replaced by a retrying bubble).
+            const entry: StreamingEntry = {
+              agentId: evt.agent_id ?? '',
+              roomId,
+              content: '',
+              thinking: '',
+              status: 'retrying',
+              attempt: data.attempt,
+              maxAttempts: data.max_attempts,
+              category: data.category,
+              willRetry: data.will_retry,
+            }
+            streamingMessages.value.set(messageId, entry)
+            if (evt.agent_id) thinkingAgents.value.delete(evt.agent_id)
+          }
+          waitingForReply.value = false
+        }
+        // DSN_30 §5.3.3: permanent failure → mark entry failed (if it exists)
+        // or create a failed entry (one-shot path that never streamed). The
+        // cancelled category is NOT delivered here (backend sends stream.end
+        // silently for cancelled — §5.3.4), so we don't branch on it.
+        if (evt.type === 'agent.failed' && currentRoom.value) {
+          const rec = asRecord(evt.data)
+          if (!rec) return
+          const data = rec as unknown as AgentFailedData
+          const roomId = evt.room_id ?? ''
+          if (roomId !== currentRoom.value.id) return
+          const messageId = data.message_id
+          if (!messageId) return
+          const existing = streamingMessages.value.get(messageId)
+          if (existing) {
+            // Preserve content so the StreamingBubble can render it in a
+            // collapsed "view partial content" section (DSN_30 G5).
+            streamingMessages.value.set(messageId, {
+              ...existing,
+              status: 'failed',
+              category: data.category,
+              errorMessage: data.message,
+              retryable: data.retryable,
+            })
+          } else {
+            // One-shot failure: no entry ever existed. Create a failed entry
+            // (empty content + failure banner) so the user sees something.
+            const entry: StreamingEntry = {
+              agentId: evt.agent_id ?? '',
+              roomId,
+              content: '',
+              thinking: '',
+              status: 'failed',
+              category: data.category,
+              errorMessage: data.message,
+              retryable: data.retryable,
+            }
+            streamingMessages.value.set(messageId, entry)
+          }
+          if (evt.agent_id) thinkingAgents.value.delete(evt.agent_id)
+          waitingForReply.value = false
         }
         if (evt.type === 'tool.approval_needed') {
           const rec = asRecord(evt.data)

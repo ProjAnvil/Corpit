@@ -22,6 +22,45 @@ type WSEvent struct {
 	Data      any    `json:"data,omitempty"`
 }
 
+// sseForwardedEventTypes is the allowlist of engine events the SSE handler
+// subscribes to and forwards to connected clients. It is package-level so
+// tests can assert specific events (DSN_30 §10.2: "SSE 白名单单测断言
+// agent.retry/failed 被转发") without standing up a full SSE round-trip.
+//
+// Editing this slice is the single point of change when adding a new
+// SSE-forwarded event — failing to add an event here is a silent protocol
+// break (the engine publishes it but the frontend never receives it).
+var sseForwardedEventTypes = []engine.EventType{
+	engine.EventRoomCreated,
+	engine.EventRoomArchived,
+	engine.EventRoomMessage,
+	engine.EventAgentJoinedRoom,
+	engine.EventAgentLeftRoom,
+	engine.EventAgentStatusChange,
+	engine.EventAgentThinking,
+	engine.EventAgentPassed,
+	engine.EventAgentHired,
+	engine.EventAgentFired,
+	engine.EventAgentPromoted,
+	engine.EventAgentReassigned,
+	engine.EventSchedulerTick,
+	engine.EventConversationDone,
+	engine.EventTaskCreated,
+	engine.EventTaskUpdated,
+	engine.EventTaskCompleted,
+	engine.EventPermissionDenied,
+	engine.EventStreamDelta,
+	engine.EventStreamEnd,
+	engine.EventRoomCancelled,
+	engine.EventToolApprovalNeeded,
+	engine.EventToolApprovalResolved,
+	// DSN_30 §5.1: retry / failed events MUST be forwarded to SSE clients or
+	// the frontend never learns about provider failures. The accompanying test
+	// TestSSEWhitelist_IncludesRetryAndFailed (R9) guards against regressions.
+	engine.EventAgentRetry,
+	engine.EventAgentFailed,
+}
+
 // EventStream streams engine events to the client via Server-Sent Events.
 // Query params:
 //
@@ -47,31 +86,7 @@ func (h *Handler) EventStream(c fiber.Ctx) error {
 	return c.SendStreamWriter(func(w *bufio.Writer) {
 		events := make(chan engine.Event, 64)
 
-		allTypes := []engine.EventType{
-			engine.EventRoomCreated,
-			engine.EventRoomArchived,
-			engine.EventRoomMessage,
-			engine.EventAgentJoinedRoom,
-			engine.EventAgentLeftRoom,
-			engine.EventAgentStatusChange,
-			engine.EventAgentThinking,
-			engine.EventAgentPassed,
-			engine.EventAgentHired,
-			engine.EventAgentFired,
-			engine.EventAgentPromoted,
-			engine.EventAgentReassigned,
-			engine.EventSchedulerTick,
-			engine.EventConversationDone,
-			engine.EventTaskCreated,
-			engine.EventTaskUpdated,
-			engine.EventTaskCompleted,
-			engine.EventPermissionDenied,
-			engine.EventStreamDelta,
-			engine.EventStreamEnd,
-			engine.EventRoomCancelled,
-			engine.EventToolApprovalNeeded,
-			engine.EventToolApprovalResolved,
-		}
+		allTypes := sseForwardedEventTypes
 
 		var subs []engine.Subscription
 		for _, et := range allTypes {

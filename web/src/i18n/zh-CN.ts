@@ -50,6 +50,20 @@ export default {
     typePlaceholder: '输入消息...',
     noRoomSelected: '选择一个聊天室开始对话',
     noRooms: '暂无聊天室',
+    // DSN_30 §6: streaming bubble lifecycle + failure UX copy. Localized
+    // per ErrorCategory via `chat.error.<category>`.
+    generating: '生成中',
+    retrying: '重试中 ({n}/{m})',
+    retryingHint: 'AI 服务繁忙，正在自动重试...',
+    retryButton: '手动重试',
+    viewPartialContent: '查看已生成内容',
+    partialContentHidden: '已生成内容（已折叠）',
+    error: {
+      rate_limited: 'AI 服务繁忙，请稍后重试',
+      max_turns: 'AI 思考超出长度上限，请简化问题或新建对话',
+      cancelled: '已取消',
+      unknown: '生成失败，请重试',
+    },
   },
   agents: {
     title: '团队成员',

@@ -38,6 +38,14 @@ const (
 	EventParticipation        EventType = "agent.participation"
 	EventStreamDelta          EventType = "stream.delta"
 	EventStreamEnd            EventType = "stream.end"
+	// EventAgentRetry is published for each provider retry attempt (DSN_30 §5.1).
+	// Data is map[string]any: message_id, attempt, max_attempts, category, will_retry.
+	EventAgentRetry EventType = "agent.retry"
+	// EventAgentFailed is published when a provider call fails permanently —
+	// either retries are exhausted or the error was non-retryable (DSN_30 §5.1).
+	// Cancelled errors do NOT publish this event (silent cleanup via stream.end).
+	// Data is map[string]any: message_id, category, message, retryable.
+	EventAgentFailed  EventType = "agent.failed"
 	EventRoomCancelled        EventType = "room.cancelled"
 	EventToolApprovalNeeded         EventType = "tool.approval_needed"
 	EventToolApprovalResolved       EventType = "tool.approval_resolved"

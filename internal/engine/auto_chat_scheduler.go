@@ -10,6 +10,7 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/memory"
+	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -457,11 +458,18 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 		s.logger.Info("processing message (reply-now)", "agent", rt.Profile.Name, "agent_id", agentID, "message_len", len(msg.Content))
 		s.logCorp(slog.LevelInfo, "reply_now_start", "agent", rt.Profile.Name, "agent_id", agentID, "trigger_msg", msg.ID)
 		replyStart := time.Now()
-		reply, err := s.generateReply(ctx, rt, msg)
+		// DSN_30 §5.2.2: reply-now is always one-shot — pre-allocate a
+		// retryMsgID so the frontend's streamingMessages Map can correlate
+		// agent.retry / agent.failed events even though no stream.delta fires.
+		replyMsgID := repository.NewID()
+		rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, replyMsgID))
+		reply, genErr := s.generateReply(ctx, rt, msg)
+		rt.SetRetryCallback(nil)
 		replyElapsed := time.Since(replyStart)
-		if err != nil {
-			s.logger.Error("failed to generate reply", "agent", rt.Profile.Name, "error", err)
-			s.logCorp(slog.LevelError, "reply_now_error", "agent", rt.Profile.Name, "elapsed_ms", replyElapsed.Milliseconds(), "error", err.Error())
+		if genErr != nil {
+			s.logger.Error("failed to generate reply", "agent", rt.Profile.Name, "error", genErr)
+			s.logCorp(slog.LevelError, "reply_now_error", "agent", rt.Profile.Name, "elapsed_ms", replyElapsed.Milliseconds(), "error", genErr.Error())
+			s.handleAutoFailure(agentID, replyMsgID, genErr, false)
 			return
 		}
 		s.logger.Info("response generated (reply-now)", "agent", rt.Profile.Name, "agent_id", agentID, "response_len", len(reply))
@@ -527,9 +535,15 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 			SenderRole:    senderRole,
 		}
 
+		// DSN_30 §5.2.3: monologue.Deliberate calls provider internally. The
+		// retries are silent (the monologue is auxiliary decision-making, not
+		// the main reply path), so we do NOT inject a retry callback here —
+		// only the terminal failure surfaces as agent.failed.
+		monologueMsgID := repository.NewID()
 		decision, err := monologue.Deliberate(ctx, input)
 		if err != nil {
 			s.logger.Error("monologue error", "agent", rt.Profile.Name, "error", err)
+			s.handleAutoFailure(agentID, monologueMsgID, err, false)
 			return
 		}
 
@@ -593,10 +607,15 @@ func (s *AutoChatScheduler) handleDirectReply(ctx context.Context, rt *agent.Run
 	if s.config.StreamOutput {
 		// Streaming path: pre-allocate a message ID, emit deltas via EventBus.
 		streamMsgID := repository.NewID()
+		// DSN_30 §5.2.2: inject retry callback so provider retries surface
+		// as agent.retry events; defer-cleared after the chat returns.
+		rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, streamMsgID))
 		reply, err = s.generateDirectReplyStream(ctx, rt, msg, agentID, streamMsgID)
+		rt.SetRetryCallback(nil)
 		if err != nil {
 			s.logger.Error("failed to generate direct reply (stream)", "agent", rt.Profile.Name, "error", err)
 			s.logCorp(slog.LevelError, "direct_reply_error", "agent", rt.Profile.Name, "error", err.Error())
+			s.handleAutoFailure(agentID, streamMsgID, err, true)
 			return
 		}
 
@@ -627,10 +646,16 @@ func (s *AutoChatScheduler) handleDirectReply(ctx context.Context, rt *agent.Run
 		})
 	} else {
 		// Whole-output path: single synchronous call, no stream events.
+		// DSN_30 §5.2.2: pre-allocate a retryMsgID for the one-shot path so
+		// the frontend can still correlate agent.retry / agent.failed events.
+		oneShotMsgID := repository.NewID()
+		rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, oneShotMsgID))
 		reply, err = s.generateDirectReply(ctx, rt, msg)
+		rt.SetRetryCallback(nil)
 		if err != nil {
 			s.logger.Error("failed to generate direct reply", "agent", rt.Profile.Name, "error", err)
 			s.logCorp(slog.LevelError, "direct_reply_error", "agent", rt.Profile.Name, "error", err.Error())
+			s.handleAutoFailure(agentID, oneShotMsgID, err, false)
 			return
 		}
 
@@ -791,6 +816,65 @@ func (s *AutoChatScheduler) generateDirectReplyStream(ctx context.Context, rt *a
 		return "", err
 	}
 	return result.Response, nil
+}
+
+// buildAutoRetryCallback constructs a provider.RetryCallback that publishes
+// agent.retry events on each provider retry attempt (DSN_30 §5.2.2). Mirrors
+// EventDrivenScheduler.buildRetryCallback; kept as a method on
+// AutoChatScheduler so the closure captures s.roomID / s.eventBus without
+// lifting them to free function parameters.
+func (s *AutoChatScheduler) buildAutoRetryCallback(agentID, messageID string) provider.RetryCallback {
+	return func(attempt, maxAttempts int, err error, willRetry bool) {
+		info := provider.ClassifyError(err)
+		s.eventBus.Publish(Event{
+			Type:    EventAgentRetry,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data: map[string]any{
+				"message_id":   messageID,
+				"attempt":      attempt,
+				"max_attempts": maxAttempts,
+				"category":     string(info.Category),
+				"will_retry":   willRetry,
+			},
+		})
+	}
+}
+
+// handleAutoFailure is the central failure dispatcher for the
+// AutoChatScheduler (DSN_30 §5.2.2). Mirrors
+// EventDrivenScheduler.handleAgentFailure:
+//   - cancelled (silent): emit stream.end (only if streamOutput) so any
+//     in-flight streaming bubble is cleaned up; never publish agent.failed.
+//   - rate_limited / max_turns / unknown: publish agent.failed so the frontend
+//     renders a failure bubble with a manual retry button (when retryable).
+func (s *AutoChatScheduler) handleAutoFailure(agentID, messageID string, err error, streamOutput bool) {
+	info := provider.ClassifyError(err)
+	if info.Category == provider.ErrCatCancelled {
+		if streamOutput {
+			s.eventBus.Publish(Event{
+				Type:    EventStreamEnd,
+				RoomID:  s.roomID,
+				AgentID: agentID,
+				Data: map[string]string{
+					"message_id": messageID,
+					"content":    "",
+				},
+			})
+		}
+		return
+	}
+	s.eventBus.Publish(Event{
+		Type:    EventAgentFailed,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data: map[string]any{
+			"message_id": messageID,
+			"category":   string(info.Category),
+			"message":    info.Message,
+			"retryable":  info.Retryable,
+		},
+	})
 }
 
 func (s *AutoChatScheduler) onTopicShift(event Event) {

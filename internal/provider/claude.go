@@ -312,6 +312,11 @@ func (p *ClaudeProvider) QuerySync(ctx context.Context, prompt string, opts *Que
 		// Capture stderr from Claude CLI for diagnostics
 		var stderrMu sync.Mutex
 		var stderrLines []string
+		// DSN_30 P1-B: stderrSig is a non-blocking signal channel so
+		// wrapClaudeError can drain pending callbacks explicitly instead of a
+		// fixed sleep. One signal per stderr line; the buffer is large enough
+		// that the callback never blocks on send.
+		stderrSig := make(chan struct{}, 256)
 
 		queryOpts := *p.opts // shallow copy to avoid mutating shared state
 		mergeSafeOpts(&queryOpts, opts)
@@ -320,11 +325,15 @@ func (p *ClaudeProvider) QuerySync(ctx context.Context, prompt string, opts *Que
 			stderrLines = append(stderrLines, line)
 			stderrMu.Unlock()
 			slog.Info("claude stderr", "line", line)
+			select {
+			case stderrSig <- struct{}{}:
+			default:
+			}
 		}
 
 		messages, err := claudeQuerySyncFn(ctx, prompt, &queryOpts)
 		if err != nil {
-			return nil, wrapClaudeError("claude query", err, &stderrMu, &stderrLines)
+			return nil, wrapClaudeError("claude query", err, &stderrMu, &stderrLines, stderrSig)
 		}
 
 		var result []ProviderMessage
@@ -356,6 +365,8 @@ func (p *ClaudeProvider) QueryStream(ctx context.Context, prompt string, opts *Q
 		// Capture stderr from Claude CLI for diagnostics (aligned with QuerySync)
 		var stderrMu sync.Mutex
 		var stderrLines []string
+		// DSN_30 P1-B: explicit drain signal (see QuerySync).
+		stderrSig := make(chan struct{}, 256)
 
 		queryOpts := *p.opts // shallow copy to avoid mutating shared state
 		mergeSafeOpts(&queryOpts, opts)
@@ -364,6 +375,10 @@ func (p *ClaudeProvider) QueryStream(ctx context.Context, prompt string, opts *Q
 			stderrLines = append(stderrLines, line)
 			stderrMu.Unlock()
 			slog.Info("claude stderr (stream)", "line", line)
+			select {
+			case stderrSig <- struct{}{}:
+			default:
+			}
 		}
 
 		messages, errs := claudeQueryFn(ctx, prompt, &queryOpts)
@@ -393,7 +408,7 @@ func (p *ClaudeProvider) QueryStream(ctx context.Context, prompt string, opts *Q
 						continue
 					}
 					if err != nil {
-						return nil, wrapClaudeError("claude stream", err, &stderrMu, &stderrLines)
+						return nil, wrapClaudeError("claude stream", err, &stderrMu, &stderrLines, stderrSig)
 					}
 				case msg, ok := <-messages:
 					if !ok {
@@ -578,7 +593,13 @@ func withRetry[T any](ctx context.Context, onRetry RetryCallback, op func(contex
 // wrapClaudeError enriches a Claude SDK error with stderr output and logs
 // structured result-message fields for post-mortem diagnostics. prefix is
 // "claude query" or "claude stream" depending on the call path.
-func wrapClaudeError(prefix string, err error, stderrMu *sync.Mutex, stderrLines *[]string) error {
+//
+// DSN_30 P1-B: stderrSig replaces the old fixed 200ms sleep. Each stderr
+// callback sends a non-blocking signal; this function drains pending signals
+// explicitly (non-blocking first, then a short bounded wait) so the error
+// path returns as soon as the callbacks have settled — without the fixed
+// delay that accumulated ~600ms across 3 retries.
+func wrapClaudeError(prefix string, err error, stderrMu *sync.Mutex, stderrLines *[]string, stderrSig <-chan struct{}) error {
 	// Log result-message fields so the next 429 can be confirmed from logs
 	// without guessing (P0-b). The SDK replaces ProcessError with a formatted
 	// string, so we parse the subtype/errors detail out of the message text.
@@ -596,8 +617,13 @@ func wrapClaudeError(prefix string, err error, stderrMu *sync.Mutex, stderrLines
 		return fmt.Errorf("%s: %w\nstderr: %s", prefix, err, processErr.Stderr)
 	}
 
-	// Brief pause to let any pending stderr callbacks drain into stderrLines.
-	time.Sleep(200 * time.Millisecond)
+	// Explicit drain: if any stderr callbacks are in flight (signalled but
+	// not yet consumed), wait briefly for them to settle. The common case
+	// (no stderr output) hits the default branch and returns immediately —
+	// no delay at all. When signals ARE pending, drain them all within a
+	// short bounded window (50ms) so we capture the stderr without the old
+	// 200ms fixed sleep.
+	drainPendingStderrSignals(stderrSig)
 
 	stderrMu.Lock()
 	captured := strings.Join(*stderrLines, "\n")
@@ -607,6 +633,36 @@ func wrapClaudeError(prefix string, err error, stderrMu *sync.Mutex, stderrLines
 		return fmt.Errorf("%s: %w\nstderr: %s", prefix, err, captured)
 	}
 	return fmt.Errorf("%s: %w", prefix, err)
+}
+
+// drainPendingStderrSignals consumes any buffered stderr callback signals.
+// It first does a non-blocking drain (common case: nothing pending → return
+// immediately). If at least one signal is pending, it enters a bounded drain
+// loop with a 50ms ceiling so trailing callbacks have time to fire without
+// blocking the error path for the full window when there's nothing to wait for.
+func drainPendingStderrSignals(sig <-chan struct{}) {
+	// Fast path: non-blocking check. If nothing is pending, return immediately
+	// (covers the common case where the error didn't come from stderr output).
+	select {
+	case <-sig:
+		// At least one signal pending — fall through to the bounded drain.
+	default:
+		return
+	}
+	// Bounded drain: consume remaining signals for up to 50ms so trailing
+	// callbacks (if any) have time to land. This replaces the old fixed
+	// 200ms sleep with a worst-case 50ms wait that only triggers when
+	// stderr IS being produced.
+	deadline := time.NewTimer(50 * time.Millisecond)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-sig:
+			// Drained one; keep going in case more are in flight.
+		case <-deadline.C:
+			return
+		}
+	}
 }
 
 func convertToClaudeTools(tools []ToolDefinition) []claude.SdkMcpTool {

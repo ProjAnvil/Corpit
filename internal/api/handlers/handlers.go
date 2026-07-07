@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -1001,6 +1002,40 @@ func (h *Handler) CancelRoom(c fiber.Ctx) error {
 	ctx := c.Context()
 	h.eng.CancelRoom(ctx, roomID)
 	return c.JSON(fiber.Map{"ok": true})
+}
+
+// retryAgentReq is the optional request body for RetryAgent (DSN_30 §5.6.4).
+// An empty body defaults trigger_message_id to "" so the engine picks the
+// room's last non-self message.
+type retryAgentReq struct {
+	TriggerMessageID string `json:"trigger_message_id"`
+}
+
+// RetryAgent re-triggers a single agent's reply for a trigger message
+// (DSN_30 §5.6). Manual-retry entry point for failed bubbles.
+func (h *Handler) RetryAgent(c fiber.Ctx) error {
+	roomID := c.Params("id")
+	agentID := c.Params("agent_id")
+	var req retryAgentReq
+	// Body is optional — tolerate empty/invalid body by ignoring the error.
+	_ = c.Bind().JSON(&req)
+	ctx := c.Context()
+	newMsgID, usedTrigger, err := h.eng.RetryAgent(ctx, roomID, agentID, req.TriggerMessageID)
+	if err != nil {
+		switch {
+		case errors.Is(err, engine.ErrAgentBusy):
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error()})
+		case errors.Is(err, engine.ErrNoTriggerMessage):
+			return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{"error": err.Error()})
+		default:
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+		}
+	}
+	return c.JSON(fiber.Map{
+		"ok":                 true,
+		"message_id":         newMsgID,
+		"trigger_message_id": usedTrigger,
+	})
 }
 
 // ResumeCorp restarts the engine.

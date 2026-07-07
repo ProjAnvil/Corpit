@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1028,6 +1029,145 @@ func (e *Engine) CancelRoom(ctx context.Context, roomID string) {
 
 	// Restart the scheduler so the room remains interactive
 	e.restartScheduler(ctx, roomID)
+}
+
+// DSN_30 §5.6.3: sentinel errors for the manual-retry path.
+var (
+	// ErrAgentBusy is returned by RetryAgent when the target agent is not idle
+	// (already thinking / speaking / working). The caller should map this to
+	// HTTP 409 Conflict.
+	ErrAgentBusy = errors.New("agent is not idle; retry after current work completes")
+	// ErrNoTriggerMessage is returned by RetryAgent when the room has no
+	// non-self message that could serve as a trigger for the retry. The caller
+	// should map this to HTTP 422 Unprocessable Entity.
+	ErrNoTriggerMessage = errors.New("no non-self message in room to use as trigger")
+)
+
+// retryCapableScheduler is the contract each scheduler family implements to
+// support manual retry (DSN_30 §5.6). The engine routes to the running
+// scheduler via this interface so RetryAgent stays scheduler-agnostic.
+//
+// Semantics: the scheduler MUST
+//  1. Use newMsgID as the streamingMessages correlation key for all emitted
+//     agent.retry / agent.failed / stream.delta / stream.end events.
+//  2. Trigger is the message the agent should reply to; it carries the
+//     trigger's SenderID / Content for memory updates and logging. The
+//     scheduler's context-prompt builder reads the room's history itself
+//     (resend semantics — no new user message is persisted).
+//  3. Handle CAS / status transitions internally (same as the normal invoke
+//     path), so a concurrent message event that already grabbed the agent
+//     silently no-ops instead of double-invoking.
+type retryCapableScheduler interface {
+	RetryAgent(ctx context.Context, agentID string, trigger *repository.Message, newMsgID string) error
+}
+
+// RetryAgent re-triggers a single agent's reply for a given trigger message.
+// It is the manual-retry entry point for failed bubbles (DSN_30 §5.6).
+//
+// Semantics ("resend message" model, DSN_30 §5.6.5):
+//   - Does NOT create a new user message — reuses the existing trigger.
+//   - Context inheritance is automatic: the scheduler's buildContextPrompt
+//     reads the room's message history (which is unchanged).
+//   - The failed bubble's partial text is NOT continued — a fresh LLM call
+//     starts with a new message_id.
+//   - Idempotency: returns ErrAgentBusy if the agent is not idle.
+//
+// triggerMsgID empty → uses the last non-self message in the room.
+// Returns the new message ID (for the frontend's streamingMessages Map) and
+// the trigger message ID that was used.
+func (e *Engine) RetryAgent(ctx context.Context, roomID, agentID, triggerMsgID string) (newMsgID, usedTriggerID string, err error) {
+	// 1. Validate room exists.
+	if e.ChatRoomManager == nil {
+		return "", "", fmt.Errorf("chat room manager not initialized")
+	}
+	room, err := e.ChatRoomManager.GetRoom(ctx, roomID)
+	if err != nil || room == nil {
+		return "", "", fmt.Errorf("room %s: %w", roomID, err)
+	}
+
+	// 2. Validate agent exists and is idle.
+	rt, ok := e.AgentRegistry.Get(agentID)
+	if !ok {
+		return "", "", fmt.Errorf("agent %s: not found", agentID)
+	}
+	if rt.GetStatus() != agent.StatusIdle {
+		return "", "", ErrAgentBusy
+	}
+
+	// 3. Resolve trigger message.
+	var trigger *repository.Message
+	if triggerMsgID != "" {
+		msg, getErr := e.messageRepo.GetByID(ctx, triggerMsgID)
+		if getErr != nil {
+			return "", "", fmt.Errorf("trigger message %s: %w", triggerMsgID, getErr)
+		}
+		trigger = msg
+	} else {
+		// Default: last non-self message in the room.
+		msgs, _ := e.ChatRoomManager.GetMessages(ctx, roomID, 50)
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].SenderID != agentID && msgs[i].Type == repository.MessageTypeText {
+				trigger = msgs[i]
+				break
+			}
+		}
+	}
+	if trigger == nil {
+		return "", "", ErrNoTriggerMessage
+	}
+
+	// 4. Allocate new message ID for frontend correlation.
+	newMsgID = repository.NewID()
+
+	// 5. Route to the running scheduler. If none is running, start one so the
+	// retry button is resilient to scheduler teardown (e.g. after CancelRoom).
+	// The design (§5.6.5) says "不重启 scheduler"; we interpret that as "don't
+	// stop+restart", not "don't ensure one is running". Starting a fresh
+	// scheduler is the conservative choice — flagged 待 lead 确认.
+	if !e.IsSchedulerRunning(roomID) {
+		if startErr := e.startSchedulerForRoom(ctx, roomID); startErr != nil {
+			return "", "", fmt.Errorf("start scheduler for retry: %w", startErr)
+		}
+	}
+
+	sched := e.lookupRetryScheduler(roomID)
+	if sched == nil {
+		return "", "", fmt.Errorf("no retry-capable scheduler running for room %s", roomID)
+	}
+
+	// 6. Execute in a goroutine to avoid blocking the HTTP handler. The
+	// scheduler's RetryAgent handles status CAS internally; if the agent
+	// becomes busy between the idle check above and the goroutine start, the
+	// CAS fails and the retry silently no-ops (same dedup semantics as a
+	// duplicate room.message event).
+	go func() {
+		if retryErr := sched.RetryAgent(context.Background(), agentID, trigger, newMsgID); retryErr != nil {
+			e.logger.Warn("manual retry failed",
+				"room", roomID, "agent", agentID, "error", retryErr)
+		}
+	}()
+
+	return newMsgID, trigger.ID, nil
+}
+
+// lookupRetryScheduler returns the running scheduler for the room that
+// implements retryCapableScheduler, or nil if none. Priority matches
+// SchedulerKindRunning: orchestration > autochat > event_driven > legacy.
+func (e *Engine) lookupRetryScheduler(roomID string) retryCapableScheduler {
+	e.schedMu.RLock()
+	defer e.schedMu.RUnlock()
+	if s, ok := e.orchSchedulers[roomID]; ok {
+		return s
+	}
+	if s, ok := e.acSchedulers[roomID]; ok {
+		return s
+	}
+	if s, ok := e.edSchedulers[roomID]; ok {
+		return s
+	}
+	// Legacy RoomScheduler (pre-DSN_27 freeform) does not implement
+	// retryCapableScheduler; nil signals the caller to error out.
+	return nil
 }
 
 // restartScheduler re-creates the appropriate scheduler for a room via the factory

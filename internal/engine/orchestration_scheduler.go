@@ -465,6 +465,12 @@ func (s *OrchestrationScheduler) updateHandoffIdle(hadAt bool) {
 
 // invokeAgentSequential generates a reply from a single agent using a mode-specific prompt.
 func (s *OrchestrationScheduler) invokeAgentSequential(ctx context.Context, agentID string) (string, error) {
+	return s.invokeAgentSequentialWithMsgID(ctx, agentID, repository.NewID())
+}
+
+// invokeAgentSequentialWithMsgID is the parameterized core used by both
+// invokeAgentSequential (fresh NewID) and RetryAgent (engine-allocated newMsgID).
+func (s *OrchestrationScheduler) invokeAgentSequentialWithMsgID(ctx context.Context, agentID, retryMsgID string) (string, error) {
 	rt, exists := s.registry.Get(agentID)
 	if !exists || rt == nil {
 		return "", fmt.Errorf("agent %q not registered", agentID)
@@ -478,11 +484,10 @@ func (s *OrchestrationScheduler) invokeAgentSequential(ctx context.Context, agen
 
 	thinkCtx, cancel := context.WithTimeout(ctx, s.thinkTimeout)
 	defer cancel()
-	// DSN_30 §5.2.2: pre-allocate retryMsgID + inject retry callback so
-	// provider-layer retries surface as agent.retry; on failure publish
-	// agent.failed (one-shot path, streamOutput=false — frontend creates a
-	// failed entry in streamingMessages keyed by retryMsgID).
-	retryMsgID := repository.NewID()
+	// DSN_30 §5.2.2: inject retry callback so provider-layer retries surface
+	// as agent.retry; on failure publish agent.failed (one-shot path,
+	// streamOutput=false — frontend creates a failed entry in
+	// streamingMessages keyed by retryMsgID).
 	rt.SetRetryCallback(s.buildOrchRetryCallback(agentID, retryMsgID))
 	defer rt.SetRetryCallback(nil)
 	reply, err := rt.Chat(thinkCtx, prompt)
@@ -739,6 +744,12 @@ func (s *OrchestrationScheduler) onMessageFanout(ctx context.Context, e Event) {
 // (no value change across calls) and is therefore omitted. Non-speaking
 // members still rely on the pin for correct room context when read by MCP.
 func (s *OrchestrationScheduler) generateFanoutReply(ctx context.Context, agentID string, trigger *repository.Message) (string, error) {
+	return s.generateFanoutReplyWithMsgID(ctx, agentID, trigger, repository.NewID())
+}
+
+// generateFanoutReplyWithMsgID is the parameterized core used by both
+// generateFanoutReply (fresh NewID) and RetryAgent (engine-allocated newMsgID).
+func (s *OrchestrationScheduler) generateFanoutReplyWithMsgID(ctx context.Context, agentID string, trigger *repository.Message, retryMsgID string) (string, error) {
 	rt, exists := s.registry.Get(agentID)
 	if !exists || rt == nil {
 		return "", fmt.Errorf("agent %q not registered", agentID)
@@ -766,9 +777,8 @@ func (s *OrchestrationScheduler) generateFanoutReply(ctx context.Context, agentI
 
 	thinkCtx, cancel := context.WithTimeout(ctx, s.thinkTimeout)
 	defer cancel()
-	// DSN_30 §5.2.2: pre-allocate retryMsgID + inject retry callback for the
-	// fanout path (also one-shot). Same wiring as invokeAgentSequential.
-	retryMsgID := repository.NewID()
+	// DSN_30 §5.2.2: inject retry callback for the fanout path (also
+	// one-shot). Same wiring as invokeAgentSequential.
 	rt.SetRetryCallback(s.buildOrchRetryCallback(agentID, retryMsgID))
 	defer rt.SetRetryCallback(nil)
 	reply, err := rt.Chat(thinkCtx, sb.String())
@@ -777,6 +787,44 @@ func (s *OrchestrationScheduler) generateFanoutReply(ctx context.Context, agentI
 		return "", fmt.Errorf("agent chat: %w", err)
 	}
 	return reply, nil
+}
+
+// RetryAgent re-triggers a single agent's reply using a pre-allocated message
+// ID (DSN_30 §5.6.3). It routes to the mode-appropriate invoke path:
+//   - sequential / handoff → invokeAgentSequentialWithMsgID (central loop path)
+//   - concurrent / groupchat → generateFanoutReplyWithMsgID (fanout path)
+//
+// Both paths build the context prompt from the room's message history (resend
+// semantics). The caller (engine.RetryAgent) guarantees the agent was idle at
+// check time. The reply is posted to the room here (same as the normal
+// centralLoop / onMessageFanout flow), and the provided newMsgID is used for
+// all SSE event correlation.
+//
+// Design note (待 lead 确认): orchestration has no CAS guard — the centralLoop
+// is single-threaded and the fanout path trusts the selector. RetryAgent is
+// called from a goroutine, so a concurrent centralLoop turn or fanout could
+// overlap. The engine's idle-check gate makes this a narrow TOCTOU; the
+// provider layer tolerates concurrent calls. Flagged for lead review.
+func (s *OrchestrationScheduler) RetryAgent(ctx context.Context, agentID string, trigger *repository.Message, newMsgID string) error {
+	var reply string
+	var err error
+	switch s.mode {
+	case ModeSequential, ModeHandoff:
+		reply, err = s.invokeAgentSequentialWithMsgID(ctx, agentID, newMsgID)
+	case ModeConcurrent, ModeGroupChat:
+		reply, err = s.generateFanoutReplyWithMsgID(ctx, agentID, trigger, newMsgID)
+	default:
+		return fmt.Errorf("orchestration scheduler: unsupported mode for retry: %s", s.mode)
+	}
+	if err != nil {
+		return fmt.Errorf("agent chat: %w", err)
+	}
+	if reply != "" {
+		if _, postErr := s.chatMgr.SendMessage(ctx, s.roomID, agentID, reply, repository.MessageTypeText); postErr != nil {
+			s.logger.Warn("send message failed in retry", "agent", agentID, "error", postErr)
+		}
+	}
+	return nil
 }
 
 // buildOrchRetryCallback constructs a provider.RetryCallback that publishes

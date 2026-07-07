@@ -104,6 +104,7 @@ func (s *Server) setupRoutes() {
 	api.Post("/rooms/:id/messages", h.SendMessage)
 	api.Post("/rooms/:id/read", h.MarkRoomRead)
 	api.Post("/rooms/:id/cancel", h.CancelRoom)
+	api.Post("/rooms/:id/agents/:agent_id/retry", h.RetryAgent)
 	api.Delete("/rooms/:id", h.ArchiveRoom)
 
 	// Global message search

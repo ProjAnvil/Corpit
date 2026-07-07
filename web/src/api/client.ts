@@ -232,6 +232,24 @@ export function cancelRoom(roomId: string): Promise<{ ok: boolean }> {
   })
 }
 
+/**
+ * Retry a single agent's reply for a trigger message (DSN_30 §5.7).
+ * Manual-retry entry point for failed bubbles — "resend" semantics.
+ *
+ * Returns the new message_id (for streamingMessages correlation) and the
+ * trigger_message_id that was used.
+ */
+export function retryAgent(
+  roomId: string,
+  agentId: string,
+  triggerMessageId?: string,
+): Promise<{ ok: boolean; message_id: string; trigger_message_id: string }> {
+  return request(`/rooms/${encodeURIComponent(roomId)}/agents/${encodeURIComponent(agentId)}/retry`, {
+    method: 'POST',
+    body: JSON.stringify({ trigger_message_id: triggerMessageId ?? '' }),
+  })
+}
+
 export function searchMessages(
   roomId: string,
   query: string,

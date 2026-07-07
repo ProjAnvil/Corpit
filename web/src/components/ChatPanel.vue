@@ -251,17 +251,19 @@ watch(
 
 /**
  * handleStreamingRetry is the manual-retry click handler wired to
- * StreamingBubble's @retry emit (DSN_30 §5.5). P0 wires the UI only — the
- * actual POST /rooms/:id/agents/:agent_id/retry call is P1 work tracked in
- * DSN_30 §9 P1. Until P1 lands, the handler clears the failed entry so the
- * user can re-send normally; P1 will replace this with the API call that
- * re-triggers the agent for the original trigger message.
+ * StreamingBubble's @retry emit (DSN_30 §5.5/§5.6). P1 wires the real API:
+ * calls roomsStore.retryAgent which POSTs to
+ * /rooms/:id/agents/:agent_id/retry and clears the old failed entry. The new
+ * stream.delta (with a fresh message_id from the backend) will create a new
+ * streaming bubble.
  */
-function handleStreamingRetry(_agentId: string) {
-  // P1 TODO: await retryAgent(roomId, agentId) and clear the failed entry on
-  // success. For P0 the button is visible so users can see retry is possible,
-  // but the click is a no-op until the backend endpoint lands.
-  // Intentionally left empty for P0 (per DSN_30 §9 P0 scope).
+async function handleStreamingRetry(agentId: string) {
+  if (!roomId) return
+  try {
+    await roomsStore.retryAgent(roomId, agentId)
+  } catch (error) {
+    console.error('[ChatPanel] manual retry failed', error)
+  }
 }
 </script>
 

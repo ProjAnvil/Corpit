@@ -13,6 +13,7 @@ import {
   markRoomRead as apiMarkRoomRead,
   searchMessages as apiSearchMessages,
   cancelRoom as apiCancelRoom,
+  retryAgent as apiRetryAgent,
   connectSSE,
   resolveToolApproval as apiResolveToolApproval,
 } from '@/api/client'
@@ -258,6 +259,30 @@ export const useRoomsStore = defineStore('rooms', () => {
     thinkingAgents.value.clear()
     streamingMessages.value.clear()
     waitingForReply.value = false
+  }
+
+  /**
+   * Retry a single agent's reply (DSN_30 §5.6 manual retry).
+   *
+   * Calls POST /rooms/:id/agents/:agent_id/retry, then clears any failed
+   * streamingMessages entries for this agent so the new stream.delta (arriving
+   * with a new message_id from the backend) creates a fresh streaming bubble.
+   *
+   * We clear by agentId rather than message_id because the frontend doesn't
+   * know which failed entry maps to the retry until the new stream.delta
+   * arrives. Clearing all failed entries for the agent is safe: the user
+   * clicked retry on a specific bubble, and the new stream will create a new
+   * entry with its own message_id.
+   */
+  async function retryAgent(roomId: string, agentId: string, triggerMessageId?: string) {
+    await apiRetryAgent(roomId, agentId, triggerMessageId)
+    // Clear old failed entries for this agent so the new stream.delta creates
+    // a fresh streaming bubble instead of appending to a failed one.
+    for (const [msgId, entry] of streamingMessages.value) {
+      if (entry.agentId === agentId && entry.status === 'failed') {
+        streamingMessages.value.delete(msgId)
+      }
+    }
   }
 
   /** Resolve a pending tool approval */
@@ -585,6 +610,7 @@ export const useRoomsStore = defineStore('rooms', () => {
     deleteRoom,
     searchInRoom,
     cancelRoom,
+    retryAgent,
     resolveApproval,
     findDirectRoom,
     openDirectChat,

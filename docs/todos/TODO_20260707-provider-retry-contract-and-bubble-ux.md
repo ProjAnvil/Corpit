@@ -52,7 +52,13 @@ Alice（Claude provider）429 限流时，气泡 streaming 出"我来帮您邀�
 - [v] P0-B: event 加 error/reason/status + 错误分类硬编码
 - [v] P0-C: scheduler 层订阅 OnRetry → 发 agent.retry/failed 事件（auto_chat + event + orchestration 全覆盖）
 - [v] P0-D: 前端状态机 + retry/failed UI（StreamingBubble + ChatPanel + types + i18n）
-- [ ] P1-E: 手动重试 API（重新发送消息）+ 前端按钮接 API（DSN §9 P1，本次 P0 不做）
+- [v] P1-E: 手动重试 API（重新发送消息）+ 前端按钮接 API（DSN §9 P1）
+      - engine.RetryAgent + ErrAgentBusy/ErrNoTriggerMessage（§5.6.3）
+      - 各 scheduler RetryAgent 方法（event/auto_chat/orchestration）
+      - handler + 路由 POST /rooms/:id/agents/:agent_id/retry（§5.6.4）
+      - 前端 retryAgent API client + rooms store action + ChatPanel 接 API
+      - P1-B: wrapClaudeError 固定 sleep 改显式 drain（claude_drain_test.go）
+      - 测试：8 engine + 5 handler + 6 drain + 5 vitest 全绿
 
 ## 验收（DSN_30 §10）
 - [v] provider 契约：所有 provider 实现 OnRetry 调用；langchain 有重试；单测覆盖

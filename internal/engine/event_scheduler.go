@@ -480,6 +480,27 @@ func (s *EventDrivenScheduler) handleReviewMessage(ctx context.Context, msg *rep
 // --- Core operations ---
 
 func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) (retErr error) {
+	return s.invokeAgentWithMsgID(ctx, agentID, repository.NewID())
+}
+
+// RetryAgent re-triggers a single agent's reply using a pre-allocated message
+// ID (DSN_30 §5.6.3). It is the manual-retry entry point: it bypasses the
+// "triggered by EventRoomMessage" step and calls the same invokeAgent path
+// with the provided newMsgID so the frontend can correlate agent.retry /
+// agent.failed / stream.delta / stream.end events.
+//
+// trigger is unused on this scheduler (the event-driven invokeAgent builds
+// its context from the room's message history directly), but is accepted to
+// satisfy the retryCapableScheduler interface contract.
+func (s *EventDrivenScheduler) RetryAgent(ctx context.Context, agentID string, _ *repository.Message, newMsgID string) error {
+	return s.invokeAgentWithMsgID(ctx, agentID, newMsgID)
+}
+
+// invokeAgentWithMsgID is the core invocation path parameterized by the
+// streaming message ID. invokeAgent passes a fresh NewID(); RetryAgent passes
+// the engine-allocated newMsgID so the HTTP response's message_id matches the
+// subsequent SSE events (DSN_30 §5.6).
+func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID, streamMsgID string) (retErr error) {
 	rt, ok := s.registry.Get(agentID)
 	if !ok {
 		return fmt.Errorf("agent not found in registry: %s", agentID)
@@ -574,7 +595,6 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 	// provider-layer retries surface as agent.retry events; on failure the
 	// helper publishes agent.failed (cancelled errors are silent).
 	var response string
-	streamMsgID := repository.NewID()
 	rt.SetRetryCallback(s.buildRetryCallback(agentID, streamMsgID))
 	defer rt.SetRetryCallback(nil)
 	if s.streamOutput {

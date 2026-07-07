@@ -598,6 +598,33 @@ func (s *AutoChatScheduler) persistDecisionRecord(ctx context.Context, record *r
 // handleDirectReply generates a reply for a direct (1-on-1) room, bypassing
 // the perception layer and inner monologue. The agent always responds.
 func (s *AutoChatScheduler) handleDirectReply(ctx context.Context, rt *agent.Runtime, agentID string, msg *repository.Message) {
+	s.handleDirectReplyWithMsgID(ctx, rt, agentID, msg, repository.NewID(), repository.NewID())
+}
+
+// RetryAgent re-triggers a single agent's reply for the given trigger message
+// using a pre-allocated newMsgID (DSN_30 §5.6.3). It routes through the same
+// handleDirectReply path (DM-style reply, bypassing perception) so the retry
+// is a faithful "resend" of the agent's reply. The provided newMsgID is used
+// for both the streaming and one-shot correlation paths so the frontend's
+// streamingMessages Map key matches the HTTP response's message_id.
+//
+// The caller (engine.RetryAgent) guarantees the agent was idle at check time;
+// the handleDirectReply path does not re-check (same as the normal message
+// handler, which trusts the perception layer's decision to call it).
+func (s *AutoChatScheduler) RetryAgent(ctx context.Context, agentID string, trigger *repository.Message, newMsgID string) error {
+	rt, ok := s.registry.Get(agentID)
+	if !ok {
+		return fmt.Errorf("agent not found in registry: %s", agentID)
+	}
+	s.handleDirectReplyWithMsgID(ctx, rt, agentID, trigger, newMsgID, newMsgID)
+	return nil
+}
+
+// handleDirectReplyWithMsgID is the core direct-reply path parameterized by
+// the message IDs used for streamingMessages correlation. handleDirectReply
+// passes fresh NewIDs; RetryAgent passes the engine-allocated newMsgID so the
+// HTTP response's message_id matches subsequent SSE events.
+func (s *AutoChatScheduler) handleDirectReplyWithMsgID(ctx context.Context, rt *agent.Runtime, agentID string, msg *repository.Message, streamMsgID, oneShotMsgID string) {
 	s.logger.Info("direct reply (bypass perception)", "agent", rt.Profile.Name, "agent_id", agentID, "stream", s.config.StreamOutput)
 	s.logCorp(slog.LevelInfo, "direct_reply_start", "agent", rt.Profile.Name, "agent_id", agentID, "trigger_msg", msg.ID, "stream", s.config.StreamOutput)
 
@@ -605,8 +632,6 @@ func (s *AutoChatScheduler) handleDirectReply(ctx context.Context, rt *agent.Run
 	var err error
 
 	if s.config.StreamOutput {
-		// Streaming path: pre-allocate a message ID, emit deltas via EventBus.
-		streamMsgID := repository.NewID()
 		// DSN_30 §5.2.2: inject retry callback so provider retries surface
 		// as agent.retry events; defer-cleared after the chat returns.
 		rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, streamMsgID))
@@ -648,7 +673,6 @@ func (s *AutoChatScheduler) handleDirectReply(ctx context.Context, rt *agent.Run
 		// Whole-output path: single synchronous call, no stream events.
 		// DSN_30 §5.2.2: pre-allocate a retryMsgID for the one-shot path so
 		// the frontend can still correlate agent.retry / agent.failed events.
-		oneShotMsgID := repository.NewID()
 		rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, oneShotMsgID))
 		reply, err = s.generateDirectReply(ctx, rt, msg)
 		rt.SetRetryCallback(nil)

@@ -99,3 +99,41 @@ func TestPromptBuilder_Rule9PointsToPermissionTier(t *testing.T) {
 	assert.Contains(t, prompt, "Your Execution Permission",
 		"rule 9 should reference the permission section")
 }
+
+// TestPromptBuilder_InviteRuleForbidsBash (DSN_29 P0-C) verifies that Work
+// Principles rule 1 now explicitly forbids using Bash (or any built-in shell
+// tool) to manage room membership. The previous rule text said "do NOT
+// proactively invite" but did not name Bash, so Claude's agent — which has
+// Bash as a default built-in — would attempt member management via Bash and
+// fail. The fix preserves the "禁止主动 invite" semantics while adding the
+// explicit tool-selection guard.
+func TestPromptBuilder_InviteRuleForbidsBash(t *testing.T) {
+	prompt := agent.NewPromptBuilder(sampleProfile()).
+		WithPermissionTier("open").
+		Build()
+
+	// The rule must explicitly name Bash as forbidden for member management.
+	assert.Contains(t, prompt, "NEVER use Bash",
+		"Work Principles rule 1 must explicitly forbid Bash for member management")
+	assert.Contains(t, prompt, "shell",
+		"rule must cover shell/any built-in tool, not just Bash by name")
+	assert.Contains(t, prompt, "corpit_invite_agent",
+		"rule must point to corpit_invite_agent as the canonical invite tool")
+	assert.Contains(t, prompt, "corpit_remove_member",
+		"rule must point to corpit_remove_member for removal operations")
+}
+
+// TestPromptBuilder_InviteRule_PreservesNoProactiveInviteSemantics verifies the
+// P0-C strengthening did not erode the original "禁止主动 invite" semantics:
+// the rule still says "Do NOT proactively invite" and still gates the invite
+// tool on explicit user request.
+func TestPromptBuilder_InviteRule_PreservesNoProactiveInviteSemantics(t *testing.T) {
+	prompt := agent.NewPromptBuilder(sampleProfile()).
+		WithPermissionTier("open").
+		Build()
+
+	assert.Contains(t, prompt, "Do NOT proactively invite",
+		"original 'no proactive invite' semantics must remain after P0-C strengthening")
+	assert.Contains(t, prompt, "explicitly asks",
+		"rule must still require explicit user request before inviting")
+}

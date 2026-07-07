@@ -30,6 +30,12 @@ type EventDrivenScheduler struct {
 	idleTimeout  time.Duration
 	lastActivity time.Time
 
+	// streamOutput routes agent replies through ChatStream so the frontend
+	// receives stream.delta / stream.end events as the model produces tokens
+	// (DSN_29 P0-B). When false, invokeAgent uses the synchronous Chat path
+	// and posts the final reply as a single SendMessage.
+	streamOutput bool
+
 	// Planning phase round-robin state
 	planningStrategy ScheduleStrategy
 
@@ -49,6 +55,10 @@ type EventDrivenConfig struct {
 	PlanningStrategy ScheduleStrategy
 	ThinkTimeout     time.Duration
 	IdleTimeout      time.Duration
+	// StreamOutput routes agent replies through ChatStream so the frontend
+	// receives stream.delta / stream.end events as the model produces tokens.
+	// Mirrors AutoChatConfig.StreamOutput (DSN_29 P0-B). Default true.
+	StreamOutput bool
 }
 
 // DefaultEventDrivenConfig returns sensible defaults.
@@ -59,6 +69,9 @@ func DefaultEventDrivenConfig() EventDrivenConfig {
 		PlanningStrategy: &PriorityRoundRobin{},
 		ThinkTimeout:     120 * time.Second,
 		IdleTimeout:      30 * time.Minute,
+		// Default true to match AutoChatConfig — event-driven rooms stream by
+		// default unless the corp's settings explicitly disable it.
+		StreamOutput: true,
 	}
 }
 
@@ -82,6 +95,7 @@ func NewEventDrivenScheduler(
 		planningStrategy: cfg.PlanningStrategy,
 		thinkTimeout:     cfg.ThinkTimeout,
 		idleTimeout:      cfg.IdleTimeout,
+		streamOutput:     cfg.StreamOutput,
 		lastActivity:     time.Now(),
 		done:             make(chan struct{}),
 		logger:           slog.With("component", "event_scheduler", "room", roomID),
@@ -542,15 +556,50 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 		defer cancel()
 	}
 
-	s.logCorp(slog.LevelInfo, "invoking_agent", "agent", agentID, "prompt_len", len(contextPrompt))
+	s.logCorp(slog.LevelInfo, "invoking_agent", "agent", agentID, "prompt_len", len(contextPrompt), "stream", s.streamOutput)
 	chatStart := time.Now()
-	response, err := rt.Chat(chatCtx, contextPrompt)
-	chatElapsed := time.Since(chatStart)
-	if err != nil {
-		s.logger.Error("agent chat failed", "agent", agentID, "error", err)
-		s.logCorp(slog.LevelError, "agent_chat_error", "agent", agentID, "elapsed_ms", chatElapsed.Milliseconds(), "error", err.Error())
-		return fmt.Errorf("agent chat: %w", err)
+
+	// DSN_29 P0-B: pick the streaming or sync chat path based on the per-room
+	// config. The streaming path pre-allocates a message ID and publishes
+	// stream.delta events as the model emits tokens; the sync path issues a
+	// single Chat call and posts the assembled reply once it returns. Both
+	// paths converge on the same PASS-handling + SendMessage + turn bookkeeping
+	// logic below so behavior is identical except for the live delta delivery.
+	var response string
+	var streamMsgID string
+	if s.streamOutput {
+		streamMsgID = repository.NewID()
+		onDelta := func(delta string, blockType string) {
+			s.eventBus.Publish(Event{
+				Type:    EventStreamDelta,
+				RoomID:  s.roomID,
+				AgentID: agentID,
+				Data: map[string]string{
+					"message_id": streamMsgID,
+					"delta":      delta,
+					"block_type": blockType,
+				},
+			})
+		}
+		chatResult, streamErr := rt.ChatStream(chatCtx, contextPrompt, onDelta, nil)
+		chatElapsed := time.Since(chatStart)
+		if streamErr != nil {
+			s.logger.Error("agent chat stream failed", "agent", agentID, "error", streamErr)
+			s.logCorp(slog.LevelError, "agent_chat_error", "agent", agentID, "elapsed_ms", chatElapsed.Milliseconds(), "error", streamErr.Error(), "stream", true)
+			return fmt.Errorf("agent chat: %w", streamErr)
+		}
+		response = chatResult.Response
+	} else {
+		var chatErr error
+		response, chatErr = rt.Chat(chatCtx, contextPrompt)
+		chatElapsed := time.Since(chatStart)
+		if chatErr != nil {
+			s.logger.Error("agent chat failed", "agent", agentID, "error", chatErr)
+			s.logCorp(slog.LevelError, "agent_chat_error", "agent", agentID, "elapsed_ms", chatElapsed.Milliseconds(), "error", chatErr.Error(), "stream", false)
+			return fmt.Errorf("agent chat: %w", chatErr)
+		}
 	}
+	chatElapsed := time.Since(chatStart)
 
 	// Detect pass signal — agent has nothing to add; suppress message.
 	// In direct (1-on-1) rooms, PASS is never allowed; strip the token if present.
@@ -561,8 +610,13 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 			response = stripPassToken(response)
 			if response == "" {
 				// Agent only said [PASS] with no content — should not happen in DMs
-				// but as a safety net we log and return.
+				// but as a safety net we log and return. When streaming, emit a
+				// stream.end with empty content so the frontend replaces any
+				// in-flight streaming bubble rather than leaving it dangling.
 				s.logger.Warn("agent returned bare PASS in direct room, suppressing", "agent", agentID)
+				if s.streamOutput {
+					s.publishStreamEnd(agentID, streamMsgID, "")
+				}
 				return nil
 			}
 		} else {
@@ -574,6 +628,12 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 				AgentID: agentID,
 				Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
 			})
+			// PASS in a group room: no persisted message. If we already streamed
+			// the [PASS] token to the frontend, emit stream.end with empty
+			// content so the bubble is cleaned up.
+			if s.streamOutput {
+				s.publishStreamEnd(agentID, streamMsgID, "")
+			}
 			return nil
 		}
 	}
@@ -585,11 +645,21 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 			return fmt.Errorf("post response: %w", err)
 		}
 	}
+
+	// Streaming path: publish stream.end so the frontend swaps the streaming
+	// bubble for the persisted message (mirrors auto_chat_scheduler). Skip when
+	// the agent posted via tool — DidSendToolMessage means the bubble wasn't
+	// user-facing anyway.
+	if s.streamOutput {
+		s.publishStreamEnd(agentID, streamMsgID, response)
+	}
+
 	s.logCorp(slog.LevelInfo, "agent_responded",
 		"agent", agentID,
 		"elapsed_ms", chatElapsed.Milliseconds(),
 		"response_len", len(response),
-		"tool_msg_sent", rt.DidSendToolMessage())
+		"tool_msg_sent", rt.DidSendToolMessage(),
+		"stream", s.streamOutput)
 
 	s.mu.Lock()
 	s.turnCount++
@@ -597,6 +667,22 @@ func (s *EventDrivenScheduler) invokeAgent(ctx context.Context, agentID string) 
 	s.mu.Unlock()
 
 	return nil
+}
+
+// publishStreamEnd emits a stream.end event carrying the final assembled
+// reply text. The frontend uses it to replace the in-flight streaming bubble
+// with the persisted message (or to clean it up when content is empty, e.g.
+// a stripped [PASS] token).
+func (s *EventDrivenScheduler) publishStreamEnd(agentID, streamMsgID, content string) {
+	s.eventBus.Publish(Event{
+		Type:    EventStreamEnd,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data: map[string]string{
+			"message_id": streamMsgID,
+			"content":    content,
+		},
+	})
 }
 
 func (s *EventDrivenScheduler) triggerAgentWork(ctx context.Context, agentID string, task *repository.Task) {

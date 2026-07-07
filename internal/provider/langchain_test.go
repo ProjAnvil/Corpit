@@ -22,11 +22,19 @@ import (
 // fakeChatModel is a minimal language.ChatModel implementation for unit tests.
 // It returns Responses in order and returns itself from BindTools so that
 // invocation state is shared across CreateAgent's per-loop bind+invoke cycles.
+//
+// Streaming support (DSN_29 P0-A): when streamChunks is populated, Stream
+// returns the per-response chunk slice via a SliceStream so StreamEvents can
+// emit model_delta events. Each entry in streamChunks corresponds to the
+// same-indexed entry in responses (the assembled message for that turn).
+// When streamChunks is nil, Stream returns the legacy "streaming not supported"
+// error — preserving the pre-P0-A behavior for tests that don't opt in.
 type fakeChatModel struct {
-	mu          sync.Mutex
-	responses   []messages.Message
-	idx         int
-	invocations int
+	mu           sync.Mutex
+	responses    []messages.Message
+	streamChunks [][]messages.Message // per-response chunks; len should equal len(responses) when set
+	idx          int
+	invocations  int
 }
 
 func (m *fakeChatModel) Invoke(ctx context.Context, input []messages.Message, opts ...runnables.Option) (messages.Message, error) {
@@ -54,7 +62,24 @@ func (m *fakeChatModel) Batch(ctx context.Context, inputs [][]messages.Message, 
 }
 
 func (m *fakeChatModel) Stream(ctx context.Context, input []messages.Message, opts ...runnables.Option) (runnables.Stream[messages.Message], error) {
-	return nil, errors.New("fakeChatModel: streaming not supported")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.invocations++
+	if m.streamChunks == nil {
+		return nil, errors.New("fakeChatModel: streaming not supported")
+	}
+	if m.idx >= len(m.responses) {
+		return nil, errors.New("fakeChatModel: no more responses")
+	}
+	chunks := m.streamChunks[m.idx]
+	resp := m.responses[m.idx]
+	m.idx++
+	if len(chunks) > 0 {
+		return runnables.NewSliceStream(append([]messages.Message(nil), chunks...)), nil
+	}
+	// No chunk slice for this turn: emit the assembled response as a single
+	// chunk (mirrors streamSequenceModel in langchain's own tests).
+	return runnables.NewSliceStream([]messages.Message{resp}), nil
 }
 
 func (m *fakeChatModel) InputSchema() schema.Schema { return schema.Object(map[string]schema.Schema{}) }
@@ -66,7 +91,14 @@ func (m *fakeChatModel) BindTools(boundTools []coretools.Tool) (language.ChatMod
 	return m, nil
 }
 func (m *fakeChatModel) Capabilities() language.ChatModelCapabilities {
-	return language.ChatModelCapabilities{ToolCalling: true}
+	// Streaming capability is informational; invokeModelStreaming drives
+	// model.Stream regardless. Report Streaming: true when streamChunks is
+	// configured so tests opting into the streaming path are self-documenting.
+	caps := language.ChatModelCapabilities{ToolCalling: true}
+	if m.streamChunks != nil {
+		caps.Streaming = true
+	}
+	return caps
 }
 
 // Compile-time check that fakeChatModel satisfies language.ChatModel.
@@ -145,18 +177,23 @@ func TestLangChainProvider_QuerySync_EchoTool(t *testing.T) {
 // regression test for the prompt-echo bug. It runs the full agent loop through
 // QueryStream with a fake ChatModel and asserts that:
 //
-//   (a) the tokens delivered to the StreamCallback, concatenated, do NOT
-//       contain the input prompt text (the bug symptom: chat bubble echoing
-//       the prompt verbatim);
-//   (b) the returned []ProviderMessage does not contain any RoleUser message;
-//   (c) the assistant's actual reply text IS delivered to cb and present in
-//       the result.
+//	(a) the tokens delivered to the StreamCallback, concatenated, do NOT
+//	    contain the input prompt text (the bug symptom: chat bubble echoing
+//	    the prompt verbatim);
+//	(b) the returned []ProviderMessage does not contain any RoleUser message;
+//	(c) the assistant's actual reply text IS delivered to cb and present in
+//	    the result.
 //
 // langchain-golang's Agent.Invoke returns the full trajectory
 // (state["messages"], create_agent.go:488-495), which includes the input
 // HumanMessage(prompt). If fromLangChainMessages fails to filter input roles,
 // the prompt text leaks into cb. This test closes that gap — it would have
 // caught the original bug.
+//
+// Under DSN_29 P0-A, QueryStream drives Agent.StreamEvents instead of Invoke;
+// the test now configures streamChunks so the streaming path runs end-to-end.
+// The trajectory returned via StreamEnd.State["messages"] is the same shape
+// Invoke returns, so the prompt-echo regression guard remains meaningful.
 func TestLangChainProvider_QueryStream_DoesNotEchoPrompt(t *testing.T) {
 	const promptText = "[Current Room] SECRET PROMPT THAT MUST NOT BE ECHOED"
 	const replyText = "here is the assistant reply"
@@ -167,6 +204,9 @@ func TestLangChainProvider_QueryStream_DoesNotEchoPrompt(t *testing.T) {
 	model := &fakeChatModel{
 		responses: []messages.Message{
 			messages.AI(replyText),
+		},
+		streamChunks: [][]messages.Message{
+			{messages.AI(replyText)},
 		},
 	}
 
@@ -231,9 +271,9 @@ func TestLangChainProvider_AnthropicBaseURLEndToEnd(t *testing.T) {
 		// Echo a minimal valid Anthropic messages response so Ping's Invoke
 		// succeeds and we don't error out on response parsing.
 		resp := map[string]any{
-			"id":   "msg_test",
-			"type": "message",
-			"role": "assistant",
+			"id":    "msg_test",
+			"type":  "message",
+			"role":  "assistant",
 			"model": "claude-test",
 			"content": []map[string]any{
 				{"type": "text", "text": "pong"},
@@ -334,11 +374,15 @@ func TestLangChainProvider_QuerySync_EmptyResponse_ReturnsDescriptiveError(t *te
 
 // TestLangChainProvider_QueryStream_EmptyResponse_ReturnsDescriptiveError is
 // the streaming-path counterpart. Same assertions, plus the callback must never
-// be invoked (there is nothing to stream).
+// be invoked (there is nothing to stream). Configures streamChunks so the
+// StreamEvents path runs end-to-end (P0-A).
 func TestLangChainProvider_QueryStream_EmptyResponse_ReturnsDescriptiveError(t *testing.T) {
 	model := &fakeChatModel{
 		responses: []messages.Message{
 			{Role: messages.RoleAI, Content: ""},
+		},
+		streamChunks: [][]messages.Message{
+			{{Role: messages.RoleAI, Content: ""}},
 		},
 	}
 
@@ -388,11 +432,15 @@ func TestLangChainProvider_Ping_EmptyResponse_ReturnsDescriptiveError(t *testing
 
 // TestLangChainProvider_QueryStream_EmptyResponse_BaseURLDefault verifies the
 // "(default)" placeholder is used in the error when BaseURL is empty, so the
-// error message is always well-formed regardless of config.
+// error message is always well-formed regardless of config. Configures
+// streamChunks so the StreamEvents path runs end-to-end (P0-A).
 func TestLangChainProvider_QueryStream_EmptyResponse_BaseURLDefault(t *testing.T) {
 	model := &fakeChatModel{
 		responses: []messages.Message{
 			{Role: messages.RoleAI, Content: ""},
+		},
+		streamChunks: [][]messages.Message{
+			{{Role: messages.RoleAI, Content: ""}},
 		},
 	}
 
@@ -476,4 +524,272 @@ func TestLangChainProvider_QuerySync_NormalResponse_NoRegression(t *testing.T) {
 		}
 	}
 	assert.True(t, foundText, "normal response text must be present in the result")
+}
+
+// --- StreamEvents (DSN_29 P0-A) tests ---
+//
+// These verify the true streaming path introduced by P0-A. The fakeChatModel
+// is configured with streamChunks so model.Stream returns per-turn chunks; the
+// langchain Agent.StreamEvents machinery surfaces them as model_delta events
+// that QueryStream routes to cb. The terminal StreamEnd event supplies the
+// final trajectory via State["messages"].
+
+// TestLangChainProvider_QueryStream_StreamEvents_DeltasDeliveredAndResultNotDuplicated
+// is the headline P0-A test. It verifies that:
+//
+//	(a) cb is invoked once per non-empty text chunk, in order;
+//	(b) the concatenated cb tokens equal the assembled reply text;
+//	(c) the returned []ProviderMessage contains exactly one Assistant message
+//	    with the full reply text — i.e. the dedup contract holds (no delta
+//	    leaked into result, no duplicated text from model_end events).
+//	(d) no RoleUser message leaks into the result (the prompt is held by the
+//	    caller).
+func TestLangChainProvider_QueryStream_StreamEvents_DeltasDeliveredAndResultNotDuplicated(t *testing.T) {
+	const promptText = "[Current Room] SECRET PROMPT THAT MUST NOT BE ECHOED"
+	// Chunked reply — the streaming path should surface each chunk via cb.
+	model := &fakeChatModel{
+		responses: []messages.Message{
+			messages.AI("Hello there"),
+		},
+		streamChunks: [][]messages.Message{
+			{
+				messages.AI("Hello"),
+				messages.AI(" there"),
+			},
+		},
+	}
+
+	p := &LangChainProvider{
+		chatModel: model,
+		opts:      &QueryOptions{SystemPrompt: "you are helpful"},
+	}
+
+	var cbTokens []string
+	result, err := p.QueryStream(context.Background(), promptText, nil, func(token string) {
+		cbTokens = append(cbTokens, token)
+	})
+	require.NoError(t, err)
+
+	// (a) cb was called once per non-empty chunk.
+	assert.Equal(t, []string{"Hello", " there"}, cbTokens,
+		"cb must receive each non-empty text chunk in order")
+
+	// (b) Concatenated tokens reconstruct the reply.
+	assert.Equal(t, "Hello there", strings.Join(cbTokens, ""))
+
+	// (c) Result has exactly one Assistant message carrying the full reply.
+	require.Len(t, result, 1, "result must contain exactly one ProviderMessage (no duplication)")
+	assert.Equal(t, RoleAssistant, result[0].Role)
+	require.Len(t, result[0].Content, 1, "assistant message must have exactly one text block")
+	assert.Equal(t, ContentText, result[0].Content[0].Type)
+	assert.Equal(t, "Hello there", result[0].Content[0].Text,
+		"result text must be the assembled reply, not a delta fragment")
+
+	// (d) No RoleUser leakage.
+	for i, pm := range result {
+		assert.NotEqual(t, RoleUser, pm.Role,
+			"result[%d] must not be RoleUser (input prompt leaked into result)", i)
+	}
+}
+
+// TestLangChainProvider_QueryStream_StreamEvents_ToolCallRoundTrip verifies the
+// multi-turn path: a model that first requests a tool call then produces a
+// final text answer. The terminal StreamEnd event must carry the full
+// trajectory (AI tool_call + Tool result + AI text) in State["messages"], so
+// fromLangChainMessages can extract every assistant/tool contribution without
+// duplication.
+func TestLangChainProvider_QueryStream_StreamEvents_ToolCallRoundTrip(t *testing.T) {
+	model := &fakeChatModel{
+		responses: []messages.Message{
+			{
+				Role: messages.RoleAI,
+				ToolCalls: []messages.ToolCall{
+					{ID: "call_1", Name: "echo", Args: map[string]any{"tool_input": "hi"}},
+				},
+			},
+			messages.AI("echo: hi"),
+		},
+		streamChunks: [][]messages.Message{
+			// First turn: tool-call request — emit a single chunk carrying the
+			// tool call (the bridge surfaces it via a content-block-finish
+			// event, no text delta).
+			{
+				{
+					Role: messages.RoleAI,
+					ToolCalls: []messages.ToolCall{
+						{ID: "call_1", Name: "echo", Args: map[string]any{"tool_input": "hi"}},
+					},
+				},
+			},
+			// Second turn: final text answer, chunked.
+			{
+				messages.AI("echo:"),
+				messages.AI(" hi"),
+			},
+		},
+	}
+
+	echoCalled := false
+	tools := []ToolDefinition{
+		{
+			Name:        "echo",
+			Description: "echoes its input",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tool_input": map[string]any{"type": "string"},
+				},
+				"required": []string{"tool_input"},
+			},
+			Handler: func(ctx context.Context, args map[string]any) (map[string]any, error) {
+				echoCalled = true
+				return map[string]any{"output": args["tool_input"]}, nil
+			},
+		},
+	}
+
+	p := &LangChainProvider{
+		chatModel: model,
+		tools:     tools,
+		opts:      &QueryOptions{SystemPrompt: "you are helpful"},
+	}
+
+	var cbTokens []string
+	result, err := p.QueryStream(context.Background(), "hi", nil, func(token string) {
+		cbTokens = append(cbTokens, token)
+	})
+	require.NoError(t, err)
+	require.True(t, echoCalled, "echo tool handler should have been called by the agent loop")
+
+	// The concatenated deltas equal the final reply text.
+	assert.Equal(t, "echo: hi", strings.Join(cbTokens, ""),
+		"cb deltas must reconstruct the final reply text")
+
+	// Result must contain the final assistant text (no duplication — exactly
+	// one ProviderMessage carrying the reply text). The intermediate
+	// tool-call AI message and the Tool result also appear in the trajectory
+	// but we don't assert on their shape: the contract is that the consumer
+	// (runtime.go ChatStream) iterates Content and only reads ContentText, so
+	// only the final text reaches the user.
+	var assistantTextBlocks []string
+	for _, pm := range result {
+		assert.NotEqual(t, RoleUser, pm.Role, "no RoleUser leakage")
+		if pm.Role == RoleAssistant {
+			for _, b := range pm.Content {
+				if b.Type == ContentText {
+					assistantTextBlocks = append(assistantTextBlocks, b.Text)
+				}
+			}
+		}
+	}
+	assert.Contains(t, strings.Join(assistantTextBlocks, "\n"), "echo: hi",
+		"final assistant text must be present in result exactly once")
+}
+
+// TestLangChainProvider_QueryStream_StreamEvents_EmptyResponse_ReturnsDescriptiveError
+// is the streaming counterpart of the QuerySync empty-response test. A model
+// that streams an empty reply must trigger the same emptyResponseError,
+// preserving the "connected but yielded nothing" failure-mode detection.
+func TestLangChainProvider_QueryStream_StreamEvents_EmptyResponse_ReturnsDescriptiveError(t *testing.T) {
+	model := &fakeChatModel{
+		responses: []messages.Message{
+			{Role: messages.RoleAI, Content: ""},
+		},
+		streamChunks: [][]messages.Message{
+			// Single empty chunk — the bridge emits no text-delta.
+			{{Role: messages.RoleAI, Content: ""}},
+		},
+	}
+
+	p := &LangChainProvider{
+		chatModel: model,
+		opts:      emptyResponseProviderOpts(),
+	}
+
+	cbCalled := false
+	out, err := p.QueryStream(context.Background(), "hi", nil, func(token string) {
+		cbCalled = true
+	})
+	require.Error(t, err, "QueryStream must fail on empty response")
+	assert.Empty(t, out)
+	assert.False(t, cbCalled, "cb must not fire when the response is empty")
+
+	errMsg := err.Error()
+	assert.Contains(t, errMsg, "empty response")
+	assert.Contains(t, errMsg, "anthropic")
+	assert.Contains(t, errMsg, "glm-test")
+	assert.Contains(t, errMsg, "example.test")
+}
+
+// TestLangChainProvider_QueryStream_StreamEvents_NilCallbackDoesNotPanic ensures
+// a nil cb is tolerated (the caller may not care about deltas and only want
+// the final result). This guards the `cb != nil` short-circuit in the delta
+// branch.
+func TestLangChainProvider_QueryStream_StreamEvents_NilCallbackDoesNotPanic(t *testing.T) {
+	model := &fakeChatModel{
+		responses: []messages.Message{
+			messages.AI("reply"),
+		},
+		streamChunks: [][]messages.Message{
+			{messages.AI("reply")},
+		},
+	}
+
+	p := &LangChainProvider{
+		chatModel: model,
+		opts:      &QueryOptions{SystemPrompt: "you are helpful"},
+	}
+
+	out, err := p.QueryStream(context.Background(), "hi", nil, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, out)
+}
+
+// TestLangChainProvider_QueryStream_StreamEvents_ModelError_Propagated ensures a
+// genuine model error (not an empty response) is wrapped and returned, and
+// the empty-response defense does NOT fire.
+func TestLangChainProvider_QueryStream_StreamEvents_ModelError_Propagated(t *testing.T) {
+	// fakeChatModel with streamChunks set but no responses: Stream returns
+	// "no more responses" error, which surfaces through the terminal StreamEnd
+	// event's Err field.
+	model := &fakeChatModel{
+		responses:    nil,
+		streamChunks: [][]messages.Message{{}},
+	}
+
+	p := &LangChainProvider{
+		chatModel: model,
+		opts:      emptyResponseProviderOpts(),
+	}
+
+	_, err := p.QueryStream(context.Background(), "hi", nil, func(token string) {})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "langchain stream:")
+	assert.NotContains(t, err.Error(), "empty response", "real error must not be masked as empty-response")
+}
+
+// TestLangChainProvider_QueryStream_LegacyFakeChatModel_FallsBackToInvoke ensures
+// the legacy fakeChatModel (no streamChunks) — which returns "streaming not
+// supported" from Stream — surfaces the Stream-level error through QueryStream.
+// This documents the pre-P0-A behavior: a non-streaming model fails the
+// StreamEvents path rather than silently degrading to one-shot output, because
+// langchain-golang 0.3.x invokes model.Stream unconditionally when a sink is
+// active (see invokeModelStreaming, create_agent.go:1411).
+func TestLangChainProvider_QueryStream_LegacyFakeChatModel_FallsBackToInvoke(t *testing.T) {
+	model := &fakeChatModel{
+		responses: []messages.Message{
+			messages.AI("hi"),
+		},
+		// streamChunks intentionally nil → Stream returns error.
+	}
+
+	p := &LangChainProvider{
+		chatModel: model,
+		opts:      &QueryOptions{SystemPrompt: "you are helpful"},
+	}
+
+	_, err := p.QueryStream(context.Background(), "hi", nil, func(token string) {})
+	require.Error(t, err, "non-streaming model must surface StreamEvents error")
+	assert.Contains(t, err.Error(), "streaming not supported",
+		"underlying Stream error must be preserved")
 }

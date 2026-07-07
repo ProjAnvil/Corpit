@@ -48,8 +48,8 @@ type RoomScheduler struct {
 	idleTimeout  time.Duration // idle room auto-stop
 	lastActivity time.Time     // timestamp of last message
 
-	cancel            context.CancelFunc
-	mu                sync.Mutex
+	cancel context.CancelFunc
+	mu     sync.Mutex
 	// startMu serializes concurrent Start calls independently from mu. It
 	// exists so the restart path (which releases mu while waiting for the old
 	// loop to exit) does not let a second concurrent Start observe cancel==nil
@@ -71,6 +71,13 @@ type RoomConversationConfig struct {
 	Strategy     ScheduleStrategy
 	ThinkTimeout time.Duration
 	IdleTimeout  time.Duration
+	// StreamOutput, when true, routes agent replies through ChatStream so the
+	// frontend receives stream.delta events as the model produces tokens.
+	// Mirrors AutoChatConfig.StreamOutput (DSN_29 P0-B). The legacy
+	// RoomScheduler does not honor this flag (it has no streaming path); the
+	// field is consumed by event_scheduler via EventDrivenConfig. It lives here
+	// too so ConversationConfigFromSettings can populate it uniformly.
+	StreamOutput bool
 }
 
 // DefaultConversationConfig returns sensible defaults.
@@ -81,6 +88,11 @@ func DefaultConversationConfig() RoomConversationConfig {
 		Strategy:     &PriorityRoundRobin{},
 		ThinkTimeout: 120 * time.Second,
 		IdleTimeout:  30 * time.Minute,
+		// Default true to match AutoChatConfig / DefaultAutoChatConfig so the
+		// event-driven scheduler streams by default unless the corp's settings
+		// explicitly disable it. The ConversationConfigFromSettings helper
+		// overwrites this with the database value when present.
+		StreamOutput: true,
 	}
 }
 

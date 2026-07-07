@@ -182,34 +182,99 @@ func (p *LangChainProvider) QuerySync(ctx context.Context, prompt string, opts *
 	return result, nil
 }
 
-// QueryStream runs the agent to completion (langchain-golang v0.1.0 has no
-// token-level streaming on CreateAgent), then emits the final text content in
-// one callback. This matches DSN_25 Phase 1: functional, with UI degraded to
-// "one-shot" output. True streaming is Phase 2.
+// QueryStream runs the agent with token-level streaming via langchain-golang
+// v0.3.1's Agent.StreamEvents. Each model_delta event fires the StreamCallback
+// with the delta text; the final StreamEnd event supplies the result via its
+// State["messages"] (the full agent trajectory, matching QuerySync semantics).
+//
+// Dedup contract (DSN_29 P0-A): only the terminal StreamEnd event contributes
+// to the returned []ProviderMessage. Intermediate model_end events carry
+// per-call assembled messages that would duplicate the trajectory, so they are
+// ignored. The cb is invoked only for model_delta text — never for the
+// assembled result — so the chat bubble receives each delta exactly once.
+//
+// Error handling: a stream-level Next error or a terminal StreamEnd.Err is
+// wrapped and returned. ctx cancellation propagates via stream.Close (deferred)
+// which signals the producer goroutine to unwind.
 func (p *LangChainProvider) QueryStream(ctx context.Context, prompt string, opts *QueryOptions, cb StreamCallback) ([]ProviderMessage, error) {
 	agent, err := p.buildAgent()
 	if err != nil {
 		return nil, err
 	}
-	out, err := agent.Invoke(ctx, toLangChainMessages(prompt))
+
+	stream, err := agent.StreamEvents(ctx, toLangChainMessages(prompt))
 	if err != nil {
 		return nil, fmt.Errorf("langchain stream: %w", err)
 	}
-	result := fromLangChainMessages(out)
+	defer stream.Close()
+
+	var result []ProviderMessage
+	var terminalErr error
+	sawTerminal := false
+
+	for {
+		ev, ok, err := stream.Next(ctx)
+		if err != nil {
+			// Stream-level error (ctx cancel or producer failure before the
+			// terminal event). Surface as-is; do not also run the empty-response
+			// defense — the caller can distinguish "got an error mid-stream"
+			// from "stream succeeded but yielded no text".
+			return nil, fmt.Errorf("langchain stream: %w", err)
+		}
+		if !ok {
+			// Channel closed. We expect to have seen StreamEnd first; if not,
+			// the producer exited abnormally (e.g. panic in graph.InvokeStream).
+			if !sawTerminal {
+				return nil, fmt.Errorf("langchain stream: stream closed without a terminal event")
+			}
+			break
+		}
+
+		switch ev.Type {
+		case agents.StreamModelDelta:
+			// Per-chunk text delta. The bridge populates Text for text-delta
+			// events and leaves it empty for non-text (tool_call_chunk etc.),
+			// so a non-empty Text guard is both a correctness check and a
+			// minor optimization.
+			if cb != nil && ev.Text != "" {
+				cb(ev.Text)
+			}
+		case agents.StreamEnd:
+			sawTerminal = true
+			if ev.Err != nil {
+				terminalErr = ev.Err
+				continue
+			}
+			// Extract the full final trajectory from State["messages"],
+			// matching QuerySync's contract (Invoke returns state["messages"]).
+			// We deliberately do NOT also pull from ev.Message here: Message is
+			// just the last entry of State["messages"], so iterating it alone
+			// would drop intermediate AI/Tool messages from multi-turn agent
+			// runs. Reading State gives parity with QuerySync.
+			if stateMsgs, ok := ev.State["messages"].([]messages.Message); ok && len(stateMsgs) > 0 {
+				result = fromLangChainMessages(stateMsgs)
+			} else if ev.Message != nil {
+				// Fallback for the (theoretically impossible) case where State
+				// has no messages slice but Message is populated.
+				result = fromLangChainMessages([]messages.Message{*ev.Message})
+			}
+		case agents.StreamModelEnd:
+			// Intentionally ignored: model_end fires once per model call with
+			// that call's assembled AI message. Surfacing it here as a
+			// ProviderMessage would duplicate the StreamEnd trajectory (each
+			// model_end message is also an entry in State["messages"]). cb has
+			// already received this text as deltas.
+			// no-op
+		}
+	}
+
+	if terminalErr != nil {
+		return nil, fmt.Errorf("langchain stream: %w", terminalErr)
+	}
 	if isEmptyProviderMessages(result) {
 		return nil, fmt.Errorf("langchain stream: %s", p.emptyResponseError())
 	}
-	if cb != nil {
-		for _, pm := range result {
-			for _, block := range pm.Content {
-				if block.Type == ContentText && block.Text != "" {
-					cb(block.Text)
-				}
-			}
-		}
-	}
-	// Log one-shot delivery so Phase 2 can detect this fallback path.
-	slog.Debug("langchain QueryStream delivered in one-shot mode (Phase 1 fallback)",
+	slog.Debug("langchain QueryStream delivered via StreamEvents",
 		"messages", len(result))
 	return result, nil
 }

@@ -964,6 +964,13 @@ func (e *Engine) ConversationConfigFromSettings() RoomConversationConfig {
 			cfg.IdleTimeout = d
 		}
 	}
+	// DSN_29 P0-B: propagate StreamOutput so event_scheduler (which consumes
+	// EventDrivenConfig, but EventDrivenConfigFromSettings mirrors this logic)
+	// honors the corp-wide streaming toggle. Without this line, every room
+	// driven by the event-driven scheduler would silently fall back to the
+	// default — true on a fresh install, but never updated when the user
+	// toggles the setting off.
+	cfg.StreamOutput = sc.StreamOutput
 	return cfg
 }
 
@@ -1066,6 +1073,9 @@ func (e *Engine) EventDrivenConfigFromSettings() EventDrivenConfig {
 			cfg.IdleTimeout = d
 		}
 	}
+	// DSN_29 P0-B: propagate StreamOutput so event_scheduler honors the
+	// corp-wide streaming toggle.
+	cfg.StreamOutput = sc.StreamOutput
 	return cfg
 }
 

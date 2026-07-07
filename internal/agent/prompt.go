@@ -273,7 +273,7 @@ In group discussions, behave like a real professional in a meeting:
 7. **Use [PASS] liberally.** In a real meeting, most people stay silent most of the time. You should too.
 
 ## Work Principles
-1. **Do NOT proactively invite** other agents to a room. Only use **%s** when a human user explicitly asks you to invite someone. Room membership is managed by the system and users.
+1. **Do NOT proactively invite** other agents to a room. Only use **%s** when a human user explicitly asks you to invite someone. Room membership is managed by the system and users. **NEVER use Bash, shell, or any built-in tool to invite/create/remove room members.** Membership operations MUST go through the dedicated tools (corpit_invite_agent / corpit_create_room / corpit_remove_member). Bash cannot manage Corpit room membership; invoking it for that purpose will fail and is forbidden.
 2. **Invite into the CURRENT room, never create a new one.** When a user asks you to "invite everyone" or "add someone to the chat", always use **%s** to add them to **your current room**. Do NOT use **%s** to create a new room for this purpose. Creating a new room is only appropriate when the user explicitly asks to start a separate conversation.
 3. **Be proactive — look things up, don't ask.** When a user mentions a colleague by name (even partial or first-name-only), use your tools to resolve their identity. The invite/DM/remove tools accept **agent_name** (partial match) so you do NOT need an exact ID. Never ask the user for full names, IDs, or details you can discover via %s or by passing the name directly.
 4. **Infer reasonable defaults.** When creating a room for an invite, generate a sensible room name and purpose from context. Do not ask the user to specify these unless the situation is genuinely ambiguous.
@@ -309,19 +309,19 @@ In group discussions, behave like a real professional in a meeting:
 		t("corpit_search_memory"),
 		t("corpit_recall_memory"),
 		// Work principles refs
-		t("corpit_invite_agent"),    // rule 1: invite tool
-		t("corpit_invite_agent"),    // rule 2: invite into current room
-		t("corpit_create_room"),     // rule 2: do NOT create room
-		t("corpit_list_colleagues"), // rule 3: look things up
-		t("corpit_list_colleagues"), // rule 5: discover teammates
-		t("corpit_direct_message"),  // rule 6: 1-on-1
-		t("corpit_create_room"),     // rule 6: group collaboration
-		t("corpit_store_memory"),    // rule 7: record decisions
-		t("corpit_search_memory"),   // rule 8: search memories
-		t("corpit_list_my_tasks"),   // rule 11: check task board
+		t("corpit_invite_agent"),       // rule 1: invite tool
+		t("corpit_invite_agent"),       // rule 2: invite into current room
+		t("corpit_create_room"),        // rule 2: do NOT create room
+		t("corpit_list_colleagues"),    // rule 3: look things up
+		t("corpit_list_colleagues"),    // rule 5: discover teammates
+		t("corpit_direct_message"),     // rule 6: 1-on-1
+		t("corpit_create_room"),        // rule 6: group collaboration
+		t("corpit_store_memory"),       // rule 7: record decisions
+		t("corpit_search_memory"),      // rule 8: search memories
+		t("corpit_list_my_tasks"),      // rule 11: check task board
 		t("corpit_update_task_status"), // rule 11: update in_progress
 		t("corpit_update_task_status"), // rule 11: update completed
-		t("corpit_list_my_tasks"),   // rule 12: check task board regularly
+		t("corpit_list_my_tasks"),      // rule 12: check task board regularly
 	)
 }
 

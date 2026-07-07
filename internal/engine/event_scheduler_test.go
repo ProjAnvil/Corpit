@@ -1508,3 +1508,126 @@ func TestEventDrivenScheduler_DM_vs_GroupRoom_NoConflict(t *testing.T) {
 	// DM agent call count should not have increased
 	assert.Equal(t, 1, provDM.CallCount(), "DM agent should NOT be triggered by group message")
 }
+
+// --- DSN_29 P0-B: streaming-branch tests ---
+//
+// These verify the StreamOutput-gated path in invokeAgent. When cfg.StreamOutput
+// is true, the scheduler pre-allocates a message ID and publishes stream.delta /
+// stream.end events so the frontend can render the reply token-by-token. When
+// false, the synchronous Chat path runs and no stream events fire.
+
+// TestEventDrivenScheduler_StreamOutputTrue_PublishesStreamEnd (DSN_29 P0-B)
+// drives the streaming branch: a scheduler configured with StreamOutput=true
+// must emit a stream.end event carrying the agent's reply after invokeAgent
+// resolves. The mock provider does not implement StreamingProvider, so the
+// runtime falls back to Chat→QuerySync and the streaming machinery delivers
+// the full reply as a single delta — that is what the event_scheduler
+// publishes stream.end for.
+func TestEventDrivenScheduler_StreamOutputTrue_PublishesStreamEnd(t *testing.T) {
+	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
+	ctx := context.Background()
+
+	room, err := chatMgr.CreateRoom(ctx, "stream-test", "Stream Test", "system")
+	require.NoError(t, err)
+
+	ag, _ := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "streaming reply")
+	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag.ID))
+
+	cfg := engine.DefaultEventDrivenConfig()
+	cfg.ThinkTimeout = 5 * time.Second
+	cfg.StreamOutput = true
+	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
+	sched.Start(ctx)
+	defer sched.Stop()
+
+	var sawStreamEnd atomic.Bool
+	var sawStreamDelta atomic.Bool
+	var endEvent engine.Event
+	eventBus.Subscribe(engine.EventStreamEnd, func(e engine.Event) {
+		if e.RoomID == room.ID && e.AgentID == ag.ID {
+			sawStreamEnd.Store(true)
+			endEvent = e
+		}
+	})
+	eventBus.Subscribe(engine.EventStreamDelta, func(e engine.Event) {
+		if e.RoomID == room.ID && e.AgentID == ag.ID {
+			sawStreamDelta.Store(true)
+		}
+	})
+
+	_, err = chatMgr.SendMessage(ctx, room.ID, "human", "hello", repository.MessageTypeText)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool { return sawStreamEnd.Load() }, 3*time.Second, 50*time.Millisecond,
+		"stream.end must fire after the streaming branch runs")
+	assert.True(t, sawStreamDelta.Load(), "stream.delta must fire before stream.end")
+
+	data, ok := endEvent.Data.(map[string]string)
+	require.True(t, ok, "stream.end Data must be map[string]string")
+	assert.NotEmpty(t, data["message_id"], "stream.end must carry the pre-allocated message ID")
+	assert.Contains(t, data["content"], "streaming reply",
+		"stream.end content must carry the final reply text")
+
+	// The reply should also be persisted as a normal message.
+	msgs, err := chatMgr.GetMessages(ctx, room.ID, 50)
+	require.NoError(t, err)
+	var hasReply bool
+	for _, m := range msgs {
+		if m.SenderID == ag.ID && m.Content == "streaming reply" {
+			hasReply = true
+		}
+	}
+	assert.True(t, hasReply, "streaming reply must be persisted via SendMessage")
+}
+
+// TestEventDrivenScheduler_StreamOutputFalse_NoStreamEvents (DSN_29 P0-B) is the
+// sync-path counterpart: when StreamOutput is false (the corp disabled it),
+// invokeAgent must use the synchronous Chat path and MUST NOT publish any
+// stream.delta / stream.end events. The reply is still persisted normally.
+func TestEventDrivenScheduler_StreamOutputFalse_NoStreamEvents(t *testing.T) {
+	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
+	ctx := context.Background()
+
+	room, err := chatMgr.CreateRoom(ctx, "sync-test", "Sync Test", "system")
+	require.NoError(t, err)
+
+	ag, _ := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "sync reply")
+	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag.ID))
+
+	cfg := engine.DefaultEventDrivenConfig()
+	cfg.ThinkTimeout = 5 * time.Second
+	cfg.StreamOutput = false
+	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
+	sched.Start(ctx)
+	defer sched.Stop()
+
+	var streamEvents atomic.Int32
+	eventBus.Subscribe(engine.EventStreamEnd, func(e engine.Event) {
+		if e.RoomID == room.ID && e.AgentID == ag.ID {
+			streamEvents.Add(1)
+		}
+	})
+	eventBus.Subscribe(engine.EventStreamDelta, func(e engine.Event) {
+		if e.RoomID == room.ID && e.AgentID == ag.ID {
+			streamEvents.Add(1)
+		}
+	})
+
+	_, err = chatMgr.SendMessage(ctx, room.ID, "human", "hello", repository.MessageTypeText)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		msgs, _ := chatMgr.GetMessages(ctx, room.ID, 50)
+		for _, m := range msgs {
+			if m.SenderID == ag.ID && m.Content == "sync reply" {
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second, 50*time.Millisecond, "agent reply must be persisted on the sync path")
+
+	// Give a brief grace period for any stray stream events.
+	time.Sleep(100 * time.Millisecond)
+	assert.Equal(t, int32(0), streamEvents.Load(),
+		"sync path must not publish stream.delta / stream.end events")
+}

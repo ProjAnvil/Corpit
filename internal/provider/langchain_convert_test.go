@@ -234,3 +234,117 @@ func TestToLangChainMessages_ProducesHumanMessage(t *testing.T) {
 	assert.Equal(t, messages.RoleHuman, out[0].Role)
 	assert.Equal(t, "hello", out[0].Content)
 }
+
+// TestFromLangChainMessage_DedupesContentAndContentBlocks is the regression
+// test for the reply-duplication bug: GLM (and any partner that fills BOTH
+// Message.Content and Message.ContentBlocks with the same text) used to produce
+// 2 identical ContentText blocks, which QueryStream then sent as 2 deltas and
+// ChatStream concatenated into a duplicated stored reply.
+//
+// Fix (direction A in the TODO): when ContentBlocks contains any text block,
+// use ContentBlocks only; fall back to flat Content only when ContentBlocks
+// has no text block at all.
+func TestFromLangChainMessage_DedupesContentAndContentBlocks(t *testing.T) {
+	// Scenario 1: Content AND ContentBlocks carry the same text (the GLM bug).
+	// Expect 1 ContentText from ContentBlocks; flat Content dropped.
+	t.Run("content_equals_contentblock_text", func(t *testing.T) {
+		m := messages.Message{
+			Role:          messages.RoleAI,
+			Content:       "X",
+			ContentBlocks: []messages.ContentBlock{{"type": "text", "text": "X"}},
+		}
+		pm := fromLangChainMessage(m)
+		require.Len(t, pm.Content, 1)
+		assert.Equal(t, ContentText, pm.Content[0].Type)
+		assert.Equal(t, "X", pm.Content[0].Text)
+	})
+
+	// Scenario 2: only flat Content, ContentBlocks empty — fallback path.
+	t.Run("flat_content_only", func(t *testing.T) {
+		m := messages.Message{
+			Role:    messages.RoleAI,
+			Content: "X",
+		}
+		pm := fromLangChainMessage(m)
+		require.Len(t, pm.Content, 1)
+		assert.Equal(t, ContentText, pm.Content[0].Type)
+		assert.Equal(t, "X", pm.Content[0].Text)
+	})
+
+	// Scenario 3: only ContentBlocks with two distinct text blocks, Content
+	// empty — both preserved, no dedup between different blocks.
+	t.Run("two_distinct_contentblocks", func(t *testing.T) {
+		m := messages.Message{
+			Role:    messages.RoleAI,
+			Content: "",
+			ContentBlocks: []messages.ContentBlock{
+				{"type": "text", "text": "A"},
+				{"type": "text", "text": "B"},
+			},
+		}
+		pm := fromLangChainMessage(m)
+		require.Len(t, pm.Content, 2)
+		assert.Equal(t, ContentText, pm.Content[0].Type)
+		assert.Equal(t, "A", pm.Content[0].Text)
+		assert.Equal(t, ContentText, pm.Content[1].Type)
+		assert.Equal(t, "B", pm.Content[1].Text)
+	})
+
+	// Scenario 4: ContentBlocks has 2 distinct text blocks; flat Content
+	// duplicates only ONE of them. All distinct text blocks are preserved; flat
+	// Content does not add an extra block.
+	t.Run("content_duplicates_one_of_contentblocks", func(t *testing.T) {
+		m := messages.Message{
+			Role:    messages.RoleAI,
+			Content: "A",
+			ContentBlocks: []messages.ContentBlock{
+				{"type": "text", "text": "A"},
+				{"type": "text", "text": "B"},
+			},
+		}
+		pm := fromLangChainMessage(m)
+		require.Len(t, pm.Content, 2)
+		assert.Equal(t, "A", pm.Content[0].Text)
+		assert.Equal(t, "B", pm.Content[1].Text)
+	})
+}
+
+// TestFromLangChainMessage_ContentBlockNoTypeTreatedAsText covers the
+// pre-existing branch where a ContentBlock omits "type" (treated as text). The
+// dedup fix must still apply: flat Content is dropped when any text-shaped
+// ContentBlock (with or without an explicit type) is present.
+func TestFromLangChainMessage_ContentBlockNoTypeTreatedAsText(t *testing.T) {
+	m := messages.Message{
+		Role:    messages.RoleAI,
+		Content: "X",
+		ContentBlocks: []messages.ContentBlock{
+			{"text": "X"}, // no "type" key
+		},
+	}
+	pm := fromLangChainMessage(m)
+	require.Len(t, pm.Content, 1)
+	assert.Equal(t, ContentText, pm.Content[0].Type)
+	assert.Equal(t, "X", pm.Content[0].Text)
+}
+
+// TestFromLangChainMessage_NonTextBlocksIgnoredByDedup covers the case where
+// ContentBlocks contains only non-text entries (e.g. tool_use shaped blocks
+// surfaced through ContentBlocks) — the code must still fall back to flat
+// Content for the actual text, and not treat non-text blocks as triggering
+// the ContentBlocks-preferred path.
+func TestFromLangChainMessage_NonTextBlocksIgnoredByDedup(t *testing.T) {
+	m := messages.Message{
+		Role:    messages.RoleAI,
+		Content: "real text",
+		ContentBlocks: []messages.ContentBlock{
+			{"type": "image_url", "image_url": "http://example.com/x.png"},
+		},
+	}
+	pm := fromLangChainMessage(m)
+	// Non-text block does not set hasTextBlock, so flat Content is used.
+	// (image_url blocks are not handled by fromLangChainMessage and are
+	// intentionally dropped here.)
+	require.Len(t, pm.Content, 1)
+	assert.Equal(t, ContentText, pm.Content[0].Type)
+	assert.Equal(t, "real text", pm.Content[0].Text)
+}

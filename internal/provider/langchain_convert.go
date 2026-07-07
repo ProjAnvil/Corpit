@@ -136,19 +136,29 @@ func fromLangChainMessage(m messages.Message) ProviderMessage {
 	}
 
 	// Text content (system / human / AI messages).
-	if m.Content != "" {
-		pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: m.Content})
-	}
-
-	// Structured text blocks (some providers populate ContentBlocks instead of
-	// the flat Content field).
+	//
+	// Dedup flat Content vs ContentBlocks: some partners (e.g. GLM) fill BOTH
+	// fields with identical text — Content is the aggregated string and
+	// ContentBlocks is [{type:text, text: <same string>}]. Emitting both would
+	// duplicate the reply in the chat bubble (and in the stored response).
+	//
+	// Strategy: when ContentBlocks contains at least one text block, use it (or
+	// them — multiple distinct text blocks are all preserved) and skip the flat
+	// Content. Only fall back to flat Content when ContentBlocks has no text
+	// block at all. Non-text blocks (tool_use etc.) are not involved here; they
+	// are handled below.
+	hasTextBlock := false
 	for _, block := range m.ContentBlocks {
 		blockType, _ := block["type"].(string)
 		if blockType == "" || blockType == "text" {
 			if text, ok := block["text"].(string); ok && text != "" {
+				hasTextBlock = true
 				pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: text})
 			}
 		}
+	}
+	if !hasTextBlock && m.Content != "" {
+		pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: m.Content})
 	}
 
 	// Tool calls requested by the assistant.

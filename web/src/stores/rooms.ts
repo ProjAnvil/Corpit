@@ -141,6 +141,17 @@ export const useRoomsStore = defineStore('rooms', () => {
     thinkingAgents.value.clear()
     passedAgents.value.clear()
     waitingForReply.value = false
+    // Bug fix: failed streaming entries persist until manual retry; without
+    // cleanup, switching rooms would accumulate entries from every room the
+    // user has visited (the global streamingMessages Map is not scoped per
+    // room). Delete entries that belong to a room other than the one being
+    // selected. Entries for the target room are preserved so in-flight
+    // streaming / retrying / failed state carries over after the switch.
+    for (const [msgId, entry] of streamingMessages.value) {
+      if (entry.roomId !== roomId) {
+        streamingMessages.value.delete(msgId)
+      }
+    }
     try {
       currentRoom.value = await getRoom(roomId)
       // Use Promise.allSettled to avoid losing messages if members fetch fails

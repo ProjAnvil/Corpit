@@ -32,15 +32,31 @@ type ClaudeProvider struct {
 // defaultBuiltinTools are the Claude CLI built-in tools enabled in restricted mode.
 var defaultBuiltinTools = []string{"Read", "Write", "Edit", "Bash"}
 
-// DefaultClaudeModel is the fallback model used when an agent has no model
-// configured (opts.Model == ""). This mirrors the DefaultModel in
-// internal/engine/seed.go defaultRoleTemplates. Keeping agents on a known-good
-// model prevents the Claude CLI from using its own default (which may differ
-// across CLI versions) and avoids extra requests that can accelerate 429 rate
-// limiting. Historical agents (e.g. Alice, agent_id 01KN7DWNP5PNP6ETQ8ZBHSHTWC)
-// may have an empty model in the DB due to older seed/config paths; this
-// fallback ensures they always resolve to a concrete model.
-const DefaultClaudeModel = "claude-sonnet-4-20250514"
+// DefaultClaudeModel is the fallback model alias used when an agent has no
+// model configured (opts.Model == ""). This mirrors the DefaultModel in
+// internal/engine/seed.go defaultRoleTemplates.
+//
+// Why the "sonnet" alias and not a concrete model ID (e.g.
+// claude-sonnet-4-20250514): the Claude CLI resolves the short aliases
+// ("sonnet"/"opus"/"haiku") via ~/.claude/settings.json
+// ANTHROPIC_DEFAULT_*_MODEL, while concrete claude-* model IDs pass through
+// verbatim and bypass that mapping. When ANTHROPIC_BASE_URL points to a
+// non-official Anthropic-compatible endpoint (e.g. 智谱 GLM at
+// https://open.bigmodel.cn/api/anthropic), a concrete claude-* ID reaches the
+// upstream literally and may be rejected (which then surfaces as a
+// misclassified "error result: success" that looks like 429 rate limiting).
+// Using the alias lets settings.json map it to the correct upstream model
+// regardless of which provider serves the request; against the official
+// Anthropic endpoint the CLI also resolves the alias, so no generality is
+// lost.
+//
+// Keeping agents on a fixed alias also prevents the CLI from using its own
+// default (which may differ across CLI versions) and avoids extra requests
+// that can accelerate 429 rate limiting. Historical agents (e.g. Alice,
+// agent_id 01KN7DWNP5PNP6ETQ8ZBHSHTWC) may have an empty or concrete model in
+// the DB due to older seed/config paths; this fallback ensures they always
+// resolve through the alias.
+const DefaultClaudeModel = "sonnet"
 
 // Retry configuration for transient Claude errors (429 rate limiting, etc.).
 const (
@@ -144,7 +160,9 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 
 	// P0-c: model fallback. An empty model lets the CLI pick its own default,
 	// which may differ across CLI versions and can cause extra requests that
-	// accelerate 429 rate limiting. Fall back to DefaultClaudeModel.
+	// accelerate 429 rate limiting. Fall back to DefaultClaudeModel (the
+	// "sonnet" alias) so settings.json maps it to the correct upstream model
+	// — see the doc comment on DefaultClaudeModel for the alias rationale.
 	model := opts.Model
 	if model == "" {
 		model = DefaultClaudeModel

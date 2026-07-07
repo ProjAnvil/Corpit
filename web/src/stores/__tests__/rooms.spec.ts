@@ -248,6 +248,70 @@ describe('useRoomsStore', () => {
       await store.selectRoom('r1')
       expect(store.messages).toEqual([])
     })
+
+    // Bug fix: failed streaming entries persist until manual retry. Without
+    // per-room scoping, a failed card from room A would leak into room B's
+    // chat panel. selectRoom must drop entries that belong to other rooms.
+    it('removes streaming entries from other rooms when switching rooms', async () => {
+      mockGetRoom.mockResolvedValue(makeRoom({ id: 'r1' }))
+      mockListMessages.mockResolvedValue({ items: [], has_more: false })
+      mockListRoomMembers.mockResolvedValue({ members: [] })
+      mockMarkRoomRead.mockResolvedValue({ ok: true })
+
+      const store = useRoomsStore()
+      // Seed a failed entry for room A and an active stream for room B.
+      store.streamingMessages.set('m-failed', {
+        agentId: 'a1',
+        roomId: 'r1',
+        content: 'partial',
+        thinking: '',
+        status: 'failed',
+        retryable: false,
+      })
+      store.streamingMessages.set('m-streaming', {
+        agentId: 'a2',
+        roomId: 'r2',
+        content: 'live',
+        thinking: '',
+        status: 'streaming',
+      })
+
+      await store.selectRoom('r1')
+
+      // Room r1's entry preserved; room r2's entry removed.
+      expect(store.streamingMessages.has('m-failed')).toBe(true)
+      expect(store.streamingMessages.has('m-streaming')).toBe(false)
+    })
+
+    it('preserves target room entries when switching into it', async () => {
+      mockGetRoom.mockResolvedValue(makeRoom({ id: 'r2' }))
+      mockListMessages.mockResolvedValue({ items: [], has_more: false })
+      mockListRoomMembers.mockResolvedValue({ members: [] })
+      mockMarkRoomRead.mockResolvedValue({ ok: true })
+
+      const store = useRoomsStore()
+      store.streamingMessages.set('m-failed', {
+        agentId: 'a1',
+        roomId: 'r1',
+        content: 'partial',
+        thinking: '',
+        status: 'failed',
+        retryable: false,
+      })
+      store.streamingMessages.set('m-streaming', {
+        agentId: 'a2',
+        roomId: 'r2',
+        content: 'live',
+        thinking: '',
+        status: 'streaming',
+      })
+
+      await store.selectRoom('r2')
+
+      // Room r1's entry removed; room r2's entry preserved.
+      expect(store.streamingMessages.has('m-failed')).toBe(false)
+      expect(store.streamingMessages.has('m-streaming')).toBe(true)
+    })
   })
 
   describe('send', () => {

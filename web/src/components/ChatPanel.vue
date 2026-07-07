@@ -55,6 +55,22 @@ const showThinking = computed(() =>
   roomsStore.waitingForReply || thinkingAgentList.value.length > 0 || passedAgentList.value.length > 0,
 )
 
+/**
+ * Streaming messages for the current room only (Bug fix).
+ *
+ * roomsStore.streamingMessages is a global Map keyed by message_id; without
+ * filtering by roomId, failed entries (which persist until manual retry,
+ * unlike streaming entries that stream.end removes) would render in every
+ * room's chat panel. Filter here so only entries belonging to the current
+ * room are shown. selectRoom also clears non-current entries on room switch;
+ * this computed is the second layer of defense.
+ */
+const currentRoomStreamingMessages = computed(() =>
+  [...roomsStore.streamingMessages.entries()].filter(
+    ([, entry]) => entry.roomId === roomId,
+  ),
+)
+
 /** True when any agent is actively thinking or streaming in this room */
 const isAgentWorking = computed(() =>
   thinkingAgentList.value.length > 0 || roomsStore.streamingMessages.size > 0,
@@ -260,9 +276,9 @@ function handleStreamingRetry(_agentId: string) {
           :message="msg"
         />
 
-        <!-- Streaming messages -->
+        <!-- Streaming messages (filtered to current room — see currentRoomStreamingMessages) -->
         <StreamingBubble
-          v-for="[msgId, stream] in roomsStore.streamingMessages"
+          v-for="[msgId, stream] in currentRoomStreamingMessages"
           :key="'stream-' + msgId"
           :entry="stream"
           @retry="handleStreamingRetry"

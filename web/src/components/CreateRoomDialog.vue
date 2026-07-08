@@ -4,6 +4,7 @@ import { useCorpStore } from '@/stores/corp'
 import { useRoomsStore } from '@/stores/rooms'
 import { X, Check, GripVertical, ChevronUp, ChevronDown } from 'lucide-vue-next'
 import type { ChatOrchestrationMode, OrchestrationConfig } from '@/types'
+import { levelRank } from '@/utils/agentLevel'
 
 const emit = defineEmits<{
   close: []
@@ -37,20 +38,9 @@ const gcSelectionFunc = ref<'perception' | 'round_robin'>('perception')
 const gcSelectPerTurn = ref<number | undefined>(1)
 
 /**
- * Agent level → 排序权重（DSN §4.9.1 默认顺序：C-level → Senior → Junior）。
- * Corpit 实际 level 取值：CEO / VP / Manager / IC（见 AgentsView::levelLabel）。
+ * Agent level → 排序权重由 @/utils/agentLevel 统一维护（DSN_29 §8.4 抽离）。
+ * levelRank 从该模块导入；LEVEL_RANK / DEFAULT_LEVEL_RANK 见 util 定义。
  */
-const LEVEL_RANK: Record<string, number> = {
-  CEO: 0,
-  VP: 1,
-  Manager: 2,
-  IC: 3,
-}
-const DEFAULT_RANK = 99
-
-function levelRank(level: string): number {
-  return LEVEL_RANK[level] ?? DEFAULT_RANK
-}
 
 /**
  * 当 selectedAgents 变化时，重新生成 sequential 默认顺序（按 level 排序）。

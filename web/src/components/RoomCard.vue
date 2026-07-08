@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Room } from '@/types'
 import { UsersRound, Clock } from 'lucide-vue-next'
+import { timeAgo } from '@/utils/time'
 
 defineProps<{
   room: Room
@@ -15,17 +16,6 @@ function phaseLabel(phase: string): string {
     case 'done': return '完成'
     default: return phase
   }
-}
-
-function timeAgo(dateStr: string): string {
-  if (!dateStr) return ''
-  const diff = Date.now() - new Date(dateStr).getTime()
-  const mins = Math.floor(diff / 60000)
-  if (mins < 1) return '刚刚'
-  if (mins < 60) return `${mins}分钟前`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours}小时前`
-  return `${Math.floor(hours / 24)}天前`
 }
 </script>
 

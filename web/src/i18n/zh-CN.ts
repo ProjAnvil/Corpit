@@ -62,6 +62,7 @@ export default {
       rate_limited: 'AI 服务繁忙，请稍后重试',
       max_turns: 'AI 思考超出长度上限，请简化问题或新建对话',
       cancelled: '已取消',
+      timeout: '响应超时，请重试',
       unknown: '生成失败，请重试',
     },
   },

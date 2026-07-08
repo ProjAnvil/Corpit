@@ -17,10 +17,13 @@ const (
 	// ErrCatMaxTurns: agent exhausted its turn budget (error_max_turns).
 	// NOT retryable — retrying the same prompt hits the same limit.
 	ErrCatMaxTurns ErrorCategory = "max_turns"
-	// ErrCatCancelled: user-initiated cancel (context.Canceled) or think
-	// timeout (context.DeadlineExceeded). Silent on the frontend (no error
-	// banner, just cleanup).
+	// ErrCatCancelled: user-initiated cancel (context.Canceled). Silent on the
+	// frontend — no error banner, just streaming bubble cleanup, no retry.
 	ErrCatCancelled ErrorCategory = "cancelled"
+	// ErrCatTimeout: think-timeout (context.DeadlineExceeded) — the system's own
+	// ThinkTimeout fired. Distinct from user-initiated cancel: retryable, and the
+	// frontend renders a failure bubble with a retry button (not silent).
+	ErrCatTimeout ErrorCategory = "timeout"
 	// ErrCatUnknown: unclassifiable (transport error, CLI crash, LangChain
 	// error without typed status, etc.). Retryable conservatively.
 	ErrCatUnknown ErrorCategory = "unknown"
@@ -39,9 +42,11 @@ type ErrorInfo struct {
 
 // ClassifyError inspects a provider error and returns its category (DSN_30 §4.2).
 //
-// Provider-agnostic baseline: checks context.Canceled / DeadlineExceeded first,
-// then delegates to Claude-specific classification if the error carries the
-// Claude error-result signature. Non-Claude errors fall through to ErrCatUnknown
+// Provider-agnostic baseline: checks context.Canceled first (→ ErrCatCancelled,
+// silent) then context.DeadlineExceeded (→ ErrCatTimeout, retryable — the
+// system's ThinkTimeout fired, distinct from a user-initiated cancel), then
+// delegates to Claude-specific classification if the error carries the Claude
+// error-result signature. Non-Claude errors fall through to ErrCatUnknown
 // (retryable=true) until their providers wire their own subtype detection —
 // at which point this function extends (NOT a Classifier interface, YAGNI).
 //
@@ -51,11 +56,22 @@ func ClassifyError(err error) ErrorInfo {
 	if err == nil {
 		return ErrorInfo{Category: ErrCatUnknown, Message: "no error", Retryable: false}
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	// context.Canceled = user-initiated cancel → silent, not retryable.
+	if errors.Is(err, context.Canceled) {
 		return ErrorInfo{
 			Category:  ErrCatCancelled,
 			Message:   "cancelled",
 			Retryable: false,
+		}
+	}
+	// context.DeadlineExceeded = the system's ThinkTimeout fired (see
+	// event_scheduler.go ThinkTimeout). Retryable: the frontend renders a
+	// failure bubble with a manual retry button, NOT silent like a user cancel.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return ErrorInfo{
+			Category:  ErrCatTimeout,
+			Message:   "think timeout (context deadline exceeded)",
+			Retryable: true,
 		}
 	}
 	// Claude-specific: reuse parseClaudeErrorSubtype (already in claude.go,

@@ -62,6 +62,7 @@ export default {
       rate_limited: 'AI service is busy. Please retry later.',
       max_turns: 'AI exceeded its thinking limit. Try simplifying or start a new chat.',
       cancelled: 'Cancelled',
+      timeout: 'Response timed out. Please retry.',
       unknown: 'Generation failed. Please retry.',
     },
   },

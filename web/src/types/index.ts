@@ -250,7 +250,7 @@ export interface StreamEndData {
  * (DSN_30 §4.2). The frontend maps each value to a localized message via
  * `chat.error.<category>` in the i18n namespace.
  */
-export type AgentErrorCategory = 'rate_limited' | 'max_turns' | 'cancelled' | 'unknown'
+export type AgentErrorCategory = 'rate_limited' | 'max_turns' | 'cancelled' | 'timeout' | 'unknown'
 
 /**
  * agent.retry event payload (DSN_30 §5.1). Published before each provider

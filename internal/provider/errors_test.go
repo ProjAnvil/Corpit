@@ -17,25 +17,48 @@ func TestClassifyError_NilSafe(t *testing.T) {
 	assert.False(t, info.Retryable, "nil error is not retryable (defensive)")
 }
 
-// TestClassifyError_ContextCancelled covers both Canceled and DeadlineExceeded,
-// including wrapped variants (DSN_30 §10.1: cancelled is silent + non-retryable).
+// TestClassifyError_ContextCancelled covers context.Canceled including wrapped
+// variants (DSN_30 §10.1: user-initiated cancel is silent + non-retryable).
+// DeadlineExceeded is a separate category — see TestClassifyError_ThinkTimeout.
 func TestClassifyError_ContextCancelled(t *testing.T) {
 	tests := []struct {
 		name string
 		err  error
 	}{
 		{"plain canceled", context.Canceled},
-		{"plain deadline", context.DeadlineExceeded},
 		{"wrapped canceled", fmt.Errorf("agent chat: %w", context.Canceled)},
-		{"wrapped deadline", fmt.Errorf("provider timeout: %w", context.DeadlineExceeded)},
 		{"double-wrapped canceled", fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", context.Canceled))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			info := ClassifyError(tt.err)
 			assert.Equal(t, ErrCatCancelled, info.Category,
-				"context cancel/deadline must classify as cancelled")
+				"context.Canceled must classify as cancelled")
 			assert.False(t, info.Retryable, "cancelled errors are not retryable")
+		})
+	}
+}
+
+// TestClassifyError_ThinkTimeout covers context.DeadlineExceeded — the system's
+// ThinkTimeout (event_scheduler.go ThinkTimeout=120s) fired. Unlike a
+// user-initiated cancel, this is classified as ErrCatTimeout and is retryable:
+// the frontend renders a failure bubble with a manual retry button (not silent).
+func TestClassifyError_ThinkTimeout(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"plain deadline", context.DeadlineExceeded},
+		{"wrapped deadline", fmt.Errorf("provider timeout: %w", context.DeadlineExceeded)},
+		{"double-wrapped deadline", fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", context.DeadlineExceeded))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := ClassifyError(tt.err)
+			assert.Equal(t, ErrCatTimeout, info.Category,
+				"DeadlineExceeded must classify as timeout, not cancelled")
+			assert.True(t, info.Retryable,
+				"think-timeout errors are retryable (user may manually retry)")
 		})
 	}
 }
@@ -124,5 +147,6 @@ func TestErrorCategory_StringValues(t *testing.T) {
 	assert.Equal(t, "rate_limited", string(ErrCatRateLimited))
 	assert.Equal(t, "max_turns", string(ErrCatMaxTurns))
 	assert.Equal(t, "cancelled", string(ErrCatCancelled))
+	assert.Equal(t, "timeout", string(ErrCatTimeout))
 	assert.Equal(t, "unknown", string(ErrCatUnknown))
 }

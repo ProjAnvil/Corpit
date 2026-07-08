@@ -113,6 +113,7 @@ type taskDTO struct {
 	Status      string  `json:"status"`
 	Priority    int     `json:"priority"`
 	RoomID      string  `json:"room_id,omitempty"`
+	RoomName    string  `json:"room_name,omitempty"`
 	CreatedAt   string  `json:"created_at"`
 	UpdatedAt   string  `json:"updated_at"`
 	CompletedAt *string `json:"completed_at,omitempty"`
@@ -170,12 +171,12 @@ func toAgentDTO(a *repository.Agent) agentDTO {
 	}
 }
 
-func toTaskDTO(t *repository.Task) taskDTO {
+func toTaskDTO(t *repository.Task, roomName string) taskDTO {
 	dto := taskDTO{
 		ID: t.ID, ParentID: t.ParentID, Title: t.Title,
 		Description: t.Description, AssignedTo: t.AssignedTo,
 		CreatedBy: t.CreatedBy, Status: string(t.Status),
-		Priority: t.Priority, RoomID: t.RoomID,
+		Priority: t.Priority, RoomID: t.RoomID, RoomName: roomName,
 		CreatedAt: fmtTime(t.CreatedAt), UpdatedAt: fmtTime(t.UpdatedAt),
 	}
 	if t.CompletedAt != nil {
@@ -758,21 +759,24 @@ type createTaskReq struct {
 	Description string `json:"description"`
 	CreatedBy   string `json:"created_by"`
 	Priority    int    `json:"priority"`
-	AutoRoom    bool   `json:"auto_room"`
+	RoomID      string `json:"room_id"`
 }
 
-// CreateTask creates a new task.
+// CreateTask creates a new task bound to a room context.
 func (h *Handler) CreateTask(c fiber.Ctx) error {
 	var req createTaskReq
 	if err := c.Bind().JSON(&req); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
 	}
+	if req.RoomID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "task requires a room context (room_id)")
+	}
 	ctx := c.Context()
-	t, err := h.eng.TaskManager.CreateTask(ctx, req.Title, req.Description, req.CreatedBy, req.Priority, req.AutoRoom)
+	t, err := h.eng.TaskManager.CreateTask(ctx, req.Title, req.Description, req.CreatedBy, req.Priority, req.RoomID)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	return c.Status(fiber.StatusCreated).JSON(toTaskDTO(t))
+	return c.Status(fiber.StatusCreated).JSON(toTaskDTO(t, h.roomName(ctx, t.RoomID)))
 }
 
 // ListTasks lists tasks with optional status filter and pagination.
@@ -790,9 +794,10 @@ func (h *Handler) ListTasks(c fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
+	roomNames := h.roomNameMap(ctx)
 	dtos := make([]taskDTO, 0, len(tasks))
 	for _, t := range tasks {
-		dtos = append(dtos, toTaskDTO(t))
+		dtos = append(dtos, toTaskDTO(t, roomNames[t.RoomID]))
 	}
 	result := Paginate(dtos, page.Cursor, page.Limit, func(d taskDTO) string { return d.ID })
 	return c.JSON(result)
@@ -805,7 +810,38 @@ func (h *Handler) GetTask(c fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusNotFound, "task not found")
 	}
-	return c.JSON(toTaskDTO(t))
+	return c.JSON(toTaskDTO(t, h.roomName(ctx, t.RoomID)))
+}
+
+// roomName returns the name of the given room, or "" when it cannot be
+// resolved. It never errors so callers can use it inline while building DTOs.
+func (h *Handler) roomName(ctx context.Context, roomID string) string {
+	if roomID == "" || h.eng.ChatRoomManager == nil {
+		return ""
+	}
+	room, err := h.eng.ChatRoomManager.GetRoom(ctx, roomID)
+	if err != nil {
+		return ""
+	}
+	return room.Name
+}
+
+// roomNameMap returns a roomID → name lookup table covering all active rooms.
+// Used to enrich a list of task DTOs without an N+1 query. Unresolvable rooms
+// are simply absent from the map; callers should treat missing keys as "".
+func (h *Handler) roomNameMap(ctx context.Context) map[string]string {
+	out := make(map[string]string)
+	if h.eng.ChatRoomManager == nil {
+		return out
+	}
+	rooms, err := h.eng.ChatRoomManager.ListActiveRooms(ctx)
+	if err != nil {
+		return out
+	}
+	for _, r := range rooms {
+		out[r.ID] = r.Name
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------

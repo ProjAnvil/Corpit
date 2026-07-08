@@ -50,8 +50,10 @@
 | 29 | [DSN_29_dashboard_overview_redesign.md](DSN_29_dashboard_overview_redesign.md) | 概览页面(Dashboard)重设计：从单栏扁平列表升级为「Hero 品牌锚点 + 驾驶舱主体」融合气质的两栏页面。Hero 渲染被浪费的 corp.name/mission/运行天数；4 张升级 KPI 卡含占比条；2 张手绘 SVG 图表(Agent 状态环图 + 部门/级别分布条，支持维度切换)；活动流复用 roomsStore.lastMessages；团队/房间双 tile 新形态入口；明暗主题全 daisyUI 语义 token；0 后端改动、0 新依赖；三档响应式断点(≥1280/768-1279/<768) |
 | 30 | [DSN_30_bubble_retry_ux.md](DSN_30_bubble_retry_ux.md) | Provider 重试契约化 + LLM 气泡失败/重试/手动重试 UX。QueryOptions.OnRetry 契约(provider 自实现重试: Claude 补 OnRetry 调用、LangChain 从零加 withLangChainRetry)、ClassifyError 包级函数(4 档: rate_limited/max_turns/cancelled/unknown)、agent.retry/agent.failed 通用事件(stream+one-shot 共用，方向 C)、StreamingBubble 4 状态机(streaming/retrying/failed/cancelled)+半截气泡折叠、手动重试 API(POST /rooms/:id/agents/:agent_id/retry，resend 语义，不新建消息)。P0 拆 provider 契约/应用层/前端三段，P1 手动重试，P2 其他 provider+持久化+delta buffer |
 | 31 | [DSN_31_mention_tool_and_prompt_governance.md](DSN_31_mention_tool_and_prompt_governance.md) | @mention 治理 + tool/prompt 防膨胀（三视角论证：Lead+产品+架构）。论证 1 推 **B 方案**（不 tool 化）：统一 `ExtractMentions` helper 4 层解析（agent_id > full_name > alias > first-name 消歧 + first-name 在 full_name/agent_id 命中时抑制）+ `Profile.Aliases` 字段 + 4 处 scheduler 统一 + prompt 引导用 `@{full_name}`/`@{agent_id}` 不调 tool；A（tool 化）因 LLM 工具使用率/双路径硬伤被否。论证 2 推 **方向 5+3+2**（代码 ToolSchema 加 Scene 元数据 + 场景化注入 + prompt 从 tool description 自动生成）；全量 DB 化被否（附录 A：DB 化是 per-corp 差异化专用工具，和防膨胀正交，非基石）。P5 per-corp override 表按需未来 |
+| 32 | [DSN_32_uv_python_bridge.md](DSN_32_uv_python_bridge.md) | uv Python 桥接：验证"自建 MCP 工具 + Skill"扩展机制的首个试点，不做 OCR/Search/Screenshot/PDF 具体能力。新增 `internal/mcp/uv_manager.go`(`UvManager` 管理 uv 二进制运行时懒下载/校验/复用，pin 固定版本 0.11.28，不打包进编译产物)+ `internal/mcp/tools_python.go`(新 MCP 工具 `corpit_run_python_script`，硬编码 `scriptWhitelist` 白名单，**禁止 Agent 传任意代码**，仅能调用预置 `.py` 脚本)+ 验证 demo 脚本 `fetch_url_text.py`(PEP723 声明 httpx 依赖)+ 配套 skill 文件。安全边界：白名单强制、下载 checksum 校验、不 shell out 官方 curl\|sh 安装脚本；与 DSN_8/26 sandbox 权限系统的关系已定位（`fetch_url_text` 归类为 open 档"越界读降级审计"）并预留未来 `EvaluateTool` 纳管钩子。**Lead 审计通过（有条件）**：修正了 designer 草稿中 uv 版本号/下载 URL 前缀的技术错误 |
 
 ### 附录
+
 
 | 文件 | 内容概要 |
 |------|---------|

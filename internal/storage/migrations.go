@@ -26,6 +26,7 @@ var migrations = []Migration{
 	{Version: 10, SQL: ddlV11},    // role template category + max_count
 	{Version: 11, SQL: ddlCorpV11}, // orchestration mode + config (chatrooms)
 	{Version: 12, SQL: ddlCorpV12}, // decision_records reason + selected_by
+	{Version: 13, SQL: ddlGlobalV4}, // app_settings (DSN_32 §4.5.2)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -33,9 +34,8 @@ var globalMigrations = []Migration{
 	{Version: 1, SQL: ddlGlobalV1},
 	{Version: 2, SQL: ddlGlobalV2},
 	{Version: 3, SQL: ddlGlobalV3},
+	{Version: 4, SQL: ddlGlobalV4}, // app_settings (DSN_32 §4.5.2)
 }
-
-// corpMigrations holds DDL for per-corp databases.
 var corpMigrations = []Migration{
 	{Version: 1, SQL: ddlCorpV1},
 	{Version: 2, SQL: ddlCorpV2},
@@ -745,6 +745,19 @@ CREATE TABLE IF NOT EXISTS encryption_keys (
     public_key  TEXT NOT NULL,
     private_key TEXT NOT NULL,
     created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+`
+
+// ddlGlobalV4 adds the app_settings table (DSN_32 §4.5.2). Key/value store for
+// global application preferences that can be edited at runtime via the
+// management API (currently: uv.binary_path — the user-configured uv binary
+// path). Uses CREATE TABLE IF NOT EXISTS so the migration is idempotent and
+// does not disturb existing data on re-runs.
+const ddlGlobalV4 = `
+CREATE TABLE IF NOT EXISTS app_settings (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 `
 

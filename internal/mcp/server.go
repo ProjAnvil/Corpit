@@ -456,6 +456,7 @@ func (s *Server) registerAllTools() {
 	s.registerAgentTools()
 	s.registerTaskTools()
 	s.registerMemoryTools()
+	s.registerPythonTools()
 }
 
 // toolRateCategory maps tool names to rate limit categories.

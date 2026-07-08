@@ -167,6 +167,18 @@ func (s *Server) setupRoutes() {
 	api.Get("/security/encryption-status", h.GetEncryptionStatus)
 	api.Post("/security/encryption-key", h.GenerateEncryptionKey)
 
+	// DSN_32: uv Python bridge — management surface.
+	// uv binary path management (global).
+	api.Get("/settings/uv", h.GetUvStatus)
+	api.Put("/settings/uv", h.SetUvPath)
+	api.Post("/settings/uv/detect", h.DetectSystemUv)
+	// Persistent Python environment (per-corp).
+	api.Post("/corps/:id/python-env", h.CreatePythonEnv)
+	api.Get("/corps/:id/python-env", h.GetPythonEnvStatus)
+	api.Get("/corps/:id/python-env/packages", h.ListPythonPackages)
+	api.Post("/corps/:id/python-env/packages", h.InstallPythonPackage)
+	api.Delete("/corps/:id/python-env/packages/:pkg", h.UninstallPythonPackage)
+
 	// Performance metrics
 	if s.engine.MetricsCollector != nil {
 		mh := handlers.NewMetricsHandler(s.engine.MetricsCollector)

@@ -20,6 +20,7 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/ProjAnvil/Corpit/internal/uvbridge"
 	"github.com/rs/zerolog"
 	slogzerolog "github.com/samber/slog-zerolog/v2"
 )
@@ -36,6 +37,28 @@ const (
 // This interface decouples the engine from the MCP package to avoid circular imports.
 type MCPToolBridge interface {
 	AsProviderTools(agentID, agentName, corpID string) []provider.ToolDefinition
+}
+
+// UvBridge is the subset of uv operations exposed by uvbridge.UvManager.
+// Declared in the engine package (rather than importing the concrete
+// *uvbridge.UvManager) so handler-layer tests can inject a stub instead of
+// running real uv venv / pip commands. The production NewEngine assigns the
+// concrete uvbridge.UvManager, which satisfies this interface implicitly.
+//
+// Method semantics mirror uvbridge.UvManager exactly — see uv_manager.go
+// for per-method docs. Renaming or re-signaturing a method here MUST be
+// mirrored in the concrete type (the compiler will fail otherwise).
+type UvBridge interface {
+	GetOrInstallUv(ctx context.Context) (string, error)
+	RunScript(ctx context.Context, scriptName, argsJSON string) (*uvbridge.ScriptResult, error)
+	ResolveUvBinary(ctx context.Context, explicitPath string, allowDownload bool) (*uvbridge.UvBinaryResolution, error)
+	DetectSystemUv(ctx context.Context) *uvbridge.SystemUvDetection
+	CreatePersistentEnv(ctx context.Context, uvPath, corpName string) error
+	PersistentEnvExists(corpName string) bool
+	PipList(ctx context.Context, uvPath, corpName string) ([]uvbridge.PipPackage, error)
+	PipInstall(ctx context.Context, uvPath, corpName string, packages []string) error
+	PipUninstall(ctx context.Context, uvPath, corpName, packageName string) error
+	CorpLock(corpName string) func()
 }
 
 // Engine is the central corp orchestrator.
@@ -91,6 +114,28 @@ type Engine struct {
 
 	// Encryption key repo (global DB)
 	EncryptionKeyRepo *repository.EncryptionKeyRepo
+
+	// AppSettingsRepo is the global key/value store for runtime-editable
+	// application preferences (DSN_32 §4.5.2). Currently stores
+	// "uv.binary_path" — the user-configured uv binary path. Lives on the
+	// global DB (not per-corp) because uv binary path is a global asset.
+	AppSettingsRepo *repository.AppSettingsRepo
+
+	// UvManager is the process-level shared singleton that owns all uv
+	// operations: runtime lazy download (execution surface), three-tier
+	// binary path resolution (management surface), per-corp persistent
+	// Python environments, and pip install/uninstall with per-corp
+	// serialization (DSN_32 §4.2.1, §4.4).
+	//
+	// Handlers MUST access it via h.eng.UvManager and MUST NOT instantiate
+	// uvbridge.NewUvManager() themselves — the per-corp mutex (pipOpsMu)
+	// is an instance field and per-request instances would defeat the
+	// serialization guarantee (DSN_32 §4.4.4).
+	//
+	// The field is typed as the UvBridge interface so handler tests can
+	// inject a stub instead of running real uv venv/pip commands.
+	// Production code (NewEngine) assigns the concrete *uvbridge.UvManager.
+	UvManager UvBridge
 
 	// Auto group-chat repos (private)
 	socialEdgeRepo     *repository.SocialEdgeRepo
@@ -182,6 +227,8 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		sandboxRepo:          sandboxRepo,
 		schedulerConfigRepo:  repository.NewSchedulerConfigRepo(corpDB),
 		EncryptionKeyRepo:    repository.NewEncryptionKeyRepo(globalDB),
+		AppSettingsRepo:      repository.NewAppSettingsRepo(globalDB),
+		UvManager:            uvbridge.NewUvManager(),
 		socialEdgeRepo:       repository.NewSocialEdgeRepo(corpDB),
 		topicSnapshotRepo:    repository.NewTopicSnapshotRepo(corpDB),
 		decisionRecordRepo:   repository.NewDecisionRecordRepo(corpDB),

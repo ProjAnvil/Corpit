@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 const appDirName = ".corpit"
@@ -119,4 +120,62 @@ func EnsureCorpDirs(corpName string) error {
 // PIDFilePath returns the path to the server PID file (~/.corpit/corpit.pid).
 func PIDFilePath() string {
 	return filepath.Join(HomeDir(), "corpit.pid")
+}
+
+// BinDir returns the directory for Corpit-managed binaries (~/.corpit/bin).
+// Used for runtime-downloaded tools like uv (DSN_32 §4.3).
+func BinDir() string {
+	return filepath.Join(HomeDir(), "bin")
+}
+
+// uvBinaryName is the uv executable file name on the current OS.
+func uvBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "uv.exe"
+	}
+	return "uv"
+}
+
+// UvPath returns the full path to the Corpit-managed uv binary
+// (~/.corpit/bin/uv on Unix, ~/.corpit/bin/uv.exe on Windows). Used as the
+// third-tier fallback when neither an explicit user-configured path nor a
+// PATH-discovered uv is available (DSN_32 §4.4.1).
+func UvPath() string {
+	return filepath.Join(BinDir(), uvBinaryName())
+}
+
+// PyscriptsDir returns the directory holding pre-registered Python scripts
+// consumed by the corpit_run_python_script MCP tool (DSN_32 §4.2.3).
+//
+// During development this is a path relative to the process working directory
+// (internal/mcp/pyscripts); production deployments may switch to go:embed in a
+// future iteration without changing call sites.
+func PyscriptsDir() string {
+	return filepath.Join("internal", "mcp", "pyscripts")
+}
+
+// CorpUvEnvDir returns the uv-managed persistent Python environment directory
+// for a specific corp (~/.corpit/corps/{corpName}/uv-env/).
+//
+// This directory hosts a uv-created virtual environment that the Corp operator
+// can manage (install/uninstall packages) via the management API. It follows
+// the DSN_15 per-corp isolation principle: each corp gets its own isolated
+// package set, and deleting a corp cleans up its environment.
+func CorpUvEnvDir(corpName string) string {
+	return filepath.Join(CorpDir(corpName), "uv-env")
+}
+
+// CorpUvEnvPython returns the path to the Python interpreter inside the corp's
+// persistent uv environment. Used as the --python argument for uv pip commands
+// (DSN_32 §4.4.3).
+//
+// Layout differs by OS:
+//
+//	Unix-like:  {env}/bin/python
+//	Windows:    {env}\Scripts\python.exe
+func CorpUvEnvPython(corpName string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(CorpUvEnvDir(corpName), "Scripts", "python.exe")
+	}
+	return filepath.Join(CorpUvEnvDir(corpName), "bin", "python")
 }

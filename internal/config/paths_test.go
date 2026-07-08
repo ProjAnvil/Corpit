@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -115,4 +116,65 @@ func TestEnsureCorpDirs(t *testing.T) {
 	assert.Contains(t, AgentsDir(corpName), "agents")
 	assert.Contains(t, CorpWorkspaceDir(corpName), "workspace")
 	assert.Contains(t, CorpLogDir(corpName), "logs")
+}
+
+// --- DSN_32 uv Python bridge path tests ---
+
+func TestBinDir(t *testing.T) {
+	dir := BinDir()
+	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "bin")))
+	assert.True(t, strings.HasPrefix(dir, HomeDir()))
+}
+
+func TestUvPath(t *testing.T) {
+	p := UvPath()
+	// Platform-correct binary name (uv vs uv.exe).
+	expectedName := "uv"
+	if runtime.GOOS == "windows" {
+		expectedName = "uv.exe"
+	}
+	assert.True(t, strings.HasSuffix(p, expectedName))
+	assert.True(t, strings.HasPrefix(p, BinDir()))
+}
+
+func TestUvPath_PlatformSuffix(t *testing.T) {
+	p := UvPath()
+	if runtime.GOOS == "windows" {
+		assert.True(t, strings.HasSuffix(p, ".exe"), "Windows uv must end with .exe")
+	} else {
+		assert.False(t, strings.HasSuffix(p, ".exe"), "non-Windows uv must NOT end with .exe")
+	}
+}
+
+func TestPyscriptsDir(t *testing.T) {
+	dir := PyscriptsDir()
+	// Development layout: relative path under the project root.
+	assert.Equal(t, filepath.Join("internal", "mcp", "pyscripts"), dir)
+}
+
+func TestCorpUvEnvDir(t *testing.T) {
+	dir := CorpUvEnvDir("MyCorp")
+	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "MyCorp", "uv-env")))
+	assert.True(t, strings.HasPrefix(dir, CorpDir("MyCorp")))
+}
+
+func TestCorpUvEnvPython(t *testing.T) {
+	p := CorpUvEnvPython("MyCorp")
+	envDir := CorpUvEnvDir("MyCorp")
+	assert.True(t, strings.HasPrefix(p, envDir))
+
+	if runtime.GOOS == "windows" {
+		assert.True(t, strings.HasSuffix(p, filepath.Join("Scripts", "python.exe")),
+			"Windows python path must end with Scripts/python.exe")
+	} else {
+		assert.True(t, strings.HasSuffix(p, filepath.Join("bin", "python")),
+			"Unix python path must end with bin/python")
+	}
+}
+
+func TestCorpUvEnvPython_EmptyName(t *testing.T) {
+	// Empty corp name still produces a well-formed (if useless) path; the
+	// caller is expected to validate corp existence before reaching here.
+	p := CorpUvEnvPython("")
+	assert.NotEmpty(t, p)
 }

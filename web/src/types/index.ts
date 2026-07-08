@@ -586,3 +586,51 @@ export interface ReindexJobStatus {
   started_at: string
   finished_at?: string
 }
+
+// ---------------------------------------------------------------------------
+// DSN_32 — uv Python Bridge management plane types
+// (mirror internal/mcp UvBinaryResolution / SystemUvDetection /
+//  PythonEnvStatusDTO / PipPackage; see DSN_32 §11.5 + §12.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * UvBinaryStatus mirrors the DTO returned by GET /settings/uv.
+ * `source` reflects which tier the resolver landed on (DSN_32 §4.4.1):
+ *   - "explicit": user-configured path (app_settings uv.binary_path)
+ *   - "system": uv found on PATH (exec.LookPath)
+ *   - "corpit-managed": ~/.corpit/bin/uv
+ *   - "not-found": none of the above
+ */
+export interface UvBinaryStatus {
+  source: 'explicit' | 'system' | 'corpit-managed' | 'not-found'
+  path: string
+  version: string
+  explicit_path: string
+  system_uv: SystemUvDetection | null
+}
+
+/**
+ * SystemUvDetection is the result of searching for uv on the system PATH.
+ * Returned standalone by POST /settings/uv/detect and nested in UvBinaryStatus.
+ */
+export interface SystemUvDetection {
+  found: boolean
+  path?: string
+  version?: string
+}
+
+/**
+ * PythonEnvStatus mirrors the DTO returned by POST/GET /corps/:id/python-env.
+ * `exists` reflects whether the corp's persistent venv has been created.
+ */
+export interface PythonEnvStatus {
+  exists: boolean
+  path?: string
+  python_version?: string
+}
+
+/** PipPackage is a single entry in the uv pip list output. */
+export interface PipPackage {
+  name: string
+  version: string
+}

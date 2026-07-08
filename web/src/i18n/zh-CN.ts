@@ -84,6 +84,7 @@ export default {
     security: '安全',
     permissionBoundary: '权限边界',
     skills: '技能',
+    pythonBridge: 'Python 桥接',
     aiBehavior: 'AI 行为',
     appearance: '外观',
     language: '语言',

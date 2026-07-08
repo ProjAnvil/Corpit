@@ -38,11 +38,17 @@ describe('router', () => {
     expect(route!.path).toBe('/settings/permissions')
   })
 
+  it('has a python-bridge settings route', () => {
+    const route = router.getRoutes().find((r) => r.name === 'settings-python-bridge')
+    expect(route).toBeDefined()
+    expect(route!.path).toBe('/settings/python-bridge')
+  })
+
   it('has expected number of routes', () => {
     // top-level + settings children + redirect. Update this count when
     // adding/removing a route — the assertion guards against accidental
     // route regressions.
-    expect(router.getRoutes().length).toBe(22)
+    expect(router.getRoutes().length).toBe(23)
   })
 
   it('uses web history mode', () => {

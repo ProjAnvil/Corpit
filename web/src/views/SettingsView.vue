@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, Building2, Server, Puzzle, Paintbrush, Cpu, Languages, ShieldCheck, ShieldAlert, Database } from 'lucide-vue-next'
+import { ArrowLeft, Building2, Server, Puzzle, Paintbrush, Cpu, Languages, ShieldCheck, ShieldAlert, Database, Package } from 'lucide-vue-next'
 import type { Component } from 'vue'
 
 const route = useRoute()
@@ -36,6 +36,7 @@ const menuGroups: MenuGroup[] = [
       { id: 'security', labelKey: 'settings.security', icon: ShieldCheck, route: '/settings/security' },
       { id: 'permissions', labelKey: 'settings.permissionBoundary', icon: ShieldAlert, route: '/settings/permissions' },
       { id: 'skills', labelKey: 'settings.skills', icon: Puzzle, route: '/settings/skills' },
+      { id: 'python-bridge', labelKey: 'settings.pythonBridge', icon: Package, route: '/settings/python-bridge' },
       { id: 'ai', labelKey: 'settings.aiBehavior', icon: Cpu, route: '/settings/ai' },
     ],
   },

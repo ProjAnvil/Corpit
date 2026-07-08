@@ -96,6 +96,11 @@ const router = createRouter({
           component: () => import('@/views/settings/SkillsSettings.vue'),
         },
         {
+          path: 'python-bridge',
+          name: 'settings-python-bridge',
+          component: () => import('@/views/settings/PythonBridgeSettings.vue'),
+        },
+        {
           path: 'ai',
           name: 'settings-ai',
           component: () => import('@/views/settings/AISettings.vue'),

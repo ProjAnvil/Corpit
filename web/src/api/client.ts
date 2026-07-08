@@ -31,6 +31,10 @@ import type {
   ProbeEmbeddingModelsResp,
   UpdateMemoryEngineResp,
   ReindexJobStatus,
+  UvBinaryStatus,
+  SystemUvDetection,
+  PythonEnvStatus,
+  PipPackage,
 } from '@/types'
 
 const BASE = '/api/v1'
@@ -706,4 +710,94 @@ export async function getReindexStatus(
     throw new Error(body?.error?.message ?? `HTTP ${res.status}`)
   }
   return res.json()
+}
+
+// ---------------------------------------------------------------------------
+// DSN_32 — uv Python Bridge management plane API (§11.4 + §12.3)
+//
+// 8 endpoints split into two groups:
+//   1. uv binary management (global, not per-corp) — GET/PUT/POST /settings/uv
+//   2. persistent Python environment (per-corp) — /corps/:id/python-env/*
+// ---------------------------------------------------------------------------
+
+// --- uv binary management (global) ---
+
+/**
+ * getUvStatus returns the current uv binary resolution status.
+ * Read-only: the backend uses allowDownload=false so this never triggers a
+ * ~30MB download (DSN_32 §4.4.1).
+ */
+export function getUvStatus(): Promise<UvBinaryStatus> {
+  return request<UvBinaryStatus>('/settings/uv')
+}
+
+/**
+ * setUvPath sets (or clears with empty string) the explicit uv binary path
+ * in global app_settings. Returns the updated resolution status.
+ */
+export function setUvPath(path: string): Promise<UvBinaryStatus> {
+  return request<UvBinaryStatus>('/settings/uv', {
+    method: 'PUT',
+    body: JSON.stringify({ binary_path: path }),
+  })
+}
+
+/**
+ * detectSystemUv triggers an OS-level uv detection via exec.LookPath.
+ * Read-only: only runs PATH lookup, never downloads.
+ */
+export function detectSystemUv(): Promise<SystemUvDetection> {
+  return request<SystemUvDetection>('/settings/uv/detect', { method: 'POST' })
+}
+
+// --- persistent Python environment (per-corp) ---
+
+/**
+ * createPythonEnv creates/initializes the corp's persistent Python environment.
+ * Idempotent: if the env already exists the backend returns its status without
+ * error (DSN_32 §12.2.3). May take up to 120s on first run (Python runtime
+ * download).
+ */
+export function createPythonEnv(corpId: string): Promise<PythonEnvStatus> {
+  return request<PythonEnvStatus>(`/corps/${encodeURIComponent(corpId)}/python-env`, {
+    method: 'POST',
+  })
+}
+
+/** getPythonEnvStatus returns whether the corp's persistent venv exists. */
+export function getPythonEnvStatus(corpId: string): Promise<PythonEnvStatus> {
+  return request<PythonEnvStatus>(`/corps/${encodeURIComponent(corpId)}/python-env`)
+}
+
+/** listPythonPackages lists installed packages in the corp's venv. */
+export function listPythonPackages(corpId: string): Promise<{ packages: PipPackage[] }> {
+  return request<{ packages: PipPackage[] }>(
+    `/corps/${encodeURIComponent(corpId)}/python-env/packages`,
+  )
+}
+
+/**
+ * installPythonPackage installs one or more packages (e.g. ["httpx", "numpy"])
+ * into the corp's venv. Synchronous: blocks until install completes or times
+ * out (300s, DSN_32 §4.5.5).
+ */
+export function installPythonPackage(
+  corpId: string,
+  packages: string[],
+): Promise<{ installed: string[] }> {
+  return request<{ installed: string[] }>(
+    `/corps/${encodeURIComponent(corpId)}/python-env/packages`,
+    { method: 'POST', body: JSON.stringify({ packages }) },
+  )
+}
+
+/** uninstallPythonPackage removes a single package from the corp's venv. */
+export function uninstallPythonPackage(
+  corpId: string,
+  pkg: string,
+): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    `/corps/${encodeURIComponent(corpId)}/python-env/packages/${encodeURIComponent(pkg)}`,
+    { method: 'DELETE' },
+  )
 }

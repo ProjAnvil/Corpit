@@ -83,6 +83,7 @@ export default {
     security: 'Security',
     permissionBoundary: 'Permissions',
     skills: 'Skills',
+    pythonBridge: 'Python Bridge',
     aiBehavior: 'AI Behavior',
     appearance: 'Appearance',
     language: 'Language',

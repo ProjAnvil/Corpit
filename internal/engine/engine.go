@@ -437,6 +437,13 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 		e.logger.Warn("sync role templates failed", "error", err)
 	}
 
+	// DSN_33 §8.2: migrate workspace skill files into the corp-level registry
+	// and clean up the legacy per-agent skills/*.md files. Runs once (marker-
+	// guarded); errors are logged but never abort startup — bootAgent's §8.4
+	// fallback keeps agents working from raw workspace files if migration
+	// fails.
+	e.runSkillMigration(ctx, e.corpID)
+
 	for _, agentRec := range agents {
 		if err := e.bootAgent(ctx, agentRec); err != nil {
 			e.logger.Error("failed to boot agent", "name", agentRec.Name, "error", err)
@@ -516,26 +523,91 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		builder.WithColleagues(colleagues)
 	}
 
-	// Load skills from workspace
-	var sc []agent.SkillContent
+	// Load skills — DSN_33 progressive disclosure (Level 0 index) with §8.4
+	// fallback for residual migration-conflict files.
+	//
+	// 1. Load workspace skill files (raw parse).
+	// 2. Build SkillCandidates (workspace + external) and run them through
+	//    SkillRegistry.AuthorizeAndFilter. Approved skills become Level 0
+	//    index entries (Name + Description only — Content is served on demand
+	//    via corpit_skill_view, which reads from the skills table file_path).
+	// 3. §8.4 fallback: workspace .md files that were NOT authorized (because
+	//    they are migration-conflict files whose content diverged from the
+	//    registry's authoritative version) are loaded raw with full Content so
+	//    the agent's capability does not regress while conflicts await manual
+	//    resolution. A WARN log is emitted for each fallback skill.
+	var wsSkillFiles []SkillFile
 	if agentRec.WorkspaceDir != "" {
-		skillFiles, err := e.WorkspaceManager.LoadSkills(agentRec.WorkspaceDir)
+		files, err := e.WorkspaceManager.LoadSkills(agentRec.WorkspaceDir)
 		if err == nil {
-			for _, sf := range skillFiles {
-				sc = append(sc, agent.SkillContent{Name: sf.Name, Content: sf.Content})
-			}
+			wsSkillFiles = files
 		}
 	}
 
-	// Load external skills (e.g. Claude Code skills) selected for this agent.
+	// Build candidates for AuthorizeAndFilter.
+	var candidates []SkillCandidate
+	for _, sf := range wsSkillFiles {
+		candidates = append(candidates, SkillCandidate{
+			Name:        sf.Name,
+			Source:      SkillSourceWorkspace,
+			Description: sf.Description,
+			Content:     sf.Content,
+			FilePath:    sf.FilePath,
+		})
+	}
 	if len(agentCfg.ExternalSkills) > 0 && e.ExternalSkillScanner != nil {
 		for _, skillName := range agentCfg.ExternalSkills {
 			content, err := e.ExternalSkillScanner.GetSkillContent(skillName, config.SourceClaude)
 			if err == nil && content != "" {
-				sc = append(sc, agent.SkillContent{Name: skillName, Content: content})
+				candidates = append(candidates, SkillCandidate{
+					Name:    skillName,
+					Source:  SkillSourceClaude,
+					Content: content,
+				})
 			}
 		}
 	}
+
+	var sc []agent.SkillContent
+	authorizedNames := make(map[string]bool)
+
+	// Registry-filtered injection: Level 0 index (Name + Description only).
+	if len(candidates) > 0 && e.SkillRegistry != nil {
+		approved, err := e.SkillRegistry.AuthorizeAndFilter(
+			ctx, agentRec.ID, agent.OrgLevel(agentRec.Level), candidates,
+		)
+		if err != nil {
+			e.logger.Warn("authorize and filter skills failed; falling back to raw workspace load",
+				"agent", agentRec.Name, "error", err)
+		} else {
+			for _, a := range approved {
+				authorizedNames[a.Name] = true
+				sc = append(sc, agent.SkillContent{
+					Name:        a.Name,
+					Description: a.Description,
+					// Content intentionally omitted — served on demand via
+					// corpit_skill_view (reads from skills table file_path).
+				})
+			}
+		}
+	}
+
+	// §8.4 fallback: residual workspace .md files not authorized via the
+	// registry (migration conflicts whose content diverged from the
+	// authoritative version). Load them raw so capability doesn't regress.
+	for _, sf := range wsSkillFiles {
+		if authorizedNames[sf.Name] {
+			continue
+		}
+		e.logger.Warn("workspace skill not authorized via registry; loading as fallback (possible migration conflict)",
+			"agent", agentRec.Name, "skill", sf.Name, "file", sf.FilePath)
+		sc = append(sc, agent.SkillContent{
+			Name:        sf.Name,
+			Description: sf.Description,
+			Content:     sf.Content,
+		})
+	}
+
 	if len(sc) > 0 {
 		builder.WithSkills(sc)
 	}

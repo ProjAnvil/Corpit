@@ -109,6 +109,21 @@ func (r *SkillRegistryRepo) SetEnabled(ctx context.Context, skillID string, enab
 	return nil
 }
 
+// UpdateFilePath updates the file_path of the first enabled skill matching the
+// given name. Used by the DSN_33 migration to repoint file_path from the
+// deleted workspace location to the permanent backup location so that
+// ReadContent continues to work after cleanup.
+func (r *SkillRegistryRepo) UpdateFilePath(ctx context.Context, name, filePath string) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE skills SET file_path = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE name = ? AND enabled = 1`,
+		nullStr(filePath), name)
+	if err != nil {
+		return fmt.Errorf("update file_path for skill %q: %w", name, err)
+	}
+	return nil
+}
+
 // GrantAgentSkill inserts an agent_skills row. The UNIQUE(agent_id, skill_id)
 // constraint makes this idempotent: re-granting an already-granted skill is
 // a no-op (INSERT OR IGNORE). Returns nil on both insert and ignore.

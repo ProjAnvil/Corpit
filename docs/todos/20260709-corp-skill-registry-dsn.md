@@ -1,11 +1,11 @@
 ---
 id: "20260709-corp-skill-registry-dsn"
 title: "DSN_33 Corp 级技能注册表 + 跨 Provider 渐进披露 + Workspace 清理迁移（实施）"
-status: pending
-assignee: engineer
+status: review
+assignee: qa
 priority: P1
 created: "2026-07-09"
-updated: "2026-07-09"
+updated: "2026-07-10"
 tags: [skill-system, dsn-33, multi-agent, provider-abstraction, migration, mcp]
 depends_on: ["DSN_24", "DSN_32", "DSN_6", "DSN_7"]
 ---
@@ -48,10 +48,11 @@ kanban
   todo[待办]
   inprogress[进行中]
   verify[待验证]
-    b1[P0+P1 Batch1: T1-T4 数据层+权限+SkillRegistry 核心]@{ priority: Very High }
     b2[P2-P5 Batch2: T5-T9 注入+工具+迁移+测试]@{ priority: High }
+    qa[QA: 三档验收 A编译测试 B安全扫描 C回归 + live 端到端迁移]
   blocked[阻塞]
   done[已完成]
+    b1[P0+P1 Batch1: T1-T4 数据层+权限+SkillRegistry 核心]@{ priority: Very High }
 ```
 
 ## 子任务
@@ -102,56 +103,56 @@ kanban
 
 ### P2 — 注入改造（依赖 T4）
 
-#### [ ] T5：prompt.go 改造 buildSkillsLayer + SkillContent 加字段（DSN_33 §6.3）
+#### [x] T5：prompt.go 改造 buildSkillsLayer + SkillContent 加字段（DSN_33 §6.3）
 
-- [ ] `agent.SkillContent` 新增 `Description string` 字段（现有 `Name`/`Content` 不变，非破坏性）
-- [ ] `buildSkillsLayer` 改为只输出 Level 0 索引：标题 + 引导文案（"call `corpit_skill_view(name)` when a task matches"）+ `**{name}** — {description}` 列表；**不再拼接 `Content` 正文**
+- [x] `agent.SkillContent` 新增 `Description string` 字段（现有 `Name`/`Content` 不变，非破坏性）
+- [x] `buildSkillsLayer` 改为只输出 Level 0 索引：标题 + 引导文案（"call `corpit_skill_view(name)` when a task matches"）+ `**{name}** — {description}` 列表；**不再拼接 `Content` 正文**
 
-#### [ ] T6：engine.go bootAgent 改造（DSN_33 §5.2 + §8.4 兜底）
+#### [x] T6：engine.go bootAgent 改造（DSN_33 §5.2 + §8.4 兜底）
 
-- [ ] `LoadSkills` 后经 `SkillRegistry.AuthorizeAndFilter` 过滤
-- [ ] 只传 Level 0 索引（`WithSkills` 只给 name+description）；完整 `Content` 缓存在 engine 侧供 `corpit_skill_view` 按需读取（§6.2）
-- [ ] **冲突兜底兼容**（§8.4）：workspace `skills/` 目录清理后若仍有残留 `.md`（冲突未迁走的），走原始 `LoadSkills` 兜底加载，绕开注册表，保证 agent 能力不倒退，并 WARN 日志
+- [x] `LoadSkills` 后经 `SkillRegistry.AuthorizeAndFilter` 过滤
+- [x] 只传 Level 0 索引（`WithSkills` 只给 name+description）；完整 `Content` 缓存在 engine 侧供 `corpit_skill_view` 按需读取（§6.2）
+- [x] **冲突兜底兼容**（§8.4）：workspace `skills/` 目录清理后若仍有残留 `.md`（冲突未迁走的），走原始 `LoadSkills` 兜底加载，绕开注册表，保证 agent 能力不倒退，并 WARN 日志
 
 ### P3 — MCP 工具（依赖 T4）
 
-#### [ ] T7：tools_skill.go 新增 4 工具（DSN_33 §6.1/§6.2/§7.1）
+#### [x] T7：tools_skill.go 新增 4 工具（DSN_33 §6.1/§6.2/§7.1）
 
 新建 `internal/mcp/tools_skill.go`（风格对齐 `tools_agent.go` / DSN_32 的 `tools_python.go`），含：
 
-- [ ] `corpit_skills_list`（Level 0）：无参，返回 `{name, description}` 列表（不含正文）
-- [ ] `corpit_skill_view(name, path?)`（Level 1/2）：先 `IsGranted` 鉴权，未授权报错；`ReadContent` 返回正文/子文件
-- [ ] `corpit_grant_skill(skill_name, target_agent_id)`：先校验调用者自己 `IsGranted`，再 `PermissionManager.Check(ResourceSkill, ActionAssign)`，通过则 `Grant`
-- [ ] `corpit_promote_skill(skill_name, org_level)`：`PermissionManager.Check(ResourceSkill, ActionUpdate)`，通过则 `Promote`
-- [ ] 注册接入 `registerAllTools()`（确认 `registerSkillTools` 被调用）
+- [x] `corpit_skills_list`（Level 0）：无参，返回 `{name, description}` 列表（不含正文）
+- [x] `corpit_skill_view(name, path?)`（Level 1/2）：先 `IsGranted` 鉴权，未授权报错；`ReadContent` 返回正文/子文件
+- [x] `corpit_grant_skill(skill_name, target_agent_id)`：先校验调用者自己 `IsGranted`，再 `PermissionManager.Check(ResourceSkill, ActionAssign)`，通过则 `Grant`
+- [x] `corpit_promote_skill(skill_name, org_level)`：`PermissionManager.Check(ResourceSkill, ActionUpdate)`，通过则 `Promote`
+- [x] 注册接入 `registerAllTools()`（确认 `registerSkillTools` 被调用）
 
 ### P4 — 迁移清理（依赖 T1/T2/T4）
 
-#### [ ] T8：skill_migration.go + StartWithCorpID 接入（DSN_33 §8）
+#### [x] T8：skill_migration.go + StartWithCorpID 接入（DSN_33 §8）
 
 新建 `internal/engine/skill_migration.go`：
 
-- [ ] `migrateSkillRegistry(ctx, corpID)`（DSN_24 §8.2）：登记 + 默认授权
-- [ ] `cleanupLegacySkillFiles(ctx, corpID)`（DSN_33 §8.2-8.5），对每个 agent workspace `skills/*.md`：
+- [x] `migrateSkillRegistry(ctx, corpID)`（DSN_24 §8.2）：登记 + 默认授权
+- [x] `cleanupLegacySkillFiles(ctx, corpID)`（DSN_33 §8.2-8.5），对每个 agent workspace `skills/*.md`：
   - a. 计算 content_hash，与 `skills` 表 `(corp_id, name, source='workspace')` 行比对
   - b. 一致 → 备份到 `~/.corpit/corps/{corp}/.skills_migration_backup/{agentName}/{file}` → 删除原文件
   - c. 不一致（同名不同内容冲突）→ **不删除**，写审计 `skill.migration_conflict`（含双方 agent 名+skill 名）
   - d. I/O 错误 → **不删除**，写审计 `skill.migration_error`，继续下一个
-- [ ] marker 文件 `~/.corpit/corps/{corp}/.skills_workspace_cleaned`（JSON：migrated_at + version=1）保证幂等
-- [ ] `Engine.StartWithCorpID` 接入（agents 循环之前）：`migrateSkillRegistry` → 查 marker → 不存在则 `cleanupLegacySkillFiles` → 写 marker
-- [ ] 备份目录 `.skills_migration_backup/` **永久保留**（唯一回滚手段，不自动清理）
+- [x] marker 文件 `~/.corpit/corps/{corp}/.skills_workspace_cleaned`（JSON：migrated_at + version=1）保证幂等
+- [x] `Engine.StartWithCorpID` 接入（agents 循环之前）：`migrateSkillRegistry` → 查 marker → 不存在则 `cleanupLegacySkillFiles` → 写 marker
+- [x] 备份目录 `.skills_migration_backup/` **永久保留**（唯一回滚手段，不自动清理）
 
 ### P5 — 测试（伴随各 T）
 
-#### [ ] T9：单测覆盖（DSN_33 §11 重点清单）
+#### [x] T9：单测覆盖（DSN_33 §11 重点清单）
 
-- [ ] `skill_registry_test.go`：`AuthorizeAndFilter` 过滤、`ReadContent` 路径安全、`Grant`/`Promote` 权限分支
-- [ ] `skill_migration_test.go`（**核心，迁移误删是高风险项**）：
+- [x] `skill_registry_test.go`：`AuthorizeAndFilter` 过滤、`ReadContent` 路径安全、`Grant`/`Promote` 权限分支
+- [x] `skill_migration_test.go`（**核心，迁移误删是高风险项**）：
   - `TestCleanupLegacySkillFiles_HashMatch_BackupAndDelete`
   - `TestCleanupLegacySkillFiles_HashConflict_KeepsOriginal`
   - `TestCleanupLegacySkillFiles_Idempotent_MarkerSkips`
   - I/O 错误不删除、备份内容原样
-- [ ] `tools_skill_test.go`（DSN_33 §11）：
+- [x] `tools_skill_test.go`（DSN_33 §11）：
   - `TestSkillsList_OnlyLevel0Fields`（返回不含正文）
   - `TestSkillView_RequiresAuthorization`（未授权报错）
   - `TestSkillView_PathTraversalRejected`（Level 2 `../` 被拒绝）

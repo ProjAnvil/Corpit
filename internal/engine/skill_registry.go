@@ -245,8 +245,9 @@ func (sr *SkillRegistry) AuthorizeAndFilter(
 
 		totalBytes += len(c.Content)
 		approved = append(approved, agent.SkillContent{
-			Name:    c.Name,
-			Content: c.Content,
+			Name:        c.Name,
+			Description: c.Description,
+			Content:     c.Content,
 		})
 		sr.auditSkill(ctx, agentID, "skill.injected", c.Name, "authorized")
 	}

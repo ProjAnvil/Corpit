@@ -19,9 +19,17 @@ type PromptBuilder struct {
 }
 
 // SkillContent holds parsed skill file content for injection.
+//
+// In the DSN_33 progressive-disclosure model, bootAgent populates Name and
+// Description for the Level 0 index (shown in the system prompt) and leaves
+// Content empty. Full Content is served on demand by the corpit_skill_view
+// MCP tool, which reads from the skills table's file_path. The Content field
+// is still populated for the §8.4 fallback path (residual migration-conflict
+// files that bypass the registry and are loaded raw).
 type SkillContent struct {
-	Name    string
-	Content string
+	Name        string
+	Description string
+	Content     string
 }
 
 // MemorySnippet holds a high-importance memory for system prompt injection.
@@ -167,14 +175,39 @@ func (b *PromptBuilder) buildOrgLayer() string {
 	return sb.String()
 }
 
+// buildSkillsLayer renders the Level 0 discovery index (DSN_33 §6.3).
+//
+// Only the skill name and a short description appear here — the full Content
+// is deliberately omitted so that the system prompt does not grow linearly
+// with the number of skills. Agents are told to call corpit_skill_view to
+// load full instructions when a task matches one of the descriptions. This
+// replaces the old "full Content inline" approach that caused prompt bloat.
+//
+// Skills with a non-empty Content (the §8.4 fallback path for residual
+// migration-conflict files) are still rendered inline below the index so
+// that capability does not regress while conflicts await manual resolution.
 func (b *PromptBuilder) buildSkillsLayer() string {
 	if len(b.skills) == 0 {
 		return ""
 	}
 	var sb strings.Builder
 	sb.WriteString("# Skills & Expertise\n\n")
+	sb.WriteString("You have the following skills available. ")
+	sb.WriteString("Call `corpit_skills_list` for the live list, ")
+	sb.WriteString("or `corpit_skill_view(name)` to load full instructions ")
+	sb.WriteString("when a task matches one below.\n\n")
 	for _, s := range b.skills {
-		sb.WriteString(fmt.Sprintf("## Skill: %s\n\n%s\n\n", s.Name, s.Content))
+		desc := s.Description
+		if desc == "" {
+			desc = "(no description available)"
+		}
+		sb.WriteString(fmt.Sprintf("- **%s** — %s\n", s.Name, desc))
+		// §8.4 fallback: skills whose Content was populated (residual
+		// migration-conflict files loaded raw, bypassing the registry)
+		// are appended inline so the agent still sees their full body.
+		if s.Content != "" {
+			sb.WriteString(fmt.Sprintf("\n%s\n", s.Content))
+		}
 	}
 	return sb.String()
 }

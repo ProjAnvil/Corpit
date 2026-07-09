@@ -1,8 +1,8 @@
 ---
 id: "20260709-corp-skill-registry-dsn"
 title: "DSN_33 Corp 级技能注册表 + 跨 Provider 渐进披露 + Workspace 清理迁移（实施）"
-status: review
-assignee: qa
+status: done
+assignee: lead
 priority: P1
 created: "2026-07-09"
 updated: "2026-07-10"
@@ -48,11 +48,11 @@ kanban
   todo[待办]
   inprogress[进行中]
   verify[待验证]
-    b2[P2-P5 Batch2: T5-T9 注入+工具+迁移+测试]@{ priority: High }
-    qa[QA: 三档验收 A编译测试 B安全扫描 C回归 + live 端到端迁移]
   blocked[阻塞]
   done[已完成]
     b1[P0+P1 Batch1: T1-T4 数据层+权限+SkillRegistry 核心]@{ priority: Very High }
+    b2[P2-P5 Batch2: T5-T9 注入+工具+迁移+测试]@{ priority: High }
+    qa[QA 三档验收通过 A+B+C + live 端到端迁移]
 ```
 
 ## 子任务

@@ -3,7 +3,7 @@
 > | 字段 | 值 |
 > |---|---|
 > | 类型 | 系统设计 (DSN) |
-> | 状态 | 已 Lead 审计通过（2026-07-09），进入实施 → [todo](../todos/20260709-corp-skill-registry-dsn.md) |
+> | 状态 | 已实施并通过 qa 三档验收（2026-07-10）→ [todo](../todos/20260709-corp-skill-registry-dsn.md) |
 > | 日期 | 2026-07-09 |
 > | 设计者 | Lead 代笔（`corpit-designer` 连续 4 次因基础设施网络故障 `net::ERR_CONNECTION_CLOSED` 无法完成 dispatch，短连通性测试均秒成功，判定为环境问题而非任务问题，故由 Lead 直接撰写本稿；用户后续可要求 `corpit-designer` 复核/精修） |
 > | 前置 DSN | DSN_6（Agent Workspace 与技能系统）、DSN_24（Skill 系统注册化与注入管控，本 DSN 是其**实施落地**）、DSN_32（uv Python 桥接，本 DSN 复用其"MCP 工具 + Skill 文件"架构范式）、DSN_7（权限系统）、DSN_15（Corp 隔离） |
@@ -399,7 +399,7 @@ Marker 用文件而非 DB 字段的原因：迁移清理是 workspace（文件�
 
 同一 `(corp_id, name, source='workspace')` 在 DSN_24 的 `UNIQUE` 约束下只能有一条 `skills` 记录。当两个 agent 的 workspace 里存在同名但内容不同的技能文件（例如 Alice 的 `golang.md` 和 Bob 的 `golang.md` 被各自手动改过）：
 
-1. 第一个被 `Sync` 处理到的 agent 的内容成为该 skill 的**权威版本**（已写入 `skills.content_hash`）；
+1. 同名 skill 的权威版本以 **last-write-wins** 为准（`UpsertSkill` 的 `ON CONFLICT DO UPDATE` 写入 `skills.content_hash`）——多 agent 同名时，最终被 `Sync` 写入者成为权威版本（实现如此，与"首写入者为权威"的直觉不同；不影响安全：冲突方都不删不授权，走下方 fallback）；
 2. 后续 agent 若发现自己文件的 `content_hash` 与权威版本不一致 → 判定为冲突：
    - 不删除该 agent 的原文件；
    - 不为该 agent 创建額外的 `agent_skills` 行指向权威版本（避免静默丢失该 agent 的自定义内容）；
@@ -412,7 +412,7 @@ Marker 用文件而非 DB 字段的原因：迁移清理是 workspace（文件�
 |---|---|
 | 内容哈希一致 | 备份 + 删除，视为迁移完成 |
 | 内容哈希冲突 | 不删除，保留原始加载路径兜底，持续审计提示 |
-| 迁移过程 I/O 错误 | 不删除，跳过，下次启动（marker 未写入或该 agent 未被标记完成）可重试 |
+| 迁移过程 I/O 错误 | 不删除该文件、写审计 `skill.migration_error`、继续处理下一个；**marker 仍写入**（整个 cleanup 视为已执行），故瞬时 I/O 错误的文件下次启动不会自动重试——但原文件保留、靠 §8.4 fallback 继续工作，需运维人工处理或删 marker 触发重跑（"安全优先于彻底"的可接受取舍） |
 | marker 已存在 | 整个清理步骤直接跳过，不重复执行（避免对已清理环境反复扫描） |
 | 需要人工回滚 | 从 `.skills_migration_backup/` 手动拷回原路径即可，无需专门的"回滚工具"（本期不做，属于低频运维操作） |
 
@@ -508,3 +508,4 @@ go test ./internal/engine/... ./internal/mcp/... ./internal/storage/repository/.
 - 技能包 Bundle（对应 §3 N4）
 - 冲突技能的半自动合并/重命名工具（对应 §8.4 遗留的人工处理项）
 - 面向操作员的技能管理前端界面（当前全部走 MCP 工具，无 UI）
+- Level 2 路径安全的 symlink 深度校验：当前 `ReadContent` 的 `isPathInside` 是 lexical 前缀检查（`filepath.Clean` + 前缀比对），不解析 symlink；若 skill 资源目录内被植入指向外部的 symlink，subPath 可跟随读取。利用前提是文件系统写权限（非纯 MCP 调用攻击面），与 DSN_6 §6.5 一致；未来可加 `filepath.EvalSymlinks` 深度校验（qa P2 建议）

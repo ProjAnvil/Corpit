@@ -89,6 +89,14 @@ func (e *Engine) StartReindex(ctx context.Context, ownerID, scope string) Reinde
 	}
 	e.reindexJob = job
 
+	// Snapshot the "running" status BEFORE launching the goroutine.
+	// runReindex updates job.status under job.mu; if we snapshot after the
+	// go statement, a fast-failing FTS5 reindex can flip status to Failed
+	// before snapshot() reads it, causing StartReindex to return "failed"
+	// instead of "running". Pre-snapshot makes the return-value contract
+	// deterministic: callers always see the just-registered running job.
+	snap := job.snapshot()
+
 	// Use a detached context so the reindex survives the HTTP request
 	// cancellation. The goroutine runs until completion or until the Engine
 	// is stopped.
@@ -101,7 +109,7 @@ func (e *Engine) StartReindex(ctx context.Context, ownerID, scope string) Reinde
 
 	go e.runReindex(reindexCtx, job, ownerID, scope)
 
-	return job.snapshot()
+	return snap
 }
 
 // runReindex is the background goroutine that performs the actual reindex.

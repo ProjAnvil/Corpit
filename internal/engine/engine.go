@@ -81,6 +81,12 @@ type Engine struct {
 	SandboxManager    *SandboxManager
 	AuditLogger       *AuditLogger
 
+	// SkillRegistry manages corp-level skill registration, authorization
+	// filtering, and multi-agent grant/promote (DSN_24/DSN_33). Constructed
+	// in NewEngine; its dependent managers (PermissionManager, OrgManager,
+	// AuditLogger) are wired in StartWithCorpID via SetDeps.
+	SkillRegistry *SkillRegistry
+
 	// EnableSandboxEnforcement toggles the PreToolUse sandbox hook. When true
 	// (default) every Claude built-in tool call (Bash/Write/Edit/Read) is
 	// evaluated by SandboxManager before execution. Operators may set this to
@@ -99,15 +105,16 @@ type Engine struct {
 	ToolApproval *ToolApprovalManager
 
 	// Repos (private — converged into Manager methods)
-	agentRepo      *repository.AgentRepo
-	deptRepo       *repository.DeptRepo
-	taskRepo       *repository.TaskRepo
-	roomRepo       *repository.RoomRepo
-	messageRepo    *repository.MessageRepo
-	artifactRepo   *repository.ArtifactRepo
-	auditLogRepo   *repository.AuditLogRepo
-	permPolicyRepo *repository.PermissionPolicyRepo
-	sandboxRepo    *repository.SandboxPolicyRepo
+	agentRepo         *repository.AgentRepo
+	deptRepo          *repository.DeptRepo
+	taskRepo          *repository.TaskRepo
+	roomRepo          *repository.RoomRepo
+	messageRepo       *repository.MessageRepo
+	artifactRepo      *repository.ArtifactRepo
+	auditLogRepo      *repository.AuditLogRepo
+	permPolicyRepo    *repository.PermissionPolicyRepo
+	sandboxRepo       *repository.SandboxPolicyRepo
+	skillRegistryRepo *repository.SkillRegistryRepo
 
 	// Scheduler config repo (private)
 	schedulerConfigRepo *repository.SchedulerConfigRepo
@@ -201,6 +208,7 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 	auditLogRepo := repository.NewAuditLogRepo(corpDB)
 	permPolicyRepo := repository.NewPermissionPolicyRepo(corpDB)
 	sandboxRepo := repository.NewSandboxPolicyRepo(corpDB)
+	skillRegistryRepo := repository.NewSkillRegistryRepo(corpDB)
 
 	// atomic.Value 零值未 Store 前 Load 会 panic；不能用字面量初始化 status，
 	// 必须先构造 Engine 再显式 Store。见 NewEngine 末尾。
@@ -225,6 +233,8 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		auditLogRepo:         auditLogRepo,
 		permPolicyRepo:       permPolicyRepo,
 		sandboxRepo:          sandboxRepo,
+		skillRegistryRepo:    skillRegistryRepo,
+		SkillRegistry:        NewSkillRegistry(skillRegistryRepo),
 		schedulerConfigRepo:  repository.NewSchedulerConfigRepo(corpDB),
 		EncryptionKeyRepo:    repository.NewEncryptionKeyRepo(globalDB),
 		AppSettingsRepo:      repository.NewAppSettingsRepo(globalDB),
@@ -386,6 +396,13 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.SandboxManager = NewSandboxManager(e.sandboxRepo, e.EventBus)
 	e.TaskManager = NewTaskManager(e.taskRepo, e.artifactRepo, e.ChatRoomManager, e.EventBus, e.corpID)
 	e.AuditLogger = NewAuditLogger(e.auditLogRepo, e.corpID, e.EventBus)
+
+	// Wire SkillRegistry dependencies now that all managers are constructed.
+	e.SkillRegistry.SetDeps(
+		e.PermissionManager, e.OrgManager, e.AuditLogger,
+		e.WorkspaceManager, e.ExternalSkillScanner,
+	)
+	e.SkillRegistry.SetCorpID(e.corpID)
 
 	// Initialize Phase Evaluator for automatic phase transitions
 	e.PhaseEvaluator = NewPhaseEvaluator(

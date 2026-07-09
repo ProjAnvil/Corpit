@@ -17,16 +17,17 @@ var migrations = []Migration{
 	{Version: 1, SQL: ddlV1},
 	{Version: 2, SQL: ddlV2},
 	{Version: 3, SQL: ddlV3},
-	{Version: 4, SQL: ddlCorpV5},  // reuse corpV5 for single-DB mode
-	{Version: 5, SQL: ddlCorpV6},  // social graph + topic snapshots
-	{Version: 6, SQL: ddlCorpV7},  // decision records
-	{Version: 7, SQL: ddlCorpV8},  // sandbox permission system
-	{Version: 8, SQL: ddlCorpV9},  // room type (group/direct)
-	{Version: 9, SQL: ddlCorpV10}, // stream output toggle
-	{Version: 10, SQL: ddlV11},    // role template category + max_count
-	{Version: 11, SQL: ddlCorpV11}, // orchestration mode + config (chatrooms)
-	{Version: 12, SQL: ddlCorpV12}, // decision_records reason + selected_by
+	{Version: 4, SQL: ddlCorpV5},    // reuse corpV5 for single-DB mode
+	{Version: 5, SQL: ddlCorpV6},    // social graph + topic snapshots
+	{Version: 6, SQL: ddlCorpV7},    // decision records
+	{Version: 7, SQL: ddlCorpV8},    // sandbox permission system
+	{Version: 8, SQL: ddlCorpV9},    // room type (group/direct)
+	{Version: 9, SQL: ddlCorpV10},   // stream output toggle
+	{Version: 10, SQL: ddlV11},      // role template category + max_count
+	{Version: 11, SQL: ddlCorpV11},  // orchestration mode + config (chatrooms)
+	{Version: 12, SQL: ddlCorpV12},  // decision_records reason + selected_by
 	{Version: 13, SQL: ddlGlobalV4}, // app_settings (DSN_32 §4.5.2)
+	{Version: 14, SQL: ddlCorpV13},  // skills registry (DSN_24/DSN_33)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -49,6 +50,7 @@ var corpMigrations = []Migration{
 	{Version: 10, SQL: ddlCorpV10},
 	{Version: 11, SQL: ddlCorpV11}, // orchestration mode + config (chatrooms)
 	{Version: 12, SQL: ddlCorpV12}, // decision_records reason + selected_by
+	{Version: 13, SQL: ddlCorpV13}, // skills registry (DSN_24/DSN_33)
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -774,4 +776,48 @@ const ddlCorpV12 = `
 -- Add reason + selected_by audit fields to decision_records (DSN_27 Phase 1).
 ALTER TABLE decision_records ADD COLUMN reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE decision_records ADD COLUMN selected_by TEXT NOT NULL DEFAULT '';
+`
+
+// ddlCorpV13 creates the skill registry tables (DSN_24 §5.1-5.3 / DSN_33).
+// Three tables: skills (master registry), agent_skills (per-agent grants),
+// skill_role_defaults (per-OrgLevel defaults). The skills.file_path column
+// may point to either a .md file (single-file skill) or a directory containing
+// SKILL.md + bundled references (DSN_33 §9) — this is a semantic convention,
+// not a DDL change.
+const ddlCorpV13 = `
+-- skills: skill master registry (DSN_24 §5.1)
+CREATE TABLE IF NOT EXISTS skills (
+    id           TEXT PRIMARY KEY,
+    corp_id      TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    source       TEXT NOT NULL CHECK(source IN ('workspace','claude')),
+    description  TEXT NOT NULL DEFAULT '',
+    file_path    TEXT,
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    content_hash TEXT,
+    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(corp_id, name, source)
+);
+CREATE INDEX IF NOT EXISTS idx_skills_source ON skills(source);
+
+-- agent_skills: agent <-> skill authorization mapping (DSN_24 §5.2)
+CREATE TABLE IF NOT EXISTS agent_skills (
+    id         TEXT PRIMARY KEY,
+    agent_id   TEXT NOT NULL REFERENCES agents(id),
+    skill_id   TEXT NOT NULL REFERENCES skills(id),
+    granted_by TEXT NOT NULL DEFAULT 'system',
+    granted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(agent_id, skill_id)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_skills_agent ON agent_skills(agent_id);
+CREATE INDEX IF NOT EXISTS idx_agent_skills_skill ON agent_skills(skill_id);
+
+-- skill_role_defaults: per-OrgLevel default grants (DSN_24 §5.3)
+CREATE TABLE IF NOT EXISTS skill_role_defaults (
+    id        TEXT PRIMARY KEY,
+    skill_id  TEXT NOT NULL REFERENCES skills(id),
+    org_level TEXT NOT NULL CHECK(org_level IN ('CEO','VP','Manager','IC')),
+    UNIQUE(skill_id, org_level)
+);
 `

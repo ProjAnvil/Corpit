@@ -1,0 +1,371 @@
+package repository_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// setupSkillRepoTest creates a test DB with a corp and an agent, returning
+// the repo, corp, and agent for use in skill registry tests.
+func setupSkillRepoTest(t *testing.T) (*repository.SkillRegistryRepo, *repository.Corp, *repository.Agent) {
+	t.Helper()
+	db := setupTestDB(t)
+	ctx := context.Background()
+
+	corpRepo := repository.NewCorpRepo(db.DB)
+	corp := &repository.Corp{Name: "SkillCorp", Mission: "Testing skills", Config: "{}"}
+	require.NoError(t, corpRepo.Create(ctx, corp))
+
+	agentRepo := repository.NewAgentRepo(db.DB)
+	agent := &repository.Agent{
+		CorpID:   corp.ID,
+		Name:     "Alice",
+		Role:     "Engineer",
+		Level:    "IC",
+		Provider: "claude",
+		Model:    "sonnet",
+		Config:   "{}",
+	}
+	require.NoError(t, agentRepo.Create(ctx, agent))
+
+	repo := repository.NewSkillRegistryRepo(db.DB)
+	return repo, corp, agent
+}
+
+func TestSkillRegistryRepo_UpsertSkill_Insert(t *testing.T) {
+	repo, corp, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	skill := &repository.Skill{
+		CorpID:      corp.ID,
+		Name:        "golang",
+		Source:      "workspace",
+		Description: "Go best practices",
+		FilePath:    "/tmp/skills/golang.md",
+		Enabled:     true,
+		ContentHash: "abc123",
+	}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+	assert.NotEmpty(t, skill.ID)
+
+	got, err := repo.GetSkillByName(ctx, "golang")
+	require.NoError(t, err)
+	assert.Equal(t, "golang", got.Name)
+	assert.Equal(t, "workspace", got.Source)
+	assert.Equal(t, "Go best practices", got.Description)
+	assert.True(t, got.Enabled)
+	assert.Equal(t, "abc123", got.ContentHash)
+}
+
+func TestSkillRegistryRepo_UpsertSkill_UpdateOnConflict(t *testing.T) {
+	repo, corp, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	// First insert.
+	s1 := &repository.Skill{
+		CorpID:      corp.ID,
+		Name:        "testing",
+		Source:      "workspace",
+		Description: "v1",
+		ContentHash: "hash1",
+		Enabled:     true,
+	}
+	require.NoError(t, repo.UpsertSkill(ctx, s1))
+
+	// Upsert with same (corp_id, name, source) but updated fields.
+	s2 := &repository.Skill{
+		CorpID:      corp.ID,
+		Name:        "testing",
+		Source:      "workspace",
+		Description: "v2 updated",
+		ContentHash: "hash2",
+		Enabled:     true,
+	}
+	require.NoError(t, repo.UpsertSkill(ctx, s2))
+
+	got, err := repo.GetSkillByName(ctx, "testing")
+	require.NoError(t, err)
+	assert.Equal(t, "v2 updated", got.Description)
+	assert.Equal(t, "hash2", got.ContentHash)
+	// ID should remain the same (conflict on corp_id+name+source preserves row).
+	assert.Equal(t, s1.ID, got.ID)
+}
+
+func TestSkillRegistryRepo_UpsertSkill_DifferentSourceNotConflict(t *testing.T) {
+	repo, corp, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	ws := &repository.Skill{CorpID: corp.ID, Name: "design", Source: "workspace", Enabled: true}
+	cl := &repository.Skill{CorpID: corp.ID, Name: "design", Source: "claude", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, ws))
+	require.NoError(t, repo.UpsertSkill(ctx, cl))
+
+	// Both should exist (UNIQUE is on corp_id+name+source).
+	all, err := repo.ListAll(ctx)
+	require.NoError(t, err)
+	count := 0
+	for _, s := range all {
+		if s.Name == "design" {
+			count++
+		}
+	}
+	assert.Equal(t, 2, count)
+}
+
+func TestSkillRegistryRepo_GetSkillByName_NotFound(t *testing.T) {
+	repo, _, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	_, err := repo.GetSkillByName(ctx, "nonexistent")
+	assert.Error(t, err)
+}
+
+func TestSkillRegistryRepo_GetSkillByID(t *testing.T) {
+	repo, corp, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	skill := &repository.Skill{
+		CorpID: corp.ID, Name: "byid", Source: "workspace",
+		Enabled: true, Description: "test",
+	}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+
+	got, err := repo.GetSkillByID(ctx, skill.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "byid", got.Name)
+}
+
+func TestSkillRegistryRepo_SetEnabled(t *testing.T) {
+	repo, corp, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	skill := &repository.Skill{CorpID: corp.ID, Name: "toggle", Source: "workspace", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+
+	// Disable.
+	require.NoError(t, repo.SetEnabled(ctx, skill.ID, false))
+	got, err := repo.GetSkillByID(ctx, skill.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Enabled)
+
+	// GetSkillByName only returns enabled skills → should not find it.
+	_, err = repo.GetSkillByName(ctx, "toggle")
+	assert.Error(t, err)
+
+	// Re-enable.
+	require.NoError(t, repo.SetEnabled(ctx, skill.ID, true))
+	got, err = repo.GetSkillByName(ctx, "toggle")
+	require.NoError(t, err)
+	assert.True(t, got.Enabled)
+}
+
+func TestSkillRegistryRepo_GrantAgentSkill_Idempotent(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	skill := &repository.Skill{CorpID: corp.ID, Name: "granted", Source: "workspace", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+
+	// First grant.
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, skill.ID, "system"))
+	// Second grant (same agent+skill) should be a no-op.
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, skill.ID, "system"))
+
+	// IsGranted should return true.
+	granted, err := repo.IsGranted(ctx, agent.ID, "granted")
+	require.NoError(t, err)
+	assert.True(t, granted)
+}
+
+func TestSkillRegistryRepo_RevokeAgentSkill(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	skill := &repository.Skill{CorpID: corp.ID, Name: "revokable", Source: "workspace", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, skill.ID, "system"))
+
+	granted, err := repo.IsGranted(ctx, agent.ID, "revokable")
+	require.NoError(t, err)
+	assert.True(t, granted)
+
+	require.NoError(t, repo.RevokeAgentSkill(ctx, agent.ID, skill.ID))
+
+	granted, err = repo.IsGranted(ctx, agent.ID, "revokable")
+	require.NoError(t, err)
+	assert.False(t, granted)
+}
+
+func TestSkillRegistryRepo_SetRoleDefault(t *testing.T) {
+	repo, corp, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	skill := &repository.Skill{CorpID: corp.ID, Name: "role-default", Source: "workspace", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+
+	// Set role default for IC level.
+	require.NoError(t, repo.SetRoleDefault(ctx, skill.ID, "IC"))
+	// Idempotent (UNIQUE constraint on skill_id+org_level).
+	require.NoError(t, repo.SetRoleDefault(ctx, skill.ID, "IC"))
+}
+
+func TestSkillRegistryRepo_IsGranted_ExplicitGrant(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	skill := &repository.Skill{CorpID: corp.ID, Name: "explicit", Source: "workspace", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+
+	// Before grant: not granted.
+	granted, err := repo.IsGranted(ctx, agent.ID, "explicit")
+	require.NoError(t, err)
+	assert.False(t, granted)
+
+	// After grant: granted.
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, skill.ID, "migration"))
+	granted, err = repo.IsGranted(ctx, agent.ID, "explicit")
+	require.NoError(t, err)
+	assert.True(t, granted)
+}
+
+func TestSkillRegistryRepo_IsGranted_RoleDefault(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+
+	corpRepo := repository.NewCorpRepo(db.DB)
+	corp := &repository.Corp{Name: "RoleCorp", Mission: "M", Config: "{}"}
+	require.NoError(t, corpRepo.Create(ctx, corp))
+
+	agentRepo := repository.NewAgentRepo(db.DB)
+	// IC agent.
+	icAgent := &repository.Agent{
+		CorpID: corp.ID, Name: "IC-Alice", Role: "Dev", Level: "IC",
+		Provider: "claude", Model: "sonnet", Config: "{}",
+	}
+	require.NoError(t, agentRepo.Create(ctx, icAgent))
+
+	repo := repository.NewSkillRegistryRepo(db.DB)
+	skill := &repository.Skill{CorpID: corp.ID, Name: "role-test", Source: "workspace", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+
+	// Before role default: not granted.
+	granted, err := repo.IsGranted(ctx, icAgent.ID, "role-test")
+	require.NoError(t, err)
+	assert.False(t, granted)
+
+	// Set role default for IC.
+	require.NoError(t, repo.SetRoleDefault(ctx, skill.ID, "IC"))
+
+	// Now IC agent is granted via role default.
+	granted, err = repo.IsGranted(ctx, icAgent.ID, "role-test")
+	require.NoError(t, err)
+	assert.True(t, granted)
+
+	// VP agent is NOT granted (only IC role default set).
+	vpAgent := &repository.Agent{
+		CorpID: corp.ID, Name: "VP-Bob", Role: "VP", Level: "VP",
+		Provider: "claude", Model: "sonnet", Config: "{}",
+	}
+	require.NoError(t, agentRepo.Create(ctx, vpAgent))
+	granted, err = repo.IsGranted(ctx, vpAgent.ID, "role-test")
+	require.NoError(t, err)
+	assert.False(t, granted)
+}
+
+func TestSkillRegistryRepo_IsGranted_DisabledSkillNotGranted(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	skill := &repository.Skill{CorpID: corp.ID, Name: "disabled", Source: "workspace", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, skill.ID, "system"))
+
+	// Granted while enabled.
+	granted, _ := repo.IsGranted(ctx, agent.ID, "disabled")
+	assert.True(t, granted)
+
+	// Disable: no longer granted.
+	require.NoError(t, repo.SetEnabled(ctx, skill.ID, false))
+	granted, _ = repo.IsGranted(ctx, agent.ID, "disabled")
+	assert.False(t, granted)
+}
+
+func TestSkillRegistryRepo_ListGranted(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+
+	corpRepo := repository.NewCorpRepo(db.DB)
+	corp := &repository.Corp{Name: "ListCorp", Mission: "M", Config: "{}"}
+	require.NoError(t, corpRepo.Create(ctx, corp))
+
+	agentRepo := repository.NewAgentRepo(db.DB)
+	ag := &repository.Agent{
+		CorpID: corp.ID, Name: "ListAgent", Role: "Dev", Level: "IC",
+		Provider: "claude", Model: "sonnet", Config: "{}",
+	}
+	require.NoError(t, agentRepo.Create(ctx, ag))
+
+	repo := repository.NewSkillRegistryRepo(db.DB)
+
+	// Create three skills.
+	s1 := &repository.Skill{CorpID: corp.ID, Name: "alpha", Source: "workspace", Enabled: true, Description: "A"}
+	s2 := &repository.Skill{CorpID: corp.ID, Name: "beta", Source: "workspace", Enabled: true, Description: "B"}
+	s3 := &repository.Skill{CorpID: corp.ID, Name: "gamma", Source: "workspace", Enabled: true, Description: "G"}
+	require.NoError(t, repo.UpsertSkill(ctx, s1))
+	require.NoError(t, repo.UpsertSkill(ctx, s2))
+	require.NoError(t, repo.UpsertSkill(ctx, s3))
+
+	// Explicitly grant alpha; role-default beta for IC.
+	require.NoError(t, repo.GrantAgentSkill(ctx, ag.ID, s1.ID, "system"))
+	require.NoError(t, repo.SetRoleDefault(ctx, s2.ID, "IC"))
+
+	// gamma is neither explicitly granted nor role-defaulted.
+	granted, err := repo.ListGranted(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Len(t, granted, 2)
+
+	names := make(map[string]bool)
+	for _, s := range granted {
+		names[s.Name] = true
+	}
+	assert.True(t, names["alpha"])
+	assert.True(t, names["beta"])
+	assert.False(t, names["gamma"])
+}
+
+func TestSkillRegistryRepo_GetContentHash(t *testing.T) {
+	repo, corp, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	skill := &repository.Skill{
+		CorpID: corp.ID, Name: "hashed", Source: "workspace", Enabled: true,
+		ContentHash: "deadbeef",
+	}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
+
+	hash, err := repo.GetContentHash(ctx, "hashed")
+	require.NoError(t, err)
+	assert.Equal(t, "deadbeef", hash)
+
+	// Non-existent skill returns empty hash, no error.
+	hash, err = repo.GetContentHash(ctx, "nope")
+	require.NoError(t, err)
+	assert.Empty(t, hash)
+}
+
+func TestSkillRegistryRepo_ListAll(t *testing.T) {
+	repo, corp, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	require.NoError(t, repo.UpsertSkill(ctx, &repository.Skill{CorpID: corp.ID, Name: "x", Source: "workspace", Enabled: true}))
+	require.NoError(t, repo.UpsertSkill(ctx, &repository.Skill{CorpID: corp.ID, Name: "y", Source: "claude", Enabled: false}))
+
+	all, err := repo.ListAll(ctx)
+	require.NoError(t, err)
+	// At least 2 (might have more from other tests in same DB, but we use a fresh DB per test).
+	assert.GreaterOrEqual(t, len(all), 2)
+}

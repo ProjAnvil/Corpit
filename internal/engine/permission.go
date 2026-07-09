@@ -22,6 +22,12 @@ const (
 	ResourceArtifact   ResourceType = "artifact"
 	ResourcePermission ResourceType = "permission"
 	ResourceFile       ResourceType = "file"
+	// ResourceSkill controls skill grant (assign) and promote (update)
+	// operations (DSN_33 §7.2). Scope refinement (VP: same dept, Manager:
+	// direct subordinates only) is enforced by SkillRegistry, not by the
+	// default matrix — the matrix only gates whether the level may perform
+	// the action at all.
+	ResourceSkill ResourceType = "skill"
 )
 
 // ActionType represents an action on a resource.
@@ -52,6 +58,7 @@ var defaultPermissions = map[agent.OrgLevel]map[ResourceType]map[ActionType]bool
 		ResourceArtifact:   {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionDelete: true, ActionAssign: true, ActionExecute: true},
 		ResourcePermission: {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionDelete: true, ActionAssign: true, ActionExecute: true},
 		ResourceFile:       {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionDelete: true, ActionAssign: true, ActionExecute: true},
+		ResourceSkill:      {ActionAssign: true, ActionUpdate: true}, // CEO: assign to anyone, promote to any level (DSN_33 §7.2)
 	},
 	agent.LevelVP: {
 		ResourceTask:     {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionAssign: true},
@@ -60,6 +67,7 @@ var defaultPermissions = map[agent.OrgLevel]map[ResourceType]map[ActionType]bool
 		ResourceMemory:   {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionDelete: true},
 		ResourceArtifact: {ActionCreate: true, ActionRead: true, ActionUpdate: true},
 		ResourceFile:     {ActionCreate: true, ActionRead: true, ActionUpdate: true},
+		ResourceSkill:    {ActionAssign: true, ActionUpdate: true}, // VP: assign within dept, promote to Manager/IC only (DSN_33 §7.2)
 	},
 	agent.LevelManager: {
 		ResourceTask:     {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionAssign: true},
@@ -68,6 +76,7 @@ var defaultPermissions = map[agent.OrgLevel]map[ResourceType]map[ActionType]bool
 		ResourceMemory:   {ActionCreate: true, ActionRead: true, ActionUpdate: true},
 		ResourceArtifact: {ActionCreate: true, ActionRead: true},
 		ResourceFile:     {ActionCreate: true, ActionRead: true, ActionUpdate: true},
+		ResourceSkill:    {ActionAssign: true}, // Manager: assign to direct subordinates only, promote denied (DSN_33 §7.2)
 	},
 	agent.LevelIC: {
 		ResourceTask:     {ActionCreate: true, ActionRead: true, ActionUpdate: true},

@@ -369,3 +369,55 @@ func TestSkillRegistryRepo_ListAll(t *testing.T) {
 	// At least 2 (might have more from other tests in same DB, but we use a fresh DB per test).
 	assert.GreaterOrEqual(t, len(all), 2)
 }
+
+// TestSkillRegistryRepo_DeleteGrantsByGrantedBy verifies that
+// DeleteGrantsByGrantedBy removes only the agent_skills rows matching the
+// given granted_by, leaving grants with other granted_by values intact. This
+// is the DSN_33 §8 simplified sync contract: system/migration grants are
+// cleared and rebuilt while runtime manual grants (granted_by=<agentID>) are
+// preserved.
+func TestSkillRegistryRepo_DeleteGrantsByGrantedBy(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	// Two skills: one with a system grant (to be cleared), one with a runtime
+	// manual grant (granted_by=<agentID>, to be preserved).
+	sysSkill := &repository.Skill{CorpID: corp.ID, Name: "sys-granted", Source: "workspace", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, sysSkill))
+	manualSkill := &repository.Skill{CorpID: corp.ID, Name: "manual-granted", Source: "claude", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, manualSkill))
+
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, sysSkill.ID, "system"))
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, manualSkill.ID, agent.ID))
+
+	// Sanity: both granted before deletion.
+	sysGranted, err := repo.IsGranted(ctx, agent.ID, "sys-granted")
+	require.NoError(t, err)
+	require.True(t, sysGranted)
+	manualGranted, err := repo.IsGranted(ctx, agent.ID, "manual-granted")
+	require.NoError(t, err)
+	require.True(t, manualGranted)
+
+	// Delete all system grants.
+	require.NoError(t, repo.DeleteGrantsByGrantedBy(ctx, "system"))
+
+	// system grant removed, manual grant preserved.
+	sysGranted, err = repo.IsGranted(ctx, agent.ID, "sys-granted")
+	require.NoError(t, err)
+	assert.False(t, sysGranted, "system grant must be removed by DeleteGrantsByGrantedBy('system')")
+	manualGranted, err = repo.IsGranted(ctx, agent.ID, "manual-granted")
+	require.NoError(t, err)
+	assert.True(t, manualGranted, "runtime manual grant (granted_by=agentID) must survive")
+
+	// Idempotent: deleting again is a no-op (no error, manual still there).
+	require.NoError(t, repo.DeleteGrantsByGrantedBy(ctx, "system"))
+	manualGranted, err = repo.IsGranted(ctx, agent.ID, "manual-granted")
+	require.NoError(t, err)
+	assert.True(t, manualGranted, "idempotent delete must not affect manual grants")
+
+	// Legacy migration value also clearable without touching manual grant.
+	require.NoError(t, repo.DeleteGrantsByGrantedBy(ctx, "migration"))
+	manualGranted, err = repo.IsGranted(ctx, agent.ID, "manual-granted")
+	require.NoError(t, err)
+	assert.True(t, manualGranted, "deleting migration grants must not affect manual grants")
+}

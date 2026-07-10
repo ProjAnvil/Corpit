@@ -109,17 +109,17 @@ func (r *SkillRegistryRepo) SetEnabled(ctx context.Context, skillID string, enab
 	return nil
 }
 
-// UpdateFilePath updates the file_path of the first enabled skill matching the
-// given name. Used by the DSN_33 migration to repoint file_path from the
-// deleted workspace location to the permanent backup location so that
-// ReadContent continues to work after cleanup.
-func (r *SkillRegistryRepo) UpdateFilePath(ctx context.Context, name, filePath string) error {
+// DeleteGrantsByGrantedBy removes all agent_skills rows whose granted_by matches
+// the given value. Used by the dev-phase skill sync (DSN_33 §8 simplified) to
+// clear old system/migration grants before re-authorizing every agent's source
+// skills, while preserving runtime manual grants (granted_by=<agentID>,
+// produced by corpit_grant_skill / promote_skill). Idempotent — a no-op when no
+// rows match.
+func (r *SkillRegistryRepo) DeleteGrantsByGrantedBy(ctx context.Context, grantedBy string) error {
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE skills SET file_path = ?, updated_at = CURRENT_TIMESTAMP
-		 WHERE name = ? AND enabled = 1`,
-		nullStr(filePath), name)
+		`DELETE FROM agent_skills WHERE granted_by = ?`, grantedBy)
 	if err != nil {
-		return fmt.Errorf("update file_path for skill %q: %w", name, err)
+		return fmt.Errorf("delete grants by granted_by %q: %w", grantedBy, err)
 	}
 	return nil
 }

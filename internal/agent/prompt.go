@@ -24,8 +24,9 @@ type PromptBuilder struct {
 // Description for the Level 0 index (shown in the system prompt) and leaves
 // Content empty. Full Content is served on demand by the corpit_skill_view
 // MCP tool, which reads from the skills table's file_path. The Content field
-// is still populated for the §8.4 fallback path (residual migration-conflict
-// files that bypass the registry and are loaded raw).
+// is retained for API compatibility but is no longer read by buildSkillsLayer
+// (the former §8.4 inline-fallback was removed in the dev-phase simplified
+// model, DSN_33 §8).
 type SkillContent struct {
 	Name        string
 	Description string
@@ -183,9 +184,9 @@ func (b *PromptBuilder) buildOrgLayer() string {
 // load full instructions when a task matches one of the descriptions. This
 // replaces the old "full Content inline" approach that caused prompt bloat.
 //
-// Skills with a non-empty Content (the §8.4 fallback path for residual
-// migration-conflict files) are still rendered inline below the index so
-// that capability does not regress while conflicts await manual resolution.
+// The SkillContent.Content field is ignored here: full content is always
+// served on demand via corpit_skill_view (reads from the skills table
+// file_path), regardless of whether Content is populated.
 func (b *PromptBuilder) buildSkillsLayer() string {
 	if len(b.skills) == 0 {
 		return ""
@@ -202,12 +203,6 @@ func (b *PromptBuilder) buildSkillsLayer() string {
 			desc = "(no description available)"
 		}
 		sb.WriteString(fmt.Sprintf("- **%s** — %s\n", s.Name, desc))
-		// §8.4 fallback: skills whose Content was populated (residual
-		// migration-conflict files loaded raw, bypassing the registry)
-		// are appended inline so the agent still sees their full body.
-		if s.Content != "" {
-			sb.WriteString(fmt.Sprintf("\n%s\n", s.Content))
-		}
 	}
 	return sb.String()
 }

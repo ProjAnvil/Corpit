@@ -341,6 +341,21 @@ s.tools.Register(ToolSchema{
 
 ## 8. Workspace 遗留文件清理迁移方案（用户明确追加的硬需求）
 
+> ### ⚠️ 开发阶段简化（2026-07-10，用户决策，取代下方 §8.1-8.5 原设计）
+>
+> 原 §8.1-8.5 是**生产级"安全可回滚迁移"**设计（content_hash 比对 + 备份目录 + marker 幂等 + 冲突审计 + §8.4 fallback）。开发阶段数据可随时重建，用户要求**降级为"全量同步"轻量模式**。下方原细节保留作设计演进记录，**实施以本说明为准**。
+>
+> **删除**：`.skills_migration_backup/` 备份目录、`.skills_workspace_cleaned` marker、`agent_skills.granted_by='migration'` 标记、`audit_logs` 的 `skill.migration_*` 审计、§8.4 冲突 fallback（含 bootAgent 残留文件兜底 + buildSkillsLayer 的 Content 内联分支）。
+>
+> **改为（全量同步，每次启动跑）**：
+> 1. 扫描源（`~/.claude/skills/` 外部 + 各 agent workspace `skills/*.md`）→ upsert `skills` 表（`file_path` 指向源文件，正文不存表）；
+> 2. 先删 `agent_skills` 中 `granted_by IN ('system','migration')` 的旧授权 → 按 source 为每个 agent 全量重新授权（`granted_by='system'`），保留运行时手动授权（`granted_by=<agentID>`，即 `corpit_grant_skill`/`promote_skill` 产生的）；
+> 3. workspace 私有文件**保留作 source**（不删、不搬）——`file_path` 指向它，`corpit_skill_view` 按需从源文件读（用户当前 workspace 为空，实际 source 是 `~/.claude/skills/`）；
+> 4. 冲突 last-write-wins，不审计、不保留；
+> 5. 幂等靠 upsert，**不用 marker、不删文件**。
+>
+> **保留**：三表、`source` 字段、`schema_version` 迁移版本表（DB 建表基础设施，所有表靠它）。**无 DDL 变更**（不加 content 列——正文始终从 `file_path` 源文件读）。
+
 ### 8.1 设计原则
 
 > **安全优先于彻底**：宁可有个别技能因内容冲突而暂时保留原文件、迁移不完全干净，也不做无备份的强制删除。这是本节所有细节设计的第一原则。

@@ -145,15 +145,12 @@ func TestPromptBuilder_InviteRule_PreservesNoProactiveInviteSemantics(t *testing
 // disclosure guidance, never the skill body. This keeps the system prompt from
 // growing linearly with skill-file size.
 //
-// The contrast sub-test verifies the §8.4 fallback: when Content IS populated
-// (residual migration-conflict files), the body IS inlined — proving the
-// `if s.Content != ""` branch is the sole gate that can emit a body. Together
-// the two halves pin the contract: body appears iff Content is non-empty, and
-// Level 0 skills have empty Content, therefore a Level 0 prompt carries no body.
+// The contrast sub-test verifies that the dev-phase simplified model (DSN_33 §8)
+// no longer inlines Content even when it is non-empty — the former §8.4
+// inline-fallback was removed, so Content is always served on demand via
+// corpit_skill_view regardless of whether it is populated.
 func TestBuildSkillsLayer_Level0_IndexOnly_NoContentBody(t *testing.T) {
 	// A body fragment that would only appear if skill Content were inlined.
-	// It is NOT placed in any Level 0 skill's Content; the contrast sub-test
-	// below proves the SAME fragment DOES appear when Content is populated.
 	const goBody = "### Go Detailed Body\n\nDo the thing step by step."
 
 	// --- Arrange: Level 0 index skills (Content empty = normal bootAgent path) ---
@@ -187,22 +184,25 @@ func TestBuildSkillsLayer_Level0_IndexOnly_NoContentBody(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(prompt, "Vue 3 frontend development"),
 		"Level 0 description must appear exactly once — duplication would indicate a body leak")
 	// goBody was never supplied as Content, so its presence would prove a
-	// regression that inlined content bypassing the `if s.Content != ""` gate.
+	// regression that inlined content bypassing the anti-bloat gate.
 	assert.NotContains(t, prompt, goBody,
 		"Level 0 index must not inline skill body — anti-bloat contract (DSN_33 §6.3)")
 
-	// --- Contrast (§8.4 fallback): non-empty Content MUST be inlined ---
-	t.Run("contrast_content_nonempty_inlines_body", func(t *testing.T) {
-		fallback := []agent.SkillContent{
+	// --- Contrast (§8 simplified): non-empty Content is ALSO not inlined ---
+	// The former §8.4 inline-fallback was removed; Content is ignored by
+	// buildSkillsLayer regardless of whether it is populated. This pins the
+	// contract: there is no longer any code path that emits a skill body.
+	t.Run("contrast_content_nonempty_still_not_inlined", func(t *testing.T) {
+		withContent := []agent.SkillContent{
 			{Name: "go-dev", Description: "Go backend", Content: goBody},
 		}
 		fbPrompt := agent.NewPromptBuilder(sampleProfile()).
-			WithSkills(fallback).
+			WithSkills(withContent).
 			Build()
 
-		assert.Contains(t, fbPrompt, goBody,
-			"§8.4 fallback: non-empty Content must be inlined so the agent still sees full instructions")
+		assert.NotContains(t, fbPrompt, goBody,
+			"non-empty Content must NOT be inlined — dev-phase simplified model serves it via corpit_skill_view only")
 		assert.Contains(t, fbPrompt, "**go-dev**",
-			"fallback skill must still appear in the Level 0 index alongside its inlined body")
+			"the skill must still appear in the Level 0 index regardless of Content")
 	})
 }

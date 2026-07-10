@@ -60,7 +60,7 @@ func TestPromptBuilder_WithColleagues(t *testing.T) {
 func TestPromptBuilder_WithSkills(t *testing.T) {
 	profile := makeTestProfile()
 	skills := []agent.SkillContent{
-		{Name: "go-dev", Content: "Expert in Go programming"},
+		{Name: "go-dev", Description: "Expert in Go programming"},
 	}
 	builder := agent.NewPromptBuilder(profile).
 		WithCorp("TestCorp", "Mission").

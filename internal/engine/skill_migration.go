@@ -71,6 +71,53 @@ func (e *Engine) syncSkillRegistry(ctx context.Context, corpID string) {
 		"corp_id", corpID, "agents", len(agents))
 }
 
+// ReauthorizeAgentSkills re-syncs the skill registry and rebuilds a single
+// agent's system (granted_by='system') skill grants from its latest config, so
+// that binding or unbinding external skills (or changing workspace skills)
+// takes effect immediately without a corp restart.
+//
+// It mirrors the per-agent slice of syncSkillRegistry:
+//  1. Sync sources to register any newly discovered skills (insurance for
+//     ~/.claude/skills/ additions).
+//  2. Delete only THIS agent's system grants — runtime manual grants
+//     (granted_by=<agentID>, produced by corpit_grant_skill / promote_skill)
+//     are preserved, and every other agent is left untouched.
+//  3. Re-authorize from the agent's current config via
+//     authorizeAgentSourceSkills (workspace skills + external_skills).
+//
+// Individual skill grant failures are logged (not returned), matching
+// syncSkillRegistry's non-blocking philosophy. A returned error means the sync,
+// grant cleanup, or agent lookup failed; the caller should log it and fall back
+// to the next startup syncSkillRegistry.
+func (e *Engine) ReauthorizeAgentSkills(ctx context.Context, agentID string) error {
+	if e.SkillRegistry == nil {
+		return fmt.Errorf("skill registry not initialized")
+	}
+	logger := slog.With("component", "skill_reauthorize", "agent", agentID)
+
+	// Fetch the agent record first so a lookup failure leaves grants untouched
+	// (never clear-then-fail).
+	ag, err := e.OrgManager.GetAgent(ctx, agentID)
+	if err != nil {
+		return fmt.Errorf("reauthorize agent skills: get agent %s: %w", agentID, err)
+	}
+
+	// 1. Sync to register any newly discovered external/workspace skills.
+	if err := e.SkillRegistry.Sync(ctx, e.corpID); err != nil {
+		return fmt.Errorf("reauthorize agent skills: sync: %w", err)
+	}
+
+	// 2. Clear this agent's old system grants only; manual grants survive.
+	if err := e.skillRegistryRepo.DeleteGrantsByAgentAndGrantedBy(ctx, agentID, "system"); err != nil {
+		return fmt.Errorf("reauthorize agent skills: clear system grants: %w", err)
+	}
+
+	// 3. Re-authorize from the agent's latest config.
+	e.authorizeAgentSourceSkills(ctx, ag, logger)
+	logger.Info("agent skill grants re-authorized")
+	return nil
+}
+
 // authorizeAgentSourceSkills grants the agent access (granted_by='system') to
 // every skill it contributes as a source: workspace skills/*.md files plus the
 // external skills listed in its config. This is a full re-grant with no

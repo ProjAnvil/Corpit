@@ -1384,6 +1384,15 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 
+	// Re-authorize this agent's skill grants so that external_skills binding
+	// (and workspace skill changes) take effect immediately without a corp
+	// restart. Failures are logged and degrade to the next startup
+	// syncSkillRegistry — the config is already persisted above, so an
+	// authorization failure must NOT block the response.
+	if err := h.eng.ReauthorizeAgentSkills(ctx, a.ID); err != nil {
+		h.logger.Warn("reauthorize agent skills failed", "agent", a.ID, "error", err)
+	}
+
 	// Reboot agent runtime so that all config changes (skills, personality,
 	// tools, model, etc.) take effect for subsequent conversations.
 	// Use context.Background() because the Fiber request context may be

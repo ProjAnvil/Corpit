@@ -778,6 +778,79 @@ func TestUpdateAgentSettings_ExternalSkills(t *testing.T) {
 	assert.Len(t, fetchedSkills, 2)
 }
 
+// TestUpdateAgentSettings_ReauthorizesSkillsLive verifies that after PUT
+// /agents/:id/settings updates external_skills, the agent's agent_skills grants
+// are rebuilt IMMEDIATELY (no corp restart): newly bound external skills get a
+// system grant, unbound ones lose their system grant, manual grants
+// (granted_by=agentID) survive, and a second agent's grants are untouched.
+func TestUpdateAgentSettings_ReauthorizesSkillsLive(t *testing.T) {
+	env := setupEnv(t)
+	ctx := context.Background()
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+
+	// Seed skills in the registry (the test env has no real ~/.claude/skills
+	// scanner output, so the skills table would otherwise be empty for these
+	// names and grantSourceSkill would log "not found" instead of granting).
+	repo := repository.NewSkillRegistryRepo(env.db)
+	extA := &repository.Skill{CorpID: env.eng.CorpID(), Name: "ra-ext-a", Source: "claude", Enabled: true}
+	extB := &repository.Skill{CorpID: env.eng.CorpID(), Name: "ra-ext-b", Source: "claude", Enabled: true}
+	manualSkill := &repository.Skill{CorpID: env.eng.CorpID(), Name: "ra-manual", Source: "claude", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, extA))
+	require.NoError(t, repo.UpsertSkill(ctx, extB))
+	require.NoError(t, repo.UpsertSkill(ctx, manualSkill))
+
+	createAgentBody := `{"name":"ReauthAgent","role":"Dev","level":"IC","dept_id":"` + dept.ID + `","provider":"claude","model":"claude-sonnet-4-20250514"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/agents", createAgentBody)
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	targetID := readBody(t, resp)["id"].(string)
+
+	// A control agent whose grants must not change when the target is updated.
+	createOtherBody := `{"name":"ControlAgent","role":"Dev","level":"IC","dept_id":"` + dept.ID + `","provider":"claude","model":"claude-sonnet-4-20250514"}`
+	respOther := doPost(t, env.app, http.MethodPost, "/api/v1/agents", createOtherBody)
+	require.Equal(t, http.StatusCreated, respOther.StatusCode)
+	controlID := readBody(t, respOther)["id"].(string)
+	// Give the control agent a system grant for ext-a; the target's reauthorize
+	// must NOT clear it.
+	require.NoError(t, repo.GrantAgentSkill(ctx, controlID, extA.ID, "system"))
+
+	isGranted := func(skillName string) bool {
+		t.Helper()
+		ok, err := env.eng.SkillRegistry.IsGranted(ctx, targetID, skillName)
+		require.NoError(t, err)
+		return ok
+	}
+
+	// 1. Bind ext-a. After the PUT it must be granted immediately.
+	put := `{"external_skills":["ra-ext-a"]}`
+	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+targetID+"/settings", put)
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	assert.True(t, isGranted("ra-ext-a"),
+		"newly bound external skill must be granted immediately after settings update")
+
+	// 2. Seed a manual grant that must survive the next reauthorize.
+	require.NoError(t, repo.GrantAgentSkill(ctx, targetID, manualSkill.ID, targetID))
+	assert.True(t, isGranted("ra-manual"))
+
+	// 3. Swap config: drop ext-a, bind ext-b. Stale system grant for ext-a must
+	// be cleared; ext-b must be granted; manual grant must survive.
+	put2 := `{"external_skills":["ra-ext-b"]}`
+	resp3 := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+targetID+"/settings", put2)
+	require.Equal(t, http.StatusOK, resp3.StatusCode)
+	assert.True(t, isGranted("ra-ext-b"),
+		"newly bound external skill must be granted after swap")
+	assert.False(t, isGranted("ra-ext-a"),
+		"unbound external skill's system grant must be cleared after swap")
+	assert.True(t, isGranted("ra-manual"),
+		"manual grant (granted_by=agentID) must survive reauthorize")
+
+	// 4. Control agent's grants must be untouched by the target's update.
+	controlGranted, err := env.eng.SkillRegistry.IsGranted(ctx, controlID, "ra-ext-a")
+	require.NoError(t, err)
+	assert.True(t, controlGranted,
+		"other agent's system grant must not be cleared by per-agent reauthorize")
+}
+
 // TestUpdateAgentSettings_PermissionMode_PersistsToDB verifies the full
 // handler → repo → DB chain persists the DSN_26 permission_mode tier into the
 // agent's config JSON. This is the regression guard for the bug where the UI

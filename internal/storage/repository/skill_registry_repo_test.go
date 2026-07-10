@@ -421,3 +421,87 @@ func TestSkillRegistryRepo_DeleteGrantsByGrantedBy(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, manualGranted, "deleting migration grants must not affect manual grants")
 }
+
+// TestSkillRegistryRepo_DeleteGrantsByAgentAndGrantedBy verifies that
+// DeleteGrantsByAgentAndGrantedBy removes only the system grants for a single
+// agent, preserving that agent's manual grants and leaving every other agent's
+// grants untouched. This is the per-agent re-authorize contract: a settings
+// update on one agent must not disturb another agent's grants (unlike the
+// global DeleteGrantsByGrantedBy used at startup).
+func TestSkillRegistryRepo_DeleteGrantsByAgentAndGrantedBy(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+
+	corpRepo := repository.NewCorpRepo(db.DB)
+	corp := &repository.Corp{Name: "PerAgentGrantCorp", Mission: "M", Config: "{}"}
+	require.NoError(t, corpRepo.Create(ctx, corp))
+
+	agentRepo := repository.NewAgentRepo(db.DB)
+	alice := &repository.Agent{
+		CorpID: corp.ID, Name: "Alice", Role: "Dev", Level: "IC",
+		Provider: "claude", Model: "sonnet", Config: "{}",
+	}
+	require.NoError(t, agentRepo.Create(ctx, alice))
+	bob := &repository.Agent{
+		CorpID: corp.ID, Name: "Bob", Role: "Dev", Level: "IC",
+		Provider: "claude", Model: "sonnet", Config: "{}",
+	}
+	require.NoError(t, agentRepo.Create(ctx, bob))
+
+	repo := repository.NewSkillRegistryRepo(db.DB)
+
+	// Skills: alice-only system, alice-only manual, bob-only system, shared
+	// (system grant on BOTH agents — deleting Alice's must spare Bob's).
+	aliceSys := &repository.Skill{CorpID: corp.ID, Name: "alice-sys", Source: "workspace", Enabled: true}
+	aliceManual := &repository.Skill{CorpID: corp.ID, Name: "alice-manual", Source: "claude", Enabled: true}
+	bobSys := &repository.Skill{CorpID: corp.ID, Name: "bob-sys", Source: "workspace", Enabled: true}
+	shared := &repository.Skill{CorpID: corp.ID, Name: "shared", Source: "workspace", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, aliceSys))
+	require.NoError(t, repo.UpsertSkill(ctx, aliceManual))
+	require.NoError(t, repo.UpsertSkill(ctx, bobSys))
+	require.NoError(t, repo.UpsertSkill(ctx, shared))
+
+	// Alice: system (clear), manual (keep), shared system (clear).
+	require.NoError(t, repo.GrantAgentSkill(ctx, alice.ID, aliceSys.ID, "system"))
+	require.NoError(t, repo.GrantAgentSkill(ctx, alice.ID, aliceManual.ID, alice.ID))
+	require.NoError(t, repo.GrantAgentSkill(ctx, alice.ID, shared.ID, "system"))
+	// Bob: system (keep), shared system (keep).
+	require.NoError(t, repo.GrantAgentSkill(ctx, bob.ID, bobSys.ID, "system"))
+	require.NoError(t, repo.GrantAgentSkill(ctx, bob.ID, shared.ID, "system"))
+
+	// Sanity: all granted before deletion.
+	assertGranted := func(t *testing.T, agentID, skill string, want bool) {
+		t.Helper()
+		got, err := repo.IsGranted(ctx, agentID, skill)
+		require.NoError(t, err)
+		assert.Equalf(t, want, got, "agent %s skill %q: want granted=%v", agentID, skill, want)
+	}
+	assertGranted(t, alice.ID, "alice-sys", true)
+	assertGranted(t, alice.ID, "alice-manual", true)
+	assertGranted(t, alice.ID, "shared", true)
+	assertGranted(t, bob.ID, "bob-sys", true)
+	assertGranted(t, bob.ID, "shared", true)
+
+	// Delete only Alice's system grants.
+	require.NoError(t, repo.DeleteGrantsByAgentAndGrantedBy(ctx, alice.ID, "system"))
+
+	// Alice: system grants gone, manual grant preserved.
+	assertGranted(t, alice.ID, "alice-sys", false)
+	assertGranted(t, alice.ID, "alice-manual", true)
+	assertGranted(t, alice.ID, "shared", false)
+
+	// Bob: completely unaffected — the per-agent delete must NOT act globally.
+	assertGranted(t, bob.ID, "bob-sys", true)
+	assertGranted(t, bob.ID, "shared", true)
+
+	// Idempotent: deleting again is a no-op (no error, nothing changes).
+	require.NoError(t, repo.DeleteGrantsByAgentAndGrantedBy(ctx, alice.ID, "system"))
+	assertGranted(t, alice.ID, "alice-manual", true)
+	assertGranted(t, bob.ID, "bob-sys", true)
+
+	// Deleting Alice's manual grants (granted_by=agentID) clears them while
+	// still sparing Bob.
+	require.NoError(t, repo.DeleteGrantsByAgentAndGrantedBy(ctx, alice.ID, alice.ID))
+	assertGranted(t, alice.ID, "alice-manual", false)
+	assertGranted(t, bob.ID, "bob-sys", true)
+}

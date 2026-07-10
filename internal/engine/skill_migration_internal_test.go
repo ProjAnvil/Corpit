@@ -313,3 +313,102 @@ func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
+
+// --- ReauthorizeAgentSkills ---
+
+// TestReauthorizeAgentSkills_RebuildsFromLatestConfig verifies that after the
+// agent's external_skills config changes, ReauthorizeAgentSkills clears the
+// stale system grants and writes fresh ones from the new config — immediately,
+// without re-running the full startup sync. Manual grants (granted_by=agentID)
+// survive, and other agents' grants are untouched.
+func TestReauthorizeAgentSkills_RebuildsFromLatestConfig(t *testing.T) {
+	env := setupSyncEngine(t)
+	ctx := context.Background()
+
+	// Alice owns a workspace skill "golang"; Bob owns "python".
+	alice, _ := env.createAgentWithSkillFile(t, "Alice", "golang", "# Go tips")
+	bob, _ := env.createAgentWithSkillFile(t, "Bob", "python", "# Python tips")
+
+	// Seed external skills in the registry (no scanner wired, so Sync will not
+	// discover them — they must be pre-registered for grantSourceSkill to find).
+	extA := &repository.Skill{CorpID: env.corpID, Name: "ext-a", Source: "claude", Enabled: true}
+	extB := &repository.Skill{CorpID: env.corpID, Name: "ext-b", Source: "claude", Enabled: true}
+	stale := &repository.Skill{CorpID: env.corpID, Name: "stale-ext", Source: "claude", Enabled: true}
+	manual := &repository.Skill{CorpID: env.corpID, Name: "manual-only", Source: "claude", Enabled: true}
+	for _, s := range []*repository.Skill{extA, extB, stale, manual} {
+		require.NoError(t, env.repo.UpsertSkill(ctx, s))
+	}
+
+	// Give Alice initial external_skills = ["ext-a"] and run the startup sync so
+	// she gets golang (workspace) + ext-a (external) as system grants.
+	alice.Config = `{"external_skills":["ext-a"]}`
+	require.NoError(t, env.engine.OrgManager.UpdateAgent(ctx, alice))
+	env.engine.syncSkillRegistry(ctx, env.corpID)
+
+	// Add a manual grant (granted_by=alice) and a stale system grant that the
+	// upcoming reauthorize must clear.
+	require.NoError(t, env.repo.GrantAgentSkill(ctx, alice.ID, manual.ID, alice.ID))
+	require.NoError(t, env.repo.GrantAgentSkill(ctx, alice.ID, stale.ID, "system"))
+
+	names := grantNames(t, ctx, env, alice.ID)
+	assert.True(t, names["golang"], "precondition: workspace skill granted")
+	assert.True(t, names["ext-a"], "precondition: external skill granted")
+	assert.True(t, names["manual-only"], "precondition: manual grant present")
+	assert.True(t, names["stale-ext"], "precondition: stale system grant present")
+
+	// Change Alice's config: drop ext-a, add ext-b.
+	alice.Config = `{"external_skills":["ext-b"]}`
+	require.NoError(t, env.engine.OrgManager.UpdateAgent(ctx, alice))
+
+	// Rebuild grants for Alice only (no full sync, no restart).
+	require.NoError(t, env.engine.ReauthorizeAgentSkills(ctx, alice.ID))
+
+	names = grantNames(t, ctx, env, alice.ID)
+	assert.True(t, names["golang"], "workspace skill must remain granted (source skill)")
+	assert.True(t, names["ext-b"], "new external skill must be granted immediately")
+	assert.False(t, names["ext-a"], "removed external skill's system grant must be cleared")
+	assert.False(t, names["stale-ext"], "stale system grant must be cleared")
+	assert.True(t, names["manual-only"], "manual grant (granted_by=agentID) must survive")
+
+	// Bob must be completely unaffected by Alice's re-authorize.
+	bobNames := grantNames(t, ctx, env, bob.ID)
+	assert.True(t, bobNames["python"], "other agent's workspace skill must survive")
+	assert.False(t, bobNames["ext-a"], "other agent must not gain Alice's old skill")
+	assert.False(t, bobNames["ext-b"], "other agent must not gain Alice's new skill")
+}
+
+// TestReauthorizeAgentSkills_NilSkillRegistryReturnsError confirms that a
+// misconfigured engine (nil SkillRegistry) surfaces an error rather than
+// panicking, so the handler can log and degrade gracefully.
+func TestReauthorizeAgentSkills_NilSkillRegistryReturnsError(t *testing.T) {
+	env := setupSyncEngine(t)
+	ctx := context.Background()
+	ag, _ := env.createAgentWithSkillFile(t, "Alice", "golang", "# Go tips")
+
+	env.engine.SkillRegistry = nil
+	err := env.engine.ReauthorizeAgentSkills(ctx, ag.ID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "skill registry not initialized")
+}
+
+// TestReauthorizeAgentSkills_Idempotent confirms that calling reauthorize twice
+// with an unchanged config leaves exactly one grant per source skill (INSERT OR
+// IGNORE) and does not error.
+func TestReauthorizeAgentSkills_Idempotent(t *testing.T) {
+	env := setupSyncEngine(t)
+	ctx := context.Background()
+
+	ag, _ := env.createAgentWithSkillFile(t, "Alice", "golang", "# Go tips")
+	ext := &repository.Skill{CorpID: env.corpID, Name: "ext-a", Source: "claude", Enabled: true}
+	require.NoError(t, env.repo.UpsertSkill(ctx, ext))
+
+	ag.Config = `{"external_skills":["ext-a"]}`
+	require.NoError(t, env.engine.OrgManager.UpdateAgent(ctx, ag))
+
+	require.NoError(t, env.engine.ReauthorizeAgentSkills(ctx, ag.ID))
+	require.NoError(t, env.engine.ReauthorizeAgentSkills(ctx, ag.ID))
+
+	names := grantNames(t, ctx, env, ag.ID)
+	assert.True(t, names["golang"])
+	assert.True(t, names["ext-a"])
+}

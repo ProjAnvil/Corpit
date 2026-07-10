@@ -124,6 +124,22 @@ func (r *SkillRegistryRepo) DeleteGrantsByGrantedBy(ctx context.Context, granted
 	return nil
 }
 
+// DeleteGrantsByAgentAndGrantedBy removes all agent_skills rows for a single
+// agent whose granted_by matches the given value. Unlike
+// DeleteGrantsByGrantedBy (which clears grants globally across every agent),
+// this scopes the deletion to one agent so that re-authorizing an agent's
+// source skills after a settings update does not disturb other agents' grants.
+// Idempotent — a no-op when no rows match.
+func (r *SkillRegistryRepo) DeleteGrantsByAgentAndGrantedBy(ctx context.Context, agentID, grantedBy string) error {
+	_, err := r.db.ExecContext(ctx,
+		`DELETE FROM agent_skills WHERE agent_id = ? AND granted_by = ?`,
+		agentID, grantedBy)
+	if err != nil {
+		return fmt.Errorf("delete grants for agent %s by granted_by %q: %w", agentID, grantedBy, err)
+	}
+	return nil
+}
+
 // GrantAgentSkill inserts an agent_skills row. The UNIQUE(agent_id, skill_id)
 // constraint makes this idempotent: re-granting an already-granted skill is
 // a no-op (INSERT OR IGNORE). Returns nil on both insert and ignore.

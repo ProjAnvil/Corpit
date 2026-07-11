@@ -221,6 +221,19 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	// mention_event PASS — the event was captured live but the snapshot
 	// missed the message).
 	var liveAgentMsgs []*repository.Message
+	// liveTriggerMsg captures the last human message seen during this run
+	// (the trigger message).  Snapshot no longer reads GetMessages, so we
+	// must observe the trigger via the same subscription.
+	var liveTriggerMsg *repository.Message
+
+	// liveRoomsCreated / liveMembersJoined are populated from
+	// engine.EventRoomCreated / engine.EventAgentJoinedRoom and become the
+	// primary source for tool-calling metrics (RoomExistsMetric,
+	// MemberInvitedMetric, ToolCalledMetric).  This fully decouples the
+	// metric layer from the storage layer — metrics read only trace data
+	// captured via the event bus, never the DB (DSN_35 refactor).
+	var liveRoomsCreated []*repository.ChatRoom
+	var liveMembersJoined []JoinedMember
 
 	mentionSub := r.env.Engine.EventBus.Subscribe(engine.EventAgentMentioned, func(evt engine.Event) {
 		mu.Lock()
@@ -241,14 +254,20 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	// Subscribe to EventRoomMessage to capture agent messages in real-time.
 	// The event Data carries *repository.Message (see SendMessage in
 	// chatroom.go — Create is called before Publish, so the message has its
-	// DB-assigned ID).  Filter out human and system senders to keep only
-	// agent-originated messages.
+	// DB-assigned ID).  We also observe the human trigger message here so
+	// snapshotTrace no longer needs to call GetMessages (DSN_35 refactor §5).
 	msgSub := r.env.Engine.EventBus.Subscribe(engine.EventRoomMessage, func(evt engine.Event) {
 		msg, ok := evt.Data.(*repository.Message)
 		if !ok || msg == nil {
 			return
 		}
-		if msg.SenderID == "human" || msg.SenderID == "system" {
+		if msg.SenderID == "human" {
+			mu.Lock()
+			liveTriggerMsg = msg // keep the latest human message as trigger
+			mu.Unlock()
+			return
+		}
+		if msg.SenderID == "system" {
 			return
 		}
 		mu.Lock()
@@ -256,6 +275,34 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 		mu.Unlock()
 	})
 	defer r.env.Engine.EventBus.Unsubscribe(msgSub)
+
+	// Subscribe to EventRoomCreated so metrics can assert "room exists"
+	// without querying RoomRepo.FindByName.  The Data payload is a
+	// *repository.ChatRoom published by ChatRoomManager.CreateRoom
+	// (chatroom.go:58-62).
+	roomCreatedSub := r.env.Engine.EventBus.Subscribe(engine.EventRoomCreated, func(evt engine.Event) {
+		if room, ok := evt.Data.(*repository.ChatRoom); ok && room != nil {
+			mu.Lock()
+			liveRoomsCreated = append(liveRoomsCreated, room)
+			mu.Unlock()
+		}
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(roomCreatedSub)
+
+	// Subscribe to EventAgentJoinedRoom so metrics can assert "member
+	// invited" without querying RoomRepo.IsMember.  Published by
+	// ChatRoomManager.JoinRoom (chatroom.go:122-126) and InviteToRoom
+	// (chatroom.go:222-226) with AgentID + RoomID on the event itself.
+	joinedSub := r.env.Engine.EventBus.Subscribe(engine.EventAgentJoinedRoom, func(evt engine.Event) {
+		mu.Lock()
+		liveMembersJoined = append(liveMembersJoined, JoinedMember{
+			AgentID: evt.AgentID,
+			RoomID:  evt.RoomID,
+			At:      time.Now(),
+		})
+		mu.Unlock()
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(joinedSub)
 
 	// ── Given: set up initial context ──
 
@@ -305,13 +352,19 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	mu.Lock()
 	trace.MentionEvents = mentionEvents
 	trace.Decisions = decisions
-	// Merge live-captured agent messages into trace.AgentMessages (dedup by
-	// ID).  Live messages are the primary source — captured in real-time via
-	// EventBus subscription, they avoid the snapshot timing race that caused
-	// TC-T3 mention_targeted to see 0 messages.  The snapshot from
-	// snapshotTrace serves as a fallback for any messages the live
-	// subscription might have missed.
-	trace.AgentMessages = mergeAgentMessages(liveAgentMsgs, trace.AgentMessages)
+	// Live-captured agent messages are the sole source for
+	// trace.AgentMessages.  The previous snapshot fallback (GetMessages)
+	// has been removed — capture is now fully event-driven via
+	// EventRoomMessage (DSN_35 refactor §5).
+	trace.AgentMessages = dedupMessagesByID(liveAgentMsgs)
+	// Trigger message: take the latest human message observed live.
+	if liveTriggerMsg != nil {
+		trace.TriggerMessage = liveTriggerMsg
+	}
+	// Populate the event-driven room/member captures so tool-calling
+	// metrics can evaluate without touching the DB.
+	trace.RoomsCreated = liveRoomsCreated
+	trace.MembersJoined = liveMembersJoined
 	mu.Unlock()
 
 	trace.Duration = time.Since(startTime)
@@ -424,8 +477,13 @@ func (r *Runner) waitForAgentActivity(ctx context.Context, roomID string, startT
 				}
 			}
 
-			// Also check for decision records (perception ran).
-			records, err := r.env.Deps.DecisionRepo.ListByRoom(ctx, roomID, 20)
+			// Also check for decision records (perception ran).  Build the
+			// repo locally from env.DB — this is control-flow settle
+			// detection (not metric evaluation), so DB access is permitted
+			// here.  Keeping the repo out of EvalDeps means metrics cannot
+			// accidentally reach back into storage (DSN_35 refactor §4).
+			decisionRepo := repository.NewDecisionRecordRepo(r.env.DB)
+			records, err := decisionRepo.ListByRoom(ctx, roomID, 20)
 			if err == nil {
 				for _, rec := range records {
 					if rec.CreatedAt.After(lastActivity) {
@@ -451,65 +509,34 @@ func (r *Runner) waitForAgentActivity(ctx context.Context, roomID string, startT
 	}
 }
 
-// snapshotTrace populates the trace with the final DB state.
+// snapshotTrace populates the trace with the final room/member state for
+// diagnostic purposes.  It does NOT read messages from the DB any more —
+// agent messages and the trigger message are captured live via
+// EventRoomMessage (DSN_35 refactor §5).
 func (r *Runner) snapshotTrace(ctx context.Context, trace *EvalTrace, roomID string, startTime time.Time) {
-	// Room snapshot.
+	// Room snapshot (diagnostic only — not read by any metric).
 	if room, err := r.env.Engine.ChatRoomManager.GetRoom(ctx, roomID); err == nil {
 		trace.RoomSnapshot = room
 	}
 
-	// Members.
+	// Members (diagnostic only — not read by any metric).
 	if members, err := r.env.Engine.ChatRoomManager.ListMembers(ctx, roomID); err == nil {
 		trace.Members = members
 	}
-
-	// Agent messages (non-system, non-human, created during this run).
-	msgs, err := r.env.Engine.ChatRoomManager.GetMessages(ctx, roomID, 100)
-	if err == nil {
-		for _, m := range msgs {
-			if m.SenderID == "human" || m.SenderID == "system" {
-				continue
-			}
-			if m.CreatedAt.After(startTime.Add(-1 * time.Second)) {
-				trace.AgentMessages = append(trace.AgentMessages, m)
-			}
-		}
-	}
-
-	// Trigger message (last human message before agent messages).
-	if msgs != nil {
-		for i := len(msgs) - 1; i >= 0; i-- {
-			if msgs[i].SenderID == "human" {
-				trace.TriggerMessage = msgs[i]
-				break
-			}
-		}
-	}
 }
 
-// mergeAgentMessages combines live-captured agent messages with snapshot
-// messages, deduplicating by message ID.  The live slice is the primary
-// source (captured in real-time via EventBus subscription before the Given
-// step); the snapshot slice serves as a fallback for any messages the live
-// subscription might have missed.
+// dedupMessagesByID removes nil entries and duplicate messages (by ID) from
+// the live-captured slice.  Messages with an empty ID are always kept (no
+// dedup possible when ID is absent).
 //
-// Messages with an empty ID are always included (no dedup possible).
-func mergeAgentMessages(live, snapshot []*repository.Message) []*repository.Message {
+// DSN_35 refactor: this replaces the old mergeAgentMessages(live, snapshot)
+// helper.  Capture is now fully event-driven — there is no snapshot fallback
+// to merge — but we still dedup defensively in case the same message fires
+// multiple EventRoomMessage callbacks.
+func dedupMessagesByID(msgs []*repository.Message) []*repository.Message {
 	seen := make(map[string]bool)
-	result := make([]*repository.Message, 0, len(live)+len(snapshot))
-	for _, m := range live {
-		if m == nil {
-			continue
-		}
-		if m.ID != "" && seen[m.ID] {
-			continue
-		}
-		if m.ID != "" {
-			seen[m.ID] = true
-		}
-		result = append(result, m)
-	}
-	for _, m := range snapshot {
+	result := make([]*repository.Message, 0, len(msgs))
+	for _, m := range msgs {
 		if m == nil {
 			continue
 		}

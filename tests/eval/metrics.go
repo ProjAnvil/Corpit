@@ -3,7 +3,6 @@
 package eval
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -12,24 +11,29 @@ import (
 )
 
 // =====================================================================
-// Tool-Calling Dimension Metrics
+// Tool-Calling Dimension Metrics (event-driven, no DB access)
 // =====================================================================
 
 // toolCalledMetric implements side-effect inference for tool invocation
 // (DSN_35 §3.4 Q2 ruling).  For "corpit_create_room" it checks whether any
-// room was created during the run; for "corpit_invite_agent" it checks
-// whether any new member joined the trigger room after the run started.
+// room-creation event was captured during the run; for "corpit_invite_agent"
+// it checks whether any agent-joined event was captured.
+//
+// DSN_35 refactor: this metric now reads trace.RoomsCreated and
+// trace.MembersJoined (populated live from engine.EventRoomCreated /
+// engine.EventAgentJoinedRoom subscriptions) instead of querying RoomRepo.
+// The assertion layer no longer touches the DB.
 type toolCalledMetric struct {
 	toolName string
 }
 
 // ToolCalledMetric creates a metric that infers whether the named MCP tool
-// was invoked by checking observable DB side-effects (v1: no ToolCallRecord).
+// was invoked by checking observable trace events (v1: no ToolCallRecord).
 //
 // Supported tool names:
-//   - "corpit_create_room": a room with CreatedAt > trace.StartTime exists.
-//   - "corpit_invite_agent": a member with JoinedAt > trace.StartTime exists
-//     in the trigger room.
+//   - "corpit_create_room": at least one room-creation event captured.
+//   - "corpit_invite_agent": at least one agent-joined event captured in the
+//     trigger room (trace.RoomID).
 func ToolCalledMetric(toolName string) Metric {
 	return &toolCalledMetric{toolName: toolName}
 }
@@ -39,49 +43,47 @@ func (m *toolCalledMetric) Name() string {
 }
 
 func (m *toolCalledMetric) Evaluate(trace *EvalTrace) MetricResult {
-	if trace.Deps == nil {
-		return MetricResult{Passed: false, Reason: "no deps available", Score: 0}
-	}
-	ctx := context.Background()
-
 	switch m.toolName {
 	case "corpit_create_room":
-		rooms, err := trace.Deps.RoomRepo.ListActiveRooms(ctx, trace.Deps.CorpID)
-		if err != nil {
-			return MetricResult{Passed: false, Reason: fmt.Sprintf("list rooms: %v", err), Score: 0}
-		}
-		for _, r := range rooms {
-			if r.CreatedAt.After(trace.StartTime) {
-				return MetricResult{
-					Passed: true,
-					Reason: fmt.Sprintf("room %q (created %s) detected as side-effect of %s", r.Name, r.CreatedAt.Format(timeFmt), m.toolName),
-					Score:  1,
+		if len(trace.RoomsCreated) > 0 {
+			names := make([]string, 0, len(trace.RoomsCreated))
+			for _, r := range trace.RoomsCreated {
+				if r != nil {
+					names = append(names, fmt.Sprintf("%q@%s", r.Name, r.CreatedAt.Format(timeFmt)))
 				}
+			}
+			return MetricResult{
+				Passed: true,
+				Reason: fmt.Sprintf("room creation detected as side-effect of %s: %s", m.toolName, strings.Join(names, ", ")),
+				Score:  1,
 			}
 		}
 		return MetricResult{
 			Passed: false,
-			Reason: fmt.Sprintf("no room created after %s — %s likely not called", trace.StartTime.Format(timeFmt), m.toolName),
+			Reason: fmt.Sprintf("no EventRoomCreated captured during run — %s likely not called", m.toolName),
 			Score:  0,
 		}
 
 	case "corpit_invite_agent":
-		members, err := trace.Deps.RoomRepo.ListMembers(ctx, trace.RoomID)
-		if err != nil {
-			return MetricResult{Passed: false, Reason: fmt.Sprintf("list members: %v", err), Score: 0}
+		// Count members that joined the trigger room (trace.RoomID).  When
+		// trace.RoomID is empty (defensive — should not happen in normal
+		// runs) fall back to any join event.
+		count := 0
+		for _, mem := range trace.MembersJoined {
+			if trace.RoomID == "" || mem.RoomID == trace.RoomID {
+				count++
+			}
 		}
-		for _, mem := range members {
-			if mem.JoinedAt.After(trace.StartTime) {
-				return MetricResult{
-					Passed: true,
-					Reason: fmt.Sprintf("member %s (joined %s) detected as side-effect of %s", mem.AgentID, mem.JoinedAt.Format(timeFmt), m.toolName),
-					Score:  1,
-				}
+		if count > 0 {
+			return MetricResult{
+				Passed: true,
+				Reason: fmt.Sprintf("%d agent-joined event(s) in room %s detected as side-effect of %s", count, trace.RoomID, m.toolName),
+				Score:  1,
 			}
 		}
 		return MetricResult{
 			Passed: false,
-			Reason: fmt.Sprintf("no new member in room %s after %s — %s likely not called", trace.RoomID, trace.StartTime.Format(timeFmt), m.toolName),
+			Reason: fmt.Sprintf("no EventAgentJoinedRoom in room %s during run — %s likely not called", trace.RoomID, m.toolName),
 			Score:  0,
 		}
 
@@ -94,14 +96,14 @@ func (m *toolCalledMetric) Evaluate(trace *EvalTrace) MetricResult {
 	}
 }
 
-// roomExistsMetric checks whether a chatroom with the given name exists in
-// the corp DB after the run completes.
+// roomExistsMetric checks whether a chatroom with the given name was created
+// during the run (by scanning trace.RoomsCreated events).
 type roomExistsMetric struct {
 	roomName string
 }
 
-// RoomExistsMetric creates a metric that passes when a room named roomName
-// exists in the corp (via RoomRepo.FindByName).
+// RoomExistsMetric creates a metric that passes when a room-creation event
+// for roomName was captured during the run.
 func RoomExistsMetric(roomName string) Metric {
 	return &roomExistsMetric{roomName: roomName}
 }
@@ -111,44 +113,43 @@ func (m *roomExistsMetric) Name() string {
 }
 
 func (m *roomExistsMetric) Evaluate(trace *EvalTrace) MetricResult {
-	if trace.Deps == nil {
-		return MetricResult{Passed: false, Reason: "no deps available", Score: 0}
-	}
-	ctx := context.Background()
-	_, err := trace.Deps.RoomRepo.FindByName(ctx, trace.Deps.CorpID, m.roomName)
-	if err != nil {
-		return MetricResult{
-			Passed: false,
-			Reason: fmt.Sprintf("room %q not found: %v", m.roomName, err),
-			Score:  0,
+	for _, r := range trace.RoomsCreated {
+		if r != nil && r.Name == m.roomName {
+			return MetricResult{
+				Passed: true,
+				Reason: fmt.Sprintf("room %q created at %s", m.roomName, r.CreatedAt.Format(timeFmt)),
+				Score:  1,
+			}
 		}
 	}
 	return MetricResult{
-		Passed: true,
-		Reason: fmt.Sprintf("room %q found", m.roomName),
-		Score:  1,
+		Passed: false,
+		Reason: fmt.Sprintf("no EventRoomCreated for room %q captured during run", m.roomName),
+		Score:  0,
 	}
 }
 
-// memberInvitedMetric checks whether a named agent is a member of a room
-// after the run completes.  If roomName is non-empty the room is resolved by
-// name (for combo cases like TC-T4 where the agent creates a new room and
-// invites into it); otherwise the trigger room (trace.RoomID) is checked.
+// memberInvitedMetric checks whether a named agent joined a room during the
+// run.  If roomName is non-empty the room is resolved by name (for combo
+// cases like TC-T4 where the agent creates a new room and invites into it);
+// otherwise the trigger room (trace.RoomID) is used.
 type memberInvitedMetric struct {
 	agentName string
 	roomName  string // empty = use trace.RoomID
 }
 
-// MemberInvitedMetric creates a metric that passes when the named agent is a
-// current member of the trigger room (trace.RoomID).
+// MemberInvitedMetric creates a metric that passes when an
+// EventAgentJoinedRoom for the named agent was captured in the trigger room
+// (trace.RoomID).
 func MemberInvitedMetric(agentName string) Metric {
 	return &memberInvitedMetric{agentName: agentName}
 }
 
-// MemberInvitedMetricInRoom creates a metric that passes when the named agent
-// is a member of the room identified by roomName (resolved via
-// RoomRepo.FindByName).  Use this when the agent creates a new room and
-// invites members into it (e.g. TC-T4).
+// MemberInvitedMetricInRoom creates a metric that passes when an
+// EventAgentJoinedRoom for the named agent was captured in the room
+// identified by roomName (the room ID is resolved by scanning
+// trace.RoomsCreated for a Name match).  Use this when the agent creates a
+// new room and invites members into it (e.g. TC-T4).
 func MemberInvitedMetricInRoom(agentName, roomName string) Metric {
 	return &memberInvitedMetric{agentName: agentName, roomName: roomName}
 }
@@ -172,43 +173,41 @@ func (m *memberInvitedMetric) Evaluate(trace *EvalTrace) MetricResult {
 			Score:  0,
 		}
 	}
-	ctx := context.Background()
 
 	// Resolve the room to check.
 	roomID := trace.RoomID
 	roomLabel := trace.RoomID
 	if m.roomName != "" {
-		room, err := trace.Deps.RoomRepo.FindByName(ctx, trace.Deps.CorpID, m.roomName)
-		if err != nil {
+		roomID = ""
+		roomLabel = m.roomName
+		for _, r := range trace.RoomsCreated {
+			if r != nil && r.Name == m.roomName {
+				roomID = r.ID
+				break
+			}
+		}
+		if roomID == "" {
 			return MetricResult{
 				Passed: false,
-				Reason: fmt.Sprintf("room %q not found: %v", m.roomName, err),
+				Reason: fmt.Sprintf("no EventRoomCreated for room %q captured — cannot check membership", m.roomName),
 				Score:  0,
 			}
 		}
-		roomID = room.ID
-		roomLabel = m.roomName
 	}
 
-	isMember, err := trace.Deps.RoomRepo.IsMember(ctx, roomID, agentID)
-	if err != nil {
-		return MetricResult{
-			Passed: false,
-			Reason: fmt.Sprintf("check membership for %s: %v", m.agentName, err),
-			Score:  0,
-		}
-	}
-	if !isMember {
-		return MetricResult{
-			Passed: false,
-			Reason: fmt.Sprintf("agent %s (%s) is not a member of room %s", m.agentName, agentID, roomLabel),
-			Score:  0,
+	for _, mem := range trace.MembersJoined {
+		if mem.AgentID == agentID && mem.RoomID == roomID {
+			return MetricResult{
+				Passed: true,
+				Reason: fmt.Sprintf("EventAgentJoinedRoom for %s (%s) in room %s at %s", m.agentName, agentID, roomLabel, mem.At.Format(timeFmt)),
+				Score:  1,
+			}
 		}
 	}
 	return MetricResult{
-		Passed: true,
-		Reason: fmt.Sprintf("agent %s (%s) is a member of room %s", m.agentName, agentID, roomLabel),
-		Score:  1,
+		Passed: false,
+		Reason: fmt.Sprintf("no EventAgentJoinedRoom for %s (%s) in room %s captured during run", m.agentName, agentID, roomLabel),
+		Score:  0,
 	}
 }
 

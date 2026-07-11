@@ -239,41 +239,35 @@ func searchString(s, substr string) bool {
 	return false
 }
 
-// TestMergeAgentMessages_LivePrimaryDedupByID verifies that live-captured
-// messages take priority, snapshot messages fill gaps, and duplicates by ID
-// are removed.  This is the core fix for DSN_35 TC-T3 where the snapshot
-// timing race caused trace.AgentMessages to be empty.
-func TestMergeAgentMessages_LivePrimaryDedupByID(t *testing.T) {
-	// Live has msg-A and msg-B; snapshot has msg-B (dup) and msg-C.
-	// Result should be [A, B, C] — live order preserved, snapshot fills C.
-	live := []*repository.Message{
+// TestDedupMessagesByID_RemovesDuplicates verifies that the live-captured
+// helper deduplicates by message ID and filters nil entries.  This replaces
+// the old mergeAgentMessages tests — capture is now single-source (DSN_35
+// refactor §5).
+func TestDedupMessagesByID_RemovesDuplicates(t *testing.T) {
+	msgs := []*repository.Message{
 		{ID: "msg-A", Content: "hello @Bob", SenderID: "alice"},
 		{ID: "msg-B", Content: "second", SenderID: "alice"},
-	}
-	snapshot := []*repository.Message{
-		{ID: "msg-B", Content: "second (snapshot)", SenderID: "alice"},
-		{ID: "msg-C", Content: "only in snapshot", SenderID: "bob"},
+		{ID: "msg-A", Content: "dup of A", SenderID: "alice"},
 	}
 
-	result := mergeAgentMessages(live, snapshot)
+	result := dedupMessagesByID(msgs)
 
-	if len(result) != 3 {
-		t.Fatalf("expected 3 merged messages, got %d", len(result))
+	if len(result) != 2 {
+		t.Fatalf("expected 2 unique messages, got %d", len(result))
 	}
-	assert.Equal(t, "msg-A", result[0].ID, "live msg-A should be first")
-	assert.Equal(t, "msg-B", result[1].ID, "live msg-B should be second")
-	assert.Equal(t, "second", result[1].Content, "live msg-B content should win over snapshot dup")
-	assert.Equal(t, "msg-C", result[2].ID, "snapshot msg-C should be third")
+	assert.Equal(t, "msg-A", result[0].ID)
+	assert.Equal(t, "hello @Bob", result[0].Content, "first occurrence should win")
+	assert.Equal(t, "msg-B", result[1].ID)
 }
 
-// TestMergeAgentMessages_LiveOnlyNoSnapshot verifies that when the snapshot
-// is empty (the TC-T3 bug scenario), live messages still populate the result.
-func TestMergeAgentMessages_LiveOnlyNoSnapshot(t *testing.T) {
-	live := []*repository.Message{
+// TestDedupMessagesByID_LiveOnly verifies that live-only capture populates
+// the result when no duplicates are present.
+func TestDedupMessagesByID_LiveOnly(t *testing.T) {
+	msgs := []*repository.Message{
 		{ID: "msg-1", Content: "agent reply", SenderID: "alice"},
 	}
 
-	result := mergeAgentMessages(live, nil)
+	result := dedupMessagesByID(msgs)
 
 	if len(result) != 1 {
 		t.Fatalf("expected 1 message from live-only, got %d", len(result))
@@ -281,56 +275,43 @@ func TestMergeAgentMessages_LiveOnlyNoSnapshot(t *testing.T) {
 	assert.Equal(t, "msg-1", result[0].ID)
 }
 
-// TestMergeAgentMessages_SnapshotOnlyNoLive verifies that when no live
-// messages were captured (subscription missed), snapshot still provides data.
-func TestMergeAgentMessages_SnapshotOnlyNoLive(t *testing.T) {
-	snapshot := []*repository.Message{
-		{ID: "msg-1", Content: "from snapshot", SenderID: "bob"},
-	}
-
-	result := mergeAgentMessages(nil, snapshot)
-
-	if len(result) != 1 {
-		t.Fatalf("expected 1 message from snapshot-only, got %d", len(result))
-	}
-	assert.Equal(t, "msg-1", result[0].ID)
-}
-
-// TestMergeAgentMessages_EmptyIDNotDeduped verifies that messages with empty
+// TestDedupMessagesByID_EmptyIDNotDeduped verifies that messages with empty
 // IDs are all kept (no dedup possible when ID is absent).
-func TestMergeAgentMessages_EmptyIDNotDeduped(t *testing.T) {
-	live := []*repository.Message{
+func TestDedupMessagesByID_EmptyIDNotDeduped(t *testing.T) {
+	msgs := []*repository.Message{
 		{ID: "", Content: "no-id-1", SenderID: "alice"},
-	}
-	snapshot := []*repository.Message{
 		{ID: "", Content: "no-id-2", SenderID: "alice"},
 	}
 
-	result := mergeAgentMessages(live, snapshot)
+	result := dedupMessagesByID(msgs)
 
 	if len(result) != 2 {
 		t.Fatalf("expected 2 messages with empty IDs (no dedup), got %d", len(result))
 	}
 }
 
-// TestMergeAgentMessages_NilEntriesFiltered verifies that nil pointers in
-// either slice are safely skipped.
-func TestMergeAgentMessages_NilEntriesFiltered(t *testing.T) {
-	live := []*repository.Message{
+// TestDedupMessagesByID_NilEntriesFiltered verifies that nil pointers are
+// safely skipped.
+func TestDedupMessagesByID_NilEntriesFiltered(t *testing.T) {
+	msgs := []*repository.Message{
 		nil,
 		{ID: "msg-1", Content: "valid", SenderID: "alice"},
 		nil,
 	}
-	snapshot := []*repository.Message{
-		nil,
-		{ID: "msg-2", Content: "valid-snap", SenderID: "bob"},
-	}
 
-	result := mergeAgentMessages(live, snapshot)
+	result := dedupMessagesByID(msgs)
 
-	if len(result) != 2 {
-		t.Fatalf("expected 2 messages after filtering nils, got %d", len(result))
+	if len(result) != 1 {
+		t.Fatalf("expected 1 message after filtering nils, got %d", len(result))
 	}
+	assert.Equal(t, "msg-1", result[0].ID)
+}
+
+// TestDedupMessagesByID_NilOrEmpty verifies that nil/empty input yields an
+// empty (non-nil) slice, not a nil dereference.
+func TestDedupMessagesByID_NilOrEmpty(t *testing.T) {
+	assert.Equal(t, 0, len(dedupMessagesByID(nil)))
+	assert.Equal(t, 0, len(dedupMessagesByID([]*repository.Message{})))
 }
 
 // TestIsAgentInFlight_AllStatuses verifies that the in-flight predicate

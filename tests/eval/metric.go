@@ -13,6 +13,17 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
+// JoinedMember records a single agent-joined-room observation captured live
+// from engine.EventAgentJoinedRoom.  It is the event-driven equivalent of
+// repository.RoomRepo.ListMembers: metric evaluation reads this slice instead
+// of querying the DB, so the assertion layer is fully decoupled from storage
+// (DSN_35 eval architecture refactor).
+type JoinedMember struct {
+	AgentID string // the agent that joined
+	RoomID  string // the room they joined
+	At      time.Time
+}
+
 // CaseCategory classifies an EvalCase into a behavioural dimension.
 type CaseCategory string
 
@@ -25,14 +36,17 @@ const (
 	CategoryDecision CaseCategory = "decision"
 )
 
-// EvalDeps carries the database handles and lookup tables that metrics need
-// to evaluate a trace.  It is populated by the runner and attached to each
-// EvalTrace so that every Metric.Evaluate call can query live state.
+// EvalDeps carries the lookup tables that metrics need to evaluate a trace.
+// It is populated by the runner and attached to each EvalTrace so that every
+// Metric.Evaluate call can resolve names/IDs.
+//
+// DSN_35 eval-architecture refactor: RoomRepo / MessageRepo / DecisionRepo
+// were removed because tool-calling metrics now read trace.RoomsCreated /
+// trace.MembersJoined (captured live from the event bus) instead of querying
+// the DB.  The assertion layer is now fully DB-agnostic — EvalDeps contains
+// only in-memory lookups (AgentRegistry, name→ID map) that mirror production
+// runtime state without touching storage.
 type EvalDeps struct {
-	CorpID        string
-	RoomRepo      *repository.RoomRepo
-	MessageRepo   *repository.MessageRepo
-	DecisionRepo  *repository.DecisionRecordRepo
 	AgentNameToID map[string]string // agent display name -> agent ID
 	Registry      *engine.AgentRegistry
 }
@@ -40,6 +54,12 @@ type EvalDeps struct {
 // EvalTrace records everything observable during a single Case run
 // (Given -> When -> wait -> snapshot).  The runner populates all fields
 // before handing the trace to Metrics for evaluation.
+//
+// DSN_35 refactor: RoomsCreated and MembersJoined are captured live from the
+// engine EventBus (EventRoomCreated / EventAgentJoinedRoom) — they carry the
+// same information the old DB-side-effect queries returned, but with no
+// storage dependency.  Metrics read only these fields; they never touch the
+// underlying SQLite/SQL handle.
 type EvalTrace struct {
 	RoomID         string
 	StartTime      time.Time // when this run started (for side-effect diffing)
@@ -50,9 +70,19 @@ type EvalTrace struct {
 	MentionEvents  []engine.Event
 	RoomSnapshot   *repository.ChatRoom
 	Members        []*repository.RoomMember
-	Duration       time.Duration
-	Error          error // timeout / provider error
-	Deps           *EvalDeps
+	// RoomsCreated is the live-captured list of rooms created during this
+	// run (subscribed to engine.EventRoomCreated).  Used by
+	// RoomExistsMetric / ToolCalledMetric("corpit_create_room") instead of
+	// RoomRepo.ListActiveRooms.
+	RoomsCreated []*repository.ChatRoom
+	// MembersJoined is the live-captured list of agent-joined events fired
+	// during this run (subscribed to engine.EventAgentJoinedRoom).  Used by
+	// MemberInvitedMetric / ToolCalledMetric("corpit_invite_agent") instead
+	// of RoomRepo.ListMembers / IsMember.
+	MembersJoined []JoinedMember
+	Duration      time.Duration
+	Error         error // timeout / provider error
+	Deps          *EvalDeps
 }
 
 // ToolCallRecord records a single MCP tool invocation.

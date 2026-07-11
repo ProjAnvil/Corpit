@@ -58,6 +58,7 @@ func SetupEvalEnv(t *testing.T, cfg *EvalConfig) *EvalEnv {
 			ProviderConfigJSON: "{}",
 			ProviderModel:      model,
 			Partner:            partner,
+			EnableMCP:          true,
 		}),
 	}
 

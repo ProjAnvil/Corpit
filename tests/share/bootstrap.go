@@ -15,6 +15,7 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/mcp"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
@@ -63,6 +64,15 @@ type BootstrapOptions struct {
 	// JSON so that engine.bootAgent can read it and set opts.Partner.
 	// Empty string means no "partner" key is written (backward compatible).
 	Partner string
+
+	// EnableMCP controls whether the MCP tool bridge is wired onto the
+	// engine before StartWithCorpID boots agents.  When true,
+	// eng.SetMCPBridge(mcp.NewServer(eng)) is called so agents receive the
+	// production corpit_* MCP tool set (including name-aware tools like
+	// corpit_invite_agent).  When false (default), the MCP bridge is nil
+	// and agents fall back to legacy built-in tools — preserving the
+	// existing behavior for e2e suites that use mock providers.
+	EnableMCP bool
 }
 
 // SetupEngineEnv creates a fully-initialized test environment with
@@ -132,6 +142,14 @@ func SetupEngineEnv(t TestingT, opts BootstrapOptions) *EngineEnv {
 	cfg := config.DefaultConfig()
 	eng := engine.NewEngine(cfg, globalDB.DB, corpDB.DB)
 	eng.WorkspaceManager = engine.NewWorkspaceManager(filepath.Join(tmpDir, "corps"))
+
+	// Wire the MCP tool bridge so bootAgent installs the production
+	// corpit_* tool set (superset of legacy tools, includes name-aware
+	// variants like corpit_invite_agent).  Must be set before
+	// StartWithCorpID because that is when bootAgent reads e.mcpBridge.
+	if opts.EnableMCP {
+		eng.SetMCPBridge(mcp.NewServer(eng))
+	}
 
 	// Register provider factory if provided.
 	if opts.ProviderFactory != nil {

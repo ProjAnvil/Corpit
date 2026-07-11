@@ -400,11 +400,16 @@ func (s *Server) requireMembership(ctx context.Context, roomID, agentID string) 
 }
 
 // resolveAgentID resolves an agent_id from either an explicit ID or a name query.
-// If agent_id is provided, it is returned directly.
+// If agent_id is provided, it is validated for existence first; a hallucinated
+// or stale ID surfaces as a clear "not found" error instead of a FOREIGN KEY
+// constraint failure deep in the persistence layer.
 // If agent_name is provided, it searches for matching agents and returns the ID
 // if exactly one match is found.
 func (s *Server) resolveAgentID(ctx context.Context, sess *Session, agentID, agentName string) (string, error) {
 	if agentID != "" {
+		if _, err := s.engine.OrgManager.GetAgent(ctx, agentID); err != nil {
+			return "", fmt.Errorf("agent_id %q not found", agentID)
+		}
 		return agentID, nil
 	}
 	if agentName == "" {

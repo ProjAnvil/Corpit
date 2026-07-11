@@ -185,6 +185,14 @@ func (m *ChatRoomManager) InviteToRoom(ctx context.Context, roomID, agentID, inv
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// Validate that the target agent exists before proceeding. A hallucinated
+	// or stale agent_id would otherwise reach AddMember and surface as an
+	// opaque FOREIGN KEY constraint failure. This check covers both the MCP
+	// server path (tools_chat.go) and the legacy engine tool path (tools.go).
+	if _, err := m.agentRepo.GetByID(ctx, agentID); err != nil {
+		return fmt.Errorf("agent_id %q not found", agentID)
+	}
+
 	isMember, err := m.roomRepo.IsMember(ctx, roomID, agentID)
 	if err != nil {
 		return fmt.Errorf("check membership: %w", err)

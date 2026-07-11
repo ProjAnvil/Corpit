@@ -13,6 +13,12 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/provider"
 )
 
+// defaultSettleDelay is the default quiet period waitForAgentActivity waits
+// after the last DB activity before considering the agent turn finished.
+// 45s covers the slowest observed LLM generation time (DeepSeek ~22s) with a
+// wide margin.  See EVAL_SETTLE_DELAY env var to override.
+const defaultSettleDelay = 45 * time.Second
+
 // EvalConfig holds all configuration read from the .env file.
 type EvalConfig struct {
 	// Global toggle — suite is SKIP'd unless this is "true".
@@ -35,6 +41,13 @@ type EvalConfig struct {
 	PassThreshold float64
 	TurnTimeout   time.Duration
 	ReportDir     string
+
+	// SettleDelay is the quiet period waitForAgentActivity waits after the
+	// last DB activity before considering the agent turn finished.  It is a
+	// safety net on top of the in-flight status check (see runner.go
+	// anyAgentInFlight).  Default 45s covers the slowest observed LLM
+	// generation (DeepSeek ~22s); override via EVAL_SETTLE_DELAY.
+	SettleDelay time.Duration
 
 	// .env file path (for diagnostics).
 	envPath string
@@ -70,6 +83,7 @@ func LoadEvalConfig() (*EvalConfig, error) {
 		Repeats:        5,
 		PassThreshold:  0.8,
 		TurnTimeout:    180 * time.Second,
+		SettleDelay:    defaultSettleDelay,
 		ReportDir:      filepath.Join("tests", "eval", "report"),
 	}
 
@@ -78,13 +92,54 @@ func LoadEvalConfig() (*EvalConfig, error) {
 	if envPath == "" {
 		// No .env file found — check environment variables as fallback.
 		cfg.loadFromEnv()
+		cfg.resolveReportDir()
 		return cfg, nil
 	}
 
 	if err := cfg.loadFromFile(envPath); err != nil {
 		return nil, err
 	}
+	cfg.resolveReportDir()
 	return cfg, nil
+}
+
+// resolveReportDir converts ReportDir to an absolute path.  If ReportDir is
+// already absolute (e.g. from EVAL_REPORT_DIR) it is used as-is.  If it is
+// relative (e.g. the default "tests/eval/report") it is resolved relative to
+// the repository root, not the test CWD.  This prevents the double-nesting
+// bug where reports end up in tests/eval/tests/eval/report/ when go test
+// runs from tests/eval/ (DSN_35 Bug #4).
+func (c *EvalConfig) resolveReportDir() {
+	if c.ReportDir == "" {
+		return
+	}
+	if filepath.IsAbs(c.ReportDir) {
+		return
+	}
+	root := findRepoRoot()
+	if root == "" {
+		return // can't determine repo root — leave as-is
+	}
+	c.ReportDir = filepath.Join(root, c.ReportDir)
+}
+
+// findRepoRoot locates the repository root by walking up from the current
+// working directory to the nearest directory containing go.mod.
+func findRepoRoot() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 // findEnvFile locates the .env file by walking up from the current working
@@ -181,6 +236,11 @@ func (c *EvalConfig) applyValues(kv map[string]string) {
 	if v := kv["EVAL_TURN_TIMEOUT"]; v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			c.TurnTimeout = d
+		}
+	}
+	if v := kv["EVAL_SETTLE_DELAY"]; v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			c.SettleDelay = d
 		}
 	}
 	if v := kv["EVAL_REPORT_DIR"]; v != "" {

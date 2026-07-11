@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/engine"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
@@ -24,9 +25,10 @@ import (
 
 // MetricRunResult records a single metric's evaluation of a single repeat.
 type MetricRunResult struct {
-	Passed bool    `json:"passed"`
-	Reason string  `json:"reason"`
-	Score  float64 `json:"score"`
+	Passed        bool     `json:"passed"`
+	Reason        string   `json:"reason"`
+	Score         float64  `json:"score"`
+	AgentMessages []string `json:"agent_messages,omitempty"`
 }
 
 // MetricReport aggregates a metric's results across all repeats.
@@ -128,6 +130,7 @@ func (r *Runner) runCase(parentCtx context.Context, ec EvalCase) CaseReport {
 	for i := 0; i < ec.Repeats; i++ {
 		r.logger.Info("repeat", "case", ec.Name, "run", i+1, "of", ec.Repeats)
 		trace := r.runSingleRepeat(parentCtx, ec, i)
+		agentMsgs := extractAgentMessages(trace)
 
 		metrics := ec.Then(i)
 		for _, m := range metrics {
@@ -136,9 +139,10 @@ func (r *Runner) runCase(parentCtx context.Context, ec EvalCase) CaseReport {
 				metricOrder = append(metricOrder, m.Name())
 			}
 			metricRuns[m.Name()] = append(metricRuns[m.Name()], MetricRunResult{
-				Passed: result.Passed,
-				Reason: result.Reason,
-				Score:  result.Score,
+				Passed:        result.Passed,
+				Reason:        result.Reason,
+				Score:         result.Score,
+				AgentMessages: agentMsgs,
 			})
 		}
 	}
@@ -287,12 +291,79 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	return trace
 }
 
+// inFlightStatuses defines which agent statuses indicate an in-flight turn.
+// During these states the agent is actively processing (LLM generation,
+// composing a message, or working on a task) and waitForAgentActivity must
+// NOT settle — settling would cause StopConversation to cancel the scheduler
+// context and abort the in-progress LLM call ("error reading response body:
+// context canceled").
+//
+// Idle and Offline are excluded: Idle means the agent finished its turn;
+// Offline means the agent was never started (no in-flight work possible).
+var inFlightStatuses = map[agent.AgentStatus]bool{
+	agent.StatusThinking:  true,
+	agent.StatusSpeaking:  true,
+	agent.StatusWorking:   true,
+	agent.StatusReporting: true,
+}
+
+// isAgentInFlight returns true if the agent status indicates active work
+// (LLM call in progress, message being composed, etc.).  This is the primary
+// signal that prevents waitForAgentActivity from prematurely settling during
+// long LLM generation times.
+func isAgentInFlight(status agent.AgentStatus) bool {
+	return inFlightStatuses[status]
+}
+
+// anyAgentInFlight returns true if any agent in the room has a non-idle
+// status, indicating an in-flight LLM turn.  This queries the AgentRegistry
+// (a live, read-only view of every agent Runtime's atomic status field) and
+// the ChatRoomManager's member list — both are production-safe read paths
+// with no side effects.
+//
+// When any agent is in-flight, waitForAgentActivity keeps polling instead of
+// settling, ensuring the LLM call completes before StopConversation cancels
+// the scheduler context.  This fixes the root cause of "context canceled"
+// errors during DeepSeek's 12-22s generation windows where DB activity is
+// absent for the entire duration.
+func (r *Runner) anyAgentInFlight(ctx context.Context, roomID string) bool {
+	members, err := r.env.Engine.ChatRoomManager.ListMembers(ctx, roomID)
+	if err != nil {
+		// Can't determine room membership — don't block settling.  The
+		// settle-delay + DB-activity heuristic remains as a fallback.
+		return false
+	}
+	for _, m := range members {
+		rt, ok := r.env.Engine.AgentRegistry.Get(m.AgentID)
+		if !ok {
+			continue
+		}
+		if isAgentInFlight(rt.GetStatus()) {
+			r.logger.Debug("agent in-flight, deferring settle",
+				"agent_id", m.AgentID, "status", rt.GetStatus())
+			return true
+		}
+	}
+	return false
+}
+
 // waitForAgentActivity polls for agent responses until the context is
-// cancelled (timeout) or a quiet period elapses after the first response.
+// cancelled (timeout) or both conditions are met:
+//  1. A quiet period (settleDelay) has elapsed since the last DB activity.
+//  2. No agent in the room has an in-flight status (Thinking/Speaking/etc.).
+//
+// The in-flight check is the primary guard against prematurely canceling
+// long-running LLM calls.  The settle delay is a secondary safety net for
+// any window the status check might miss (e.g. coordinator posting a message
+// after the agent goes idle).
 func (r *Runner) waitForAgentActivity(ctx context.Context, roomID string, startTime time.Time) {
+	settleDelay := r.cfg.SettleDelay
+	if settleDelay <= 0 {
+		settleDelay = defaultSettleDelay
+	}
+
 	const (
 		pollInterval = 2 * time.Second
-		settleDelay  = 15 * time.Second // wait this long after last activity
 		minWait      = 10 * time.Second // minimum wait even if no activity
 	)
 
@@ -329,9 +400,17 @@ func (r *Runner) waitForAgentActivity(ctx context.Context, roomID string, startT
 				}
 			}
 
-			// If we've passed the minimum wait and the settle delay has
-			// elapsed since the last activity, return.
-			if time.Now().After(minWaitDeadline) && time.Since(lastActivity) > settleDelay {
+			// Settle only when ALL of:
+			//   - minimum wait has passed (avoid premature exit before
+			//     the agent even starts thinking),
+			//   - settle delay elapsed since last DB activity,
+			//   - no agent is in-flight (LLM call still running).
+			// The in-flight check is the key fix: it prevents settling
+			// during the 12-22s LLM generation window where DB activity
+			// is absent but the agent is actively working.
+			if time.Now().After(minWaitDeadline) &&
+				time.Since(lastActivity) > settleDelay &&
+				!r.anyAgentInFlight(ctx, roomID) {
 				return
 			}
 		}
@@ -378,11 +457,53 @@ func (r *Runner) snapshotTrace(ctx context.Context, trace *EvalTrace, roomID str
 // Report Generation
 // =====================================================================
 
+// maxAgentMessagesPerRun caps the number of agent messages captured per
+// repeat to control report volume (DSN_35 report-diagnostics).
+const maxAgentMessagesPerRun = 5
+
+// maxAgentMessageChars truncates each agent message's content to this many
+// runes (characters) to keep reports compact while preserving enough context
+// for diagnosing agent behaviour gaps.
+const maxAgentMessageChars = 500
+
+// extractAgentMessages collects agent message content from the trace for
+// diagnostic reporting.  Each message's content is truncated to
+// maxAgentMessageChars runes, and at most maxAgentMessagesPerRun messages
+// are kept.  Returns nil when the trace has no agent messages.
+func extractAgentMessages(trace *EvalTrace) []string {
+	if trace == nil || len(trace.AgentMessages) == 0 {
+		return nil
+	}
+	msgs := trace.AgentMessages
+	if len(msgs) > maxAgentMessagesPerRun {
+		msgs = msgs[:maxAgentMessagesPerRun]
+	}
+	result := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		result = append(result, truncateRunes(m.Content, maxAgentMessageChars))
+	}
+	return result
+}
+
+// truncateRunes returns the first maxChars runes of s, appending "..." if
+// truncation occurred.  Uses rune-based truncation for correct handling of
+// multi-byte text (e.g. Chinese).
+func truncateRunes(s string, maxChars int) string {
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return s
+	}
+	return string(runes[:maxChars]) + "..."
+}
+
 // writeReports writes JSON and Markdown reports to cfg.ReportDir.
 func (r *Runner) writeReports(report *SuiteReport) {
 	dir := r.cfg.ReportDir
 	if dir == "" {
-		dir = filepath.Join("tests", "eval", "report")
+		// Fallback for configs not created via LoadEvalConfig — resolve
+		// relative to repo root to avoid the CWD double-nesting bug.
+		root := findRepoRoot()
+		dir = filepath.Join(root, "tests", "eval", "report")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		r.logger.Error("create report dir", "dir", dir, "error", err)
@@ -484,6 +605,33 @@ func (r *Runner) writeMarkdownReport(path string, report *SuiteReport) {
 		if hasFailures {
 			b.WriteString("\n</details>\n")
 		}
+
+		// Show agent messages per run (diagnostic — helps answer "agent
+		// said it would do X but didn't call the tool, or said nothing?").
+		if len(cr.Metrics) > 0 {
+			runs := cr.Metrics[0].Runs
+			hasAgentMsgs := false
+			for _, run := range runs {
+				if len(run.AgentMessages) > 0 {
+					hasAgentMsgs = true
+					break
+				}
+			}
+			if hasAgentMsgs {
+				b.WriteString("\n<details><summary>Agent messages</summary>\n\n")
+				for runIdx, run := range runs {
+					if len(run.AgentMessages) == 0 {
+						continue
+					}
+					b.WriteString(fmt.Sprintf("**Run %d:**\n\n", runIdx+1))
+					for _, msg := range run.AgentMessages {
+						b.WriteString(fmt.Sprintf("> %s\n\n", msg))
+					}
+				}
+				b.WriteString("</details>\n")
+			}
+		}
+
 		b.WriteString("\n")
 	}
 

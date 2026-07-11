@@ -93,6 +93,7 @@ DeepEval / Braintrust SDK 是 pytest 原生生态，与本项目 Go 栈不符，
 | HC5 | **安全** | `.env` 已 gitignored（`.gitignore` 含 `.env`/`.env.*` + `!.env.example`）；`.env.example` 只放占位符。 |
 | HC6 | **provider 别名** | claude provider model 必须用 `sonnet`/`opus`/`haiku` 别名（见 §5.3）。 |
 | HC7 | **live 端到端** | 真实 provider 必须实跑（mock 抓不到 baseURL/路径 bug）；离线回退给 SKIP。 |
+| HC8 | **生产工具面保真度（MCP）**（实施期习得） | eval bootstrap 必须接 MCP server（`eng.SetMCPBridge(mcp.NewServer(eng))`，经 `BootstrapOptions.EnableMCP=true`），让 agent 拿到生产的 `corpit_*` 工具，**不能只给 legacy `CreateChatRoomTools`**。否则工具面残缺会制造假信号——实测：只给 legacy 时，`invite_to_room` 只收 `agent_id`（无 name 解析）、agent 不知同事 ULID → invite 必败，会被误判为"agent 不会 invite"（实为 eval 缺陷）。接 MCP 后 4/8→7/8，invite 按名成功。 |
 
 ---
 

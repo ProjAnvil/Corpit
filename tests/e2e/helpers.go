@@ -9,24 +9,16 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/ProjAnvil/Corpit/tests/share"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // WaitForCondition polls until the condition is true or the timeout elapses.
-// It fails the test if the condition is not met within the timeout.
+// It delegates to share.WaitForCondition for reuse across test suites.
 func WaitForCondition(t *testing.T, timeout time.Duration, poll time.Duration, condition func() bool, msg string) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if condition() {
-			return
-		}
-		time.Sleep(poll)
-	}
-	if !condition() {
-		t.Fatalf("condition not met within %s: %s", timeout, msg)
-	}
+	share.WaitForCondition(t, timeout, poll, condition, msg)
 }
 
 // WaitForMessages waits for a room to have at least minCount messages and returns them.

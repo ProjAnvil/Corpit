@@ -1,0 +1,80 @@
+//go:build eval
+
+package eval
+
+import (
+	"testing"
+
+	"github.com/ProjAnvil/Corpit/internal/provider"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/ProjAnvil/Corpit/tests/share"
+)
+
+// EvalEnv wraps a full engine environment for eval testing.  It embeds
+// share.EngineEnv for the common bootstrap and adds eval-specific
+// dependencies (EvalDeps) that metrics use for DB assertions.
+//
+// HC1 Compliance: this environment does NOT inject or override the system
+// prompt.  share.SetupEngineEnv calls eng.StartWithCorpID which boots each
+// agent through the production engine.bootAgent -> PromptBuilder.Build()
+// five-layer path.  The eval harness only controls initial context (rooms,
+// members) and trigger messages — the prompt is identical to production.
+type EvalEnv struct {
+	*share.EngineEnv
+	Deps *EvalDeps
+}
+
+// SetupEvalEnv creates a fully-initialized eval test environment with real
+// provider injection.  The provider factory is built from the .env config
+// and registered via share.SetupEngineEnv.
+//
+// HC1: no system prompt injection occurs — the BootstrapOptions struct has
+// no SystemPrompt field, and share.SetupEngineEnv boots agents through the
+// production path.
+func SetupEvalEnv(t *testing.T, cfg *EvalConfig) *EvalEnv {
+	t.Helper()
+
+	// Resolve the global provider config.  Per-agent overrides are handled
+	// by the agent config in seedData (via ProviderName/ProviderModel in
+	// BootstrapOptions).  v1 uses a single global provider — per-agent
+	// overrides require multi-provider registration which is phase 2 (Q4).
+	prov, model, apiKey, baseURL, partner := cfg.ResolveAgentProvider("")
+
+	// Inject API key into process env so provider constructors pick it up
+	// via their env-var fallback chain (DSN_35 §5.3).
+	SetProviderEnvVars(prov, apiKey, baseURL)
+
+	// Build a standalone provider registry with all built-in providers.
+	// This is independent of the engine's registry but contains the same
+	// factories (NewClaudeProvider, NewOpenAIProvider, etc.).
+	registry := provider.NewRegistry(nil)
+
+	factory := makeProviderFactory(registry, prov, model, apiKey, baseURL)
+
+	env := &EvalEnv{
+		EngineEnv: share.SetupEngineEnv(t, share.BootstrapOptions{
+			ProviderFactory:    factory,
+			ProviderName:       prov,
+			ProviderConfigJSON: "{}",
+			ProviderModel:      model,
+			Partner:            partner,
+		}),
+	}
+
+	// Build EvalDeps for metric evaluation.
+	nameToID := make(map[string]string, len(env.Agents))
+	for name, agent := range env.Agents {
+		nameToID[name] = agent.ID
+	}
+
+	env.Deps = &EvalDeps{
+		CorpID:        env.CorpID,
+		RoomRepo:      repository.NewRoomRepo(env.DB),
+		MessageRepo:   repository.NewMessageRepo(env.DB),
+		DecisionRepo:  repository.NewDecisionRecordRepo(env.DB),
+		AgentNameToID: nameToID,
+		Registry:      env.Engine.AgentRegistry,
+	}
+
+	return env
+}

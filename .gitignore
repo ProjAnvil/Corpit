@@ -52,3 +52,9 @@ web/.turbo/
 
 # Integration test data (generated at runtime)
 tests/integration/testdata/
+
+# Eval suite report output (DSN_35)
+tests/eval/report/
+# DSN_35 eval generated reports (any path — ReportDir is CWD-relative)
+**/eval_report.json
+**/eval_report.md

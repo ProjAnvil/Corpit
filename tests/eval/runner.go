@@ -1,0 +1,510 @@
+//go:build eval
+
+package eval
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+)
+
+// =====================================================================
+// Report Types
+// =====================================================================
+
+// MetricRunResult records a single metric's evaluation of a single repeat.
+type MetricRunResult struct {
+	Passed bool    `json:"passed"`
+	Reason string  `json:"reason"`
+	Score  float64 `json:"score"`
+}
+
+// MetricReport aggregates a metric's results across all repeats.
+type MetricReport struct {
+	Name     string            `json:"name"`
+	Passes   int               `json:"passes"`
+	Total    int               `json:"total"`
+	PassRate float64           `json:"pass_rate"`
+	Result   string            `json:"result"` // PASS | FAIL
+	Runs     []MetricRunResult `json:"runs"`
+}
+
+// CaseReport aggregates a case's metric results.
+type CaseReport struct {
+	Name      string         `json:"name"`
+	Category  CaseCategory   `json:"category"`
+	Repeats   int            `json:"repeats"`
+	Threshold float64        `json:"threshold"`
+	Metrics   []MetricReport `json:"metrics"`
+	Result    string         `json:"result"` // PASS | FAIL
+}
+
+// SuiteReport is the top-level report.
+type SuiteReport struct {
+	Suite     string       `json:"suite"`
+	Timestamp string       `json:"timestamp"`
+	Provider  string       `json:"provider"`
+	Model     string       `json:"model"`
+	Cases     []CaseReport `json:"cases"`
+	Summary   SuiteSummary `json:"summary"`
+}
+
+// SuiteSummary is the aggregate pass/fail count.
+type SuiteSummary struct {
+	TotalCases int `json:"total_cases"`
+	Passed     int `json:"passed"`
+	Failed     int `json:"failed"`
+	Skipped    int `json:"skipped"`
+}
+
+// =====================================================================
+// Runner
+// =====================================================================
+
+// Runner executes eval cases against a shared engine environment and
+// generates JSON + Markdown reports.
+type Runner struct {
+	cfg    *EvalConfig
+	env    *EvalEnv
+	cases  []EvalCase
+	logger *slog.Logger
+}
+
+// NewRunner creates a Runner for the given cases.
+func NewRunner(cfg *EvalConfig, env *EvalEnv, cases []EvalCase) *Runner {
+	return &Runner{
+		cfg:    cfg,
+		env:    env,
+		cases:  cases,
+		logger: slog.With("component", "eval-runner"),
+	}
+}
+
+// Run executes all cases and writes reports to cfg.ReportDir.
+// Returns the SuiteReport.
+func (r *Runner) Run(ctx context.Context) *SuiteReport {
+	prov, model, _, _, _ := r.cfg.ResolveAgentProvider("")
+
+	report := &SuiteReport{
+		Suite:     "DSN_35 Agent Eval",
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Provider:  prov,
+		Model:     model,
+	}
+
+	for _, ec := range r.cases {
+		caseRpt := r.runCase(ctx, ec)
+		report.Cases = append(report.Cases, caseRpt)
+		report.Summary.TotalCases++
+		if caseRpt.Result == "PASS" {
+			report.Summary.Passed++
+		} else {
+			report.Summary.Failed++
+		}
+	}
+
+	r.writeReports(report)
+	return report
+}
+
+// runCase runs all repeats of a single case and returns the aggregated report.
+func (r *Runner) runCase(parentCtx context.Context, ec EvalCase) CaseReport {
+	r.logger.Info("running case", "name", ec.Name, "repeats", ec.Repeats)
+
+	// Collect per-metric run results: metricName -> []MetricRunResult
+	metricRuns := make(map[string][]MetricRunResult)
+	metricOrder := []string{} // preserve metric name order from first run
+
+	for i := 0; i < ec.Repeats; i++ {
+		r.logger.Info("repeat", "case", ec.Name, "run", i+1, "of", ec.Repeats)
+		trace := r.runSingleRepeat(parentCtx, ec, i)
+
+		metrics := ec.Then(i)
+		for _, m := range metrics {
+			result := m.Evaluate(trace)
+			if _, exists := metricRuns[m.Name()]; !exists {
+				metricOrder = append(metricOrder, m.Name())
+			}
+			metricRuns[m.Name()] = append(metricRuns[m.Name()], MetricRunResult{
+				Passed: result.Passed,
+				Reason: result.Reason,
+				Score:  result.Score,
+			})
+		}
+	}
+
+	// Build metric reports in order.
+	var metricReports []MetricReport
+	allPass := true
+	for _, name := range metricOrder {
+		runs := metricRuns[name]
+		passes := 0
+		for _, run := range runs {
+			if run.Passed {
+				passes++
+			}
+		}
+		passRate := float64(passes) / float64(len(runs))
+		result := "FAIL"
+		if passRate >= ec.Threshold {
+			result = "PASS"
+		} else {
+			allPass = false
+		}
+		metricReports = append(metricReports, MetricReport{
+			Name:     name,
+			Passes:   passes,
+			Total:    len(runs),
+			PassRate: passRate,
+			Result:   result,
+			Runs:     runs,
+		})
+	}
+
+	caseResult := "FAIL"
+	if allPass {
+		caseResult = "PASS"
+	}
+
+	r.logger.Info("case complete", "name", ec.Name, "result", caseResult)
+
+	return CaseReport{
+		Name:      ec.Name,
+		Category:  ec.Category,
+		Repeats:   ec.Repeats,
+		Threshold: ec.Threshold,
+		Metrics:   metricReports,
+		Result:    caseResult,
+	}
+}
+
+// runSingleRepeat executes one repeat of a case and returns the collected trace.
+func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx int) *EvalTrace {
+	timeout := ec.Timeout
+	if timeout <= 0 {
+		timeout = 180 * time.Second
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
+	defer cancel()
+
+	startTime := time.Now()
+	trace := &EvalTrace{
+		StartTime: startTime,
+		Deps:      r.env.Deps,
+	}
+
+	// ── Subscribe to EventBus for mention + participation events ──
+
+	var mu sync.Mutex
+	var mentionEvents []engine.Event
+	var decisions []*repository.DecisionRecord
+
+	mentionSub := r.env.Engine.EventBus.Subscribe(engine.EventAgentMentioned, func(evt engine.Event) {
+		mu.Lock()
+		mentionEvents = append(mentionEvents, evt)
+		mu.Unlock()
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(mentionSub)
+
+	participationSub := r.env.Engine.EventBus.Subscribe(engine.EventParticipation, func(evt engine.Event) {
+		if rec, ok := evt.Data.(*repository.DecisionRecord); ok {
+			mu.Lock()
+			decisions = append(decisions, rec)
+			mu.Unlock()
+		}
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(participationSub)
+
+	// ── Given: set up initial context ──
+
+	roomID, err := ec.Given(ctx, r.env, runIdx)
+	if err != nil {
+		trace.Error = fmt.Errorf("given: %w", err)
+		trace.Duration = time.Since(startTime)
+		return trace
+	}
+	trace.RoomID = roomID
+
+	// ── Start AutoConversation scheduler ──
+
+	acCfg := engine.DefaultAutoChatConfig()
+	acCfg.MaxTurns = 20
+	acCfg.ThinkTimeout = timeout
+	acCfg.IdleTimeout = 5 * time.Minute
+	acCfg.StreamOutput = false
+	acCfg.DegradationMode = engine.DegradeFull
+	acCfg.MentionMode = engine.MentionModeExclusive
+	r.env.Engine.StartAutoConversation(ctx, roomID, acCfg)
+
+	// ── When: send trigger message ──
+
+	_, err = ec.When(ctx, r.env, roomID, runIdx)
+	if err != nil {
+		r.env.Engine.StopConversation(roomID)
+		trace.Error = fmt.Errorf("when: %w", err)
+		trace.Duration = time.Since(startTime)
+		return trace
+	}
+
+	// ── Wait for agent activity ──
+
+	r.waitForAgentActivity(ctx, roomID, startTime)
+
+	// ── Stop scheduler ──
+
+	r.env.Engine.StopConversation(roomID)
+
+	// ── Snapshot ──
+
+	r.snapshotTrace(ctx, trace, roomID, startTime)
+
+	// ── Copy collected events into trace ──
+
+	mu.Lock()
+	trace.MentionEvents = mentionEvents
+	trace.Decisions = decisions
+	mu.Unlock()
+
+	trace.Duration = time.Since(startTime)
+
+	// ── Handle context timeout ──
+
+	if ctx.Err() != nil {
+		trace.Error = ctx.Err()
+	}
+
+	return trace
+}
+
+// waitForAgentActivity polls for agent responses until the context is
+// cancelled (timeout) or a quiet period elapses after the first response.
+func (r *Runner) waitForAgentActivity(ctx context.Context, roomID string, startTime time.Time) {
+	const (
+		pollInterval = 2 * time.Second
+		settleDelay  = 15 * time.Second // wait this long after last activity
+		minWait      = 10 * time.Second // minimum wait even if no activity
+	)
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	lastActivity := startTime
+	minWaitDeadline := startTime.Add(minWait)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			// Check for agent messages.
+			msgs, err := r.env.Engine.ChatRoomManager.GetMessages(ctx, roomID, 50)
+			if err == nil {
+				for _, m := range msgs {
+					if m.SenderID != "human" && m.SenderID != "system" {
+						if m.CreatedAt.After(lastActivity) {
+							lastActivity = time.Now()
+						}
+					}
+				}
+			}
+
+			// Also check for decision records (perception ran).
+			records, err := r.env.Deps.DecisionRepo.ListByRoom(ctx, roomID, 20)
+			if err == nil {
+				for _, rec := range records {
+					if rec.CreatedAt.After(lastActivity) {
+						lastActivity = time.Now()
+					}
+				}
+			}
+
+			// If we've passed the minimum wait and the settle delay has
+			// elapsed since the last activity, return.
+			if time.Now().After(minWaitDeadline) && time.Since(lastActivity) > settleDelay {
+				return
+			}
+		}
+	}
+}
+
+// snapshotTrace populates the trace with the final DB state.
+func (r *Runner) snapshotTrace(ctx context.Context, trace *EvalTrace, roomID string, startTime time.Time) {
+	// Room snapshot.
+	if room, err := r.env.Engine.ChatRoomManager.GetRoom(ctx, roomID); err == nil {
+		trace.RoomSnapshot = room
+	}
+
+	// Members.
+	if members, err := r.env.Engine.ChatRoomManager.ListMembers(ctx, roomID); err == nil {
+		trace.Members = members
+	}
+
+	// Agent messages (non-system, non-human, created during this run).
+	msgs, err := r.env.Engine.ChatRoomManager.GetMessages(ctx, roomID, 100)
+	if err == nil {
+		for _, m := range msgs {
+			if m.SenderID == "human" || m.SenderID == "system" {
+				continue
+			}
+			if m.CreatedAt.After(startTime.Add(-1 * time.Second)) {
+				trace.AgentMessages = append(trace.AgentMessages, m)
+			}
+		}
+	}
+
+	// Trigger message (last human message before agent messages).
+	if msgs != nil {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].SenderID == "human" {
+				trace.TriggerMessage = msgs[i]
+				break
+			}
+		}
+	}
+}
+
+// =====================================================================
+// Report Generation
+// =====================================================================
+
+// writeReports writes JSON and Markdown reports to cfg.ReportDir.
+func (r *Runner) writeReports(report *SuiteReport) {
+	dir := r.cfg.ReportDir
+	if dir == "" {
+		dir = filepath.Join("tests", "eval", "report")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		r.logger.Error("create report dir", "dir", dir, "error", err)
+		return
+	}
+
+	// JSON report.
+	jsonPath := filepath.Join(dir, "eval_report.json")
+	r.writeJSONReport(jsonPath, report)
+
+	// Markdown report.
+	mdPath := filepath.Join(dir, "eval_report.md")
+	r.writeMarkdownReport(mdPath, report)
+
+	r.logger.Info("reports written", "json", jsonPath, "markdown", mdPath)
+}
+
+func (r *Runner) writeJSONReport(path string, report *SuiteReport) {
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		r.logger.Error("marshal json report", "error", err)
+		return
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		r.logger.Error("write json report", "path", path, "error", err)
+	}
+}
+
+func (r *Runner) writeMarkdownReport(path string, report *SuiteReport) {
+	var b strings.Builder
+
+	b.WriteString(fmt.Sprintf("# %s\n\n", report.Suite))
+	b.WriteString(fmt.Sprintf("- **Timestamp**: %s\n", report.Timestamp))
+	b.WriteString(fmt.Sprintf("- **Provider**: %s\n", report.Provider))
+	b.WriteString(fmt.Sprintf("- **Model**: %s\n", report.Model))
+	b.WriteString(fmt.Sprintf("- **Summary**: %d/%d passed, %d failed\n\n",
+		report.Summary.Passed, report.Summary.TotalCases, report.Summary.Failed))
+
+	// Case x Metric matrix.
+	b.WriteString("## Case x Metric Matrix\n\n")
+	b.WriteString("| Case | Category | Result |")
+	// Collect all unique metric names.
+	metricNames := r.collectMetricNames(report)
+	for _, mn := range metricNames {
+		b.WriteString(fmt.Sprintf(" %s |", mn))
+	}
+	b.WriteString("\n|")
+	for range metricNames {
+		b.WriteString(" --- |")
+	}
+	b.WriteString("\n")
+
+	for _, cr := range report.Cases {
+		b.WriteString(fmt.Sprintf("| %s | %s | **%s** |", cr.Name, cr.Category, cr.Result))
+		metricMap := make(map[string]MetricReport, len(cr.Metrics))
+		for _, mr := range cr.Metrics {
+			metricMap[mr.Name] = mr
+		}
+		for _, mn := range metricNames {
+			if mr, exists := metricMap[mn]; exists {
+				b.WriteString(fmt.Sprintf(" %s (%.0f%%) |", mr.Result, mr.PassRate*100))
+			} else {
+				b.WriteString(" — |")
+			}
+		}
+		b.WriteString("\n")
+	}
+
+	// Detailed per-case sections.
+	b.WriteString("\n## Detailed Results\n\n")
+	for _, cr := range report.Cases {
+		b.WriteString(fmt.Sprintf("### %s (%s) — **%s**\n\n", cr.Name, cr.Category, cr.Result))
+		b.WriteString(fmt.Sprintf("Threshold: %.0f%%  |  Repeats: %d\n\n", cr.Threshold*100, cr.Repeats))
+		b.WriteString("| Metric | Passes | Pass Rate | Result |\n")
+		b.WriteString("| --- | --- | --- | --- |\n")
+		// Sort metrics by name for stable output.
+		sortedMetrics := make([]MetricReport, len(cr.Metrics))
+		copy(sortedMetrics, cr.Metrics)
+		sort.Slice(sortedMetrics, func(i, j int) bool {
+			return sortedMetrics[i].Name < sortedMetrics[j].Name
+		})
+		for _, mr := range sortedMetrics {
+			b.WriteString(fmt.Sprintf("| %s | %d/%d | %.0f%% | %s |\n",
+				mr.Name, mr.Passes, mr.Total, mr.PassRate*100, mr.Result))
+		}
+		// Show failure reasons.
+		hasFailures := false
+		for _, mr := range sortedMetrics {
+			for _, run := range mr.Runs {
+				if !run.Passed {
+					if !hasFailures {
+						b.WriteString("\n<details><summary>Failure reasons</summary>\n\n")
+						hasFailures = true
+					}
+					b.WriteString(fmt.Sprintf("- **%s**: %s\n", mr.Name, run.Reason))
+				}
+			}
+		}
+		if hasFailures {
+			b.WriteString("\n</details>\n")
+		}
+		b.WriteString("\n")
+	}
+
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		r.logger.Error("write markdown report", "path", path, "error", err)
+	}
+}
+
+// collectMetricNames returns a sorted set of all unique metric names across
+// all cases in the report.
+func (r *Runner) collectMetricNames(report *SuiteReport) []string {
+	seen := make(map[string]bool)
+	for _, cr := range report.Cases {
+		for _, mr := range cr.Metrics {
+			seen[mr.Name] = true
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}

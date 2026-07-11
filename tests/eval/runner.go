@@ -214,6 +214,15 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	var mentionEvents []engine.Event
 	var decisions []*repository.DecisionRecord
 
+	// lastActivity is the event-driven settle signal: any agent-originated
+	// activity (message, decision, room creation, room join) observed via the
+	// EventBus refreshes this timestamp.  waitForAgentActivity reads it —
+	// through &lastActivity — instead of polling the DB, so the runner's
+	// control flow no longer touches storage (DSN_35 refactor: zero-DB eval
+	// component).  Initialised to startTime so the first settleDelay window
+	// starts counting from run start.
+	lastActivity := startTime
+
 	// liveAgentMsgs collects agent messages in real-time via EventBus
 	// subscription.  This avoids the timing race in snapshotTrace where
 	// GetMessages may miss messages just written before StopConversation
@@ -246,6 +255,7 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 		if rec, ok := evt.Data.(*repository.DecisionRecord); ok {
 			mu.Lock()
 			decisions = append(decisions, rec)
+			lastActivity = time.Now()
 			mu.Unlock()
 		}
 	})
@@ -272,6 +282,7 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 		}
 		mu.Lock()
 		liveAgentMsgs = append(liveAgentMsgs, msg)
+		lastActivity = time.Now() // agent-originated message → refresh settle signal
 		mu.Unlock()
 	})
 	defer r.env.Engine.EventBus.Unsubscribe(msgSub)
@@ -284,6 +295,7 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 		if room, ok := evt.Data.(*repository.ChatRoom); ok && room != nil {
 			mu.Lock()
 			liveRoomsCreated = append(liveRoomsCreated, room)
+			lastActivity = time.Now() // room creation (incl. agent tool call) → refresh settle signal
 			mu.Unlock()
 		}
 	})
@@ -300,6 +312,7 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 			RoomID:  evt.RoomID,
 			At:      time.Now(),
 		})
+		lastActivity = time.Now() // agent joined (incl. invite tool result) → refresh settle signal
 		mu.Unlock()
 	})
 	defer r.env.Engine.EventBus.Unsubscribe(joinedSub)
@@ -337,15 +350,11 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 
 	// ── Wait for agent activity ──
 
-	r.waitForAgentActivity(ctx, roomID, startTime)
+	r.waitForAgentActivity(ctx, startTime, &mu, &lastActivity)
 
 	// ── Stop scheduler ──
 
 	r.env.Engine.StopConversation(roomID)
-
-	// ── Snapshot ──
-
-	r.snapshotTrace(ctx, trace, roomID, startTime)
 
 	// ── Copy collected events into trace ──
 
@@ -402,32 +411,28 @@ func isAgentInFlight(status agent.AgentStatus) bool {
 	return inFlightStatuses[status]
 }
 
-// anyAgentInFlight returns true if any agent in the room has a non-idle
-// status, indicating an in-flight LLM turn.  This queries the AgentRegistry
-// (a live, read-only view of every agent Runtime's atomic status field) and
-// the ChatRoomManager's member list — both are production-safe read paths
-// with no side effects.
+// anyAgentInFlight returns true if any agent in the registry has a non-idle
+// status, indicating an in-flight LLM turn.  This walks the AgentRegistry —
+// a live, in-memory, read-only view of every agent Runtime's atomic status
+// field — and has zero storage dependency (DSN_35 refactor: zero-DB eval
+// component).
+//
+// The previous implementation called ChatRoomManager.ListMembers (a DB query)
+// to filter by room membership.  In the eval harness every registered agent
+// belongs to the single shared test environment, so iterating the registry
+// directly is equivalent and avoids touching storage.  The roomID parameter
+// was dropped for the same reason.
 //
 // When any agent is in-flight, waitForAgentActivity keeps polling instead of
 // settling, ensuring the LLM call completes before StopConversation cancels
 // the scheduler context.  This fixes the root cause of "context canceled"
-// errors during DeepSeek's 12-22s generation windows where DB activity is
-// absent for the entire duration.
-func (r *Runner) anyAgentInFlight(ctx context.Context, roomID string) bool {
-	members, err := r.env.Engine.ChatRoomManager.ListMembers(ctx, roomID)
-	if err != nil {
-		// Can't determine room membership — don't block settling.  The
-		// settle-delay + DB-activity heuristic remains as a fallback.
-		return false
-	}
-	for _, m := range members {
-		rt, ok := r.env.Engine.AgentRegistry.Get(m.AgentID)
-		if !ok {
-			continue
-		}
+// errors during DeepSeek's 12-22s generation windows where no events fire
+// for the entire duration.
+func (r *Runner) anyAgentInFlight() bool {
+	for _, rt := range r.env.Engine.AgentRegistry.List() {
 		if isAgentInFlight(rt.GetStatus()) {
 			r.logger.Debug("agent in-flight, deferring settle",
-				"agent_id", m.AgentID, "status", rt.GetStatus())
+				"agent_id", rt.Profile.ID, "status", rt.GetStatus())
 			return true
 		}
 	}
@@ -436,14 +441,22 @@ func (r *Runner) anyAgentInFlight(ctx context.Context, roomID string) bool {
 
 // waitForAgentActivity polls for agent responses until the context is
 // cancelled (timeout) or both conditions are met:
-//  1. A quiet period (settleDelay) has elapsed since the last DB activity.
-//  2. No agent in the room has an in-flight status (Thinking/Speaking/etc.).
+//  1. A quiet period (settleDelay) has elapsed since the last agent activity.
+//  2. No registered agent has an in-flight status (Thinking/Speaking/etc.).
 //
-// The in-flight check is the primary guard against prematurely canceling
-// long-running LLM calls.  The settle delay is a secondary safety net for
-// any window the status check might miss (e.g. coordinator posting a message
-// after the agent goes idle).
-func (r *Runner) waitForAgentActivity(ctx context.Context, roomID string, startTime time.Time) {
+// The activity signal is fully event-driven: runSingleRepeat subscribes to
+// EventRoomMessage / EventParticipation / EventRoomCreated /
+// EventAgentJoinedRoom and refreshes *lastActivity under mu on every
+// agent-originated event.  This replaces the previous DB polling
+// (GetMessages + DecisionRecordRepo.ListByRoom) and removes the last storage
+// dependency from the runner control flow (DSN_35 refactor: zero-DB eval
+// component).
+//
+// The in-flight check (anyAgentInFlight, reading Runtime.GetStatus from the
+// in-memory AgentRegistry) is the primary guard against prematurely canceling
+// long-running LLM calls — it covers the gap between "LLM started thinking"
+// and "first event emitted".
+func (r *Runner) waitForAgentActivity(ctx context.Context, startTime time.Time, mu *sync.Mutex, lastActivity *time.Time) {
 	settleDelay := r.cfg.SettleDelay
 	if settleDelay <= 0 {
 		settleDelay = defaultSettleDelay
@@ -457,7 +470,6 @@ func (r *Runner) waitForAgentActivity(ctx context.Context, roomID string, startT
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
-	lastActivity := startTime
 	minWaitDeadline := startTime.Add(minWait)
 
 	for {
@@ -465,63 +477,27 @@ func (r *Runner) waitForAgentActivity(ctx context.Context, roomID string, startT
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			// Check for agent messages.
-			msgs, err := r.env.Engine.ChatRoomManager.GetMessages(ctx, roomID, 50)
-			if err == nil {
-				for _, m := range msgs {
-					if m.SenderID != "human" && m.SenderID != "system" {
-						if m.CreatedAt.After(lastActivity) {
-							lastActivity = time.Now()
-						}
-					}
-				}
-			}
-
-			// Also check for decision records (perception ran).  Build the
-			// repo locally from env.DB — this is control-flow settle
-			// detection (not metric evaluation), so DB access is permitted
-			// here.  Keeping the repo out of EvalDeps means metrics cannot
-			// accidentally reach back into storage (DSN_35 refactor §4).
-			decisionRepo := repository.NewDecisionRecordRepo(r.env.DB)
-			records, err := decisionRepo.ListByRoom(ctx, roomID, 20)
-			if err == nil {
-				for _, rec := range records {
-					if rec.CreatedAt.After(lastActivity) {
-						lastActivity = time.Now()
-					}
-				}
-			}
+			// Snapshot the latest event-driven activity timestamp.  Any
+			// agent-originated EventBus callback (message, decision, room
+			// create, room join) writes through &lastActivity under mu.
+			mu.Lock()
+			last := *lastActivity
+			mu.Unlock()
 
 			// Settle only when ALL of:
 			//   - minimum wait has passed (avoid premature exit before
 			//     the agent even starts thinking),
-			//   - settle delay elapsed since last DB activity,
+			//   - settle delay elapsed since last observed agent activity,
 			//   - no agent is in-flight (LLM call still running).
 			// The in-flight check is the key fix: it prevents settling
-			// during the 12-22s LLM generation window where DB activity
-			// is absent but the agent is actively working.
+			// during the 12-22s LLM generation window where no events fire
+			// but the agent is actively working.
 			if time.Now().After(minWaitDeadline) &&
-				time.Since(lastActivity) > settleDelay &&
-				!r.anyAgentInFlight(ctx, roomID) {
+				time.Since(last) > settleDelay &&
+				!r.anyAgentInFlight() {
 				return
 			}
 		}
-	}
-}
-
-// snapshotTrace populates the trace with the final room/member state for
-// diagnostic purposes.  It does NOT read messages from the DB any more —
-// agent messages and the trigger message are captured live via
-// EventRoomMessage (DSN_35 refactor §5).
-func (r *Runner) snapshotTrace(ctx context.Context, trace *EvalTrace, roomID string, startTime time.Time) {
-	// Room snapshot (diagnostic only — not read by any metric).
-	if room, err := r.env.Engine.ChatRoomManager.GetRoom(ctx, roomID); err == nil {
-		trace.RoomSnapshot = room
-	}
-
-	// Members (diagnostic only — not read by any metric).
-	if members, err := r.env.Engine.ChatRoomManager.ListMembers(ctx, roomID); err == nil {
-		trace.Members = members
 	}
 }
 

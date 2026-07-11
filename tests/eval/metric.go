@@ -55,11 +55,17 @@ type EvalDeps struct {
 // (Given -> When -> wait -> snapshot).  The runner populates all fields
 // before handing the trace to Metrics for evaluation.
 //
-// DSN_35 refactor: RoomsCreated and MembersJoined are captured live from the
-// engine EventBus (EventRoomCreated / EventAgentJoinedRoom) — they carry the
-// same information the old DB-side-effect queries returned, but with no
-// storage dependency.  Metrics read only these fields; they never touch the
-// underlying SQLite/SQL handle.
+// DSN_35 refactor: every field is populated from the engine EventBus or the
+// in-memory AgentRegistry — the trace never carries DB handles and no metric
+// touches storage.  RoomsCreated and MembersJoined are captured live from
+// EventRoomCreated / EventAgentJoinedRoom; they carry the same information
+// the old DB-side-effect queries returned, but with no storage dependency.
+//
+// The previous RoomSnapshot (*repository.ChatRoom) and Members
+// ([]*repository.RoomMember) diagnostic fields were removed: they were
+// populated by snapshotTrace's GetRoom/ListMembers DB calls but never read
+// by any metric or report generator (dead code).  Removing them eliminates
+// the last storage touchpoint in the trace type.
 type EvalTrace struct {
 	RoomID         string
 	StartTime      time.Time // when this run started (for side-effect diffing)
@@ -68,8 +74,6 @@ type EvalTrace struct {
 	ToolCalls      []ToolCallRecord // v1: always empty (phase 2)
 	Decisions      []*repository.DecisionRecord
 	MentionEvents  []engine.Event
-	RoomSnapshot   *repository.ChatRoom
-	Members        []*repository.RoomMember
 	// RoomsCreated is the live-captured list of rooms created during this
 	// run (subscribed to engine.EventRoomCreated).  Used by
 	// RoomExistsMetric / ToolCalledMetric("corpit_create_room") instead of

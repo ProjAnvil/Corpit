@@ -343,12 +343,17 @@ func TestIsAgentInFlight_AllStatuses(t *testing.T) {
 // TestAnyAgentInFlight_DetectsThinkingAgent builds a real AgentRegistry +
 // ChatRoomManager backed by an in-memory SQLite DB, registers agents with
 // different statuses, and verifies that anyAgentInFlight returns true when any
-// member is thinking and false when all are idle.  This exercises the full
-// read path (ListMembers → AgentRegistry.Get → GetStatus) that
+// registered agent is thinking/speaking and false when all are idle.  This
+// exercises the full read path (AgentRegistry.List → GetStatus) that
 // waitForAgentActivity relies on during live eval runs.
+//
+// DSN_35 refactor: anyAgentInFlight no longer takes a roomID or queries
+// ListMembers — it walks the AgentRegistry directly (the eval harness shares
+// one registry across the active case, so iterating it is equivalent to the
+// old room-filtered check and avoids touching storage).
 func TestAnyAgentInFlight_DetectsThinkingAgent(t *testing.T) {
 	// ── Arrange: build a minimal engine environment ──
-	env, roomID := setupInFlightTestEnv(t)
+	env := setupInFlightTestEnv(t)
 
 	runner := &Runner{
 		cfg:    &EvalConfig{SettleDelay: defaultSettleDelay},
@@ -356,10 +361,8 @@ func TestAnyAgentInFlight_DetectsThinkingAgent(t *testing.T) {
 		logger: slog.Default(),
 	}
 
-	ctx := t.Context()
-
 	// ── Initially all agents idle → not in-flight ──
-	assert.False(t, runner.anyAgentInFlight(ctx, roomID),
+	assert.False(t, runner.anyAgentInFlight(),
 		"all agents idle → should not be in-flight")
 
 	// ── Set one agent to thinking → in-flight ──
@@ -367,7 +370,7 @@ func TestAnyAgentInFlight_DetectsThinkingAgent(t *testing.T) {
 	assert.True(t, ok, "alice should be in registry")
 	alice.SetStatus(agent.StatusThinking)
 
-	assert.True(t, runner.anyAgentInFlight(ctx, roomID),
+	assert.True(t, runner.anyAgentInFlight(),
 		"alice thinking → should be in-flight")
 
 	// ── Alice idle, Bob speaking → still in-flight ──
@@ -376,20 +379,22 @@ func TestAnyAgentInFlight_DetectsThinkingAgent(t *testing.T) {
 	assert.True(t, ok, "bob should be in registry")
 	bob.SetStatus(agent.StatusSpeaking)
 
-	assert.True(t, runner.anyAgentInFlight(ctx, roomID),
+	assert.True(t, runner.anyAgentInFlight(),
 		"bob speaking → should be in-flight")
 
 	// ── All idle again → not in-flight ──
 	bob.SetStatus(agent.StatusIdle)
-	assert.False(t, runner.anyAgentInFlight(ctx, roomID),
+	assert.False(t, runner.anyAgentInFlight(),
 		"all agents idle again → should not be in-flight")
 }
 
-// TestAnyAgentInFlight_NonExistentRoom returns false (does not block) when
-// the room has no members or does not exist.  This is the safe fallback — if
-// we can't check in-flight status, don't prevent settling.
-func TestAnyAgentInFlight_NonExistentRoom(t *testing.T) {
-	env, _ := setupInFlightTestEnv(t)
+// TestAnyAgentInFlight_AllIdleReturnsFalse verifies the safe fallback: when
+// every registered agent is idle (no in-flight LLM call), anyAgentInFlight
+// returns false so waitForAgentActivity is allowed to settle.  This replaces
+// the old NonExistentRoom test — membership is no longer queried, so the
+// equivalent coverage is "registry non-empty but all idle".
+func TestAnyAgentInFlight_AllIdleReturnsFalse(t *testing.T) {
+	env := setupInFlightTestEnv(t)
 
 	runner := &Runner{
 		cfg:    &EvalConfig{SettleDelay: defaultSettleDelay},
@@ -397,8 +402,8 @@ func TestAnyAgentInFlight_NonExistentRoom(t *testing.T) {
 		logger: slog.Default(),
 	}
 
-	assert.False(t, runner.anyAgentInFlight(t.Context(), "nonexistent-room"),
-		"nonexistent room → should return false (safe fallback)")
+	assert.False(t, runner.anyAgentInFlight(),
+		"all registered agents idle → should return false (safe to settle)")
 }
 
 // TestSettleDelay_DefaultAndOverride verifies that EVAL_SETTLE_DELAY is
@@ -423,15 +428,19 @@ func TestSettleDelay_DefaultAndOverride(t *testing.T) {
 }
 
 // setupInFlightTestEnv builds a minimal EvalEnv with two agents (alice, bob)
-// registered in an AgentRegistry and joined to a room, backed by an in-memory
-// SQLite DB.  It returns the env and the room ID so the caller can reference
-// the room in anyAgentInFlight calls.
+// registered in an AgentRegistry, backed by an in-memory SQLite DB.  It
+// returns the env so the caller can flip agent statuses and call
+// anyAgentInFlight.
 //
 // This is a lightweight alternative to share.SetupEngineEnv: it only wires
-// the two components anyAgentInFlight reads (AgentRegistry +
-// ChatRoomManager), avoiding the full provider/agent bootstrap.  The DB is
-// cleaned up via t.Cleanup.
-func setupInFlightTestEnv(t *testing.T) (*EvalEnv, string) {
+// the components the in-flight check reads (AgentRegistry via
+// AgentRegistry.List → GetStatus), avoiding the full provider/agent
+// bootstrap.  The DB + ChatRoomManager are still constructed so the Engine
+// struct mirrors production shape, but anyAgentInFlight no longer queries
+// ListMembers — the room and room_members rows are retained only to keep the
+// env realistic and are not read by the code under test.  The DB is cleaned
+// up via t.Cleanup.
+func setupInFlightTestEnv(t *testing.T) *EvalEnv {
 	t.Helper()
 
 	db, err := storage.OpenMemory()
@@ -488,5 +497,5 @@ func setupInFlightTestEnv(t *testing.T) (*EvalEnv, string) {
 
 	return &EvalEnv{
 		EngineEnv: &share.EngineEnv{Engine: eng, DB: db.DB, CorpID: "test-corp"},
-	}, room.ID
+	}
 }

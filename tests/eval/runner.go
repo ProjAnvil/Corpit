@@ -214,6 +214,14 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	var mentionEvents []engine.Event
 	var decisions []*repository.DecisionRecord
 
+	// liveAgentMsgs collects agent messages in real-time via EventBus
+	// subscription.  This avoids the timing race in snapshotTrace where
+	// GetMessages may miss messages just written before StopConversation
+	// (DSN_35 TC-T3: mention_targeted FAIL with 0 agent messages while
+	// mention_event PASS — the event was captured live but the snapshot
+	// missed the message).
+	var liveAgentMsgs []*repository.Message
+
 	mentionSub := r.env.Engine.EventBus.Subscribe(engine.EventAgentMentioned, func(evt engine.Event) {
 		mu.Lock()
 		mentionEvents = append(mentionEvents, evt)
@@ -229,6 +237,25 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 		}
 	})
 	defer r.env.Engine.EventBus.Unsubscribe(participationSub)
+
+	// Subscribe to EventRoomMessage to capture agent messages in real-time.
+	// The event Data carries *repository.Message (see SendMessage in
+	// chatroom.go — Create is called before Publish, so the message has its
+	// DB-assigned ID).  Filter out human and system senders to keep only
+	// agent-originated messages.
+	msgSub := r.env.Engine.EventBus.Subscribe(engine.EventRoomMessage, func(evt engine.Event) {
+		msg, ok := evt.Data.(*repository.Message)
+		if !ok || msg == nil {
+			return
+		}
+		if msg.SenderID == "human" || msg.SenderID == "system" {
+			return
+		}
+		mu.Lock()
+		liveAgentMsgs = append(liveAgentMsgs, msg)
+		mu.Unlock()
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(msgSub)
 
 	// ── Given: set up initial context ──
 
@@ -278,6 +305,13 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	mu.Lock()
 	trace.MentionEvents = mentionEvents
 	trace.Decisions = decisions
+	// Merge live-captured agent messages into trace.AgentMessages (dedup by
+	// ID).  Live messages are the primary source — captured in real-time via
+	// EventBus subscription, they avoid the snapshot timing race that caused
+	// TC-T3 mention_targeted to see 0 messages.  The snapshot from
+	// snapshotTrace serves as a fallback for any messages the live
+	// subscription might have missed.
+	trace.AgentMessages = mergeAgentMessages(liveAgentMsgs, trace.AgentMessages)
 	mu.Unlock()
 
 	trace.Duration = time.Since(startTime)
@@ -451,6 +485,43 @@ func (r *Runner) snapshotTrace(ctx context.Context, trace *EvalTrace, roomID str
 			}
 		}
 	}
+}
+
+// mergeAgentMessages combines live-captured agent messages with snapshot
+// messages, deduplicating by message ID.  The live slice is the primary
+// source (captured in real-time via EventBus subscription before the Given
+// step); the snapshot slice serves as a fallback for any messages the live
+// subscription might have missed.
+//
+// Messages with an empty ID are always included (no dedup possible).
+func mergeAgentMessages(live, snapshot []*repository.Message) []*repository.Message {
+	seen := make(map[string]bool)
+	result := make([]*repository.Message, 0, len(live)+len(snapshot))
+	for _, m := range live {
+		if m == nil {
+			continue
+		}
+		if m.ID != "" && seen[m.ID] {
+			continue
+		}
+		if m.ID != "" {
+			seen[m.ID] = true
+		}
+		result = append(result, m)
+	}
+	for _, m := range snapshot {
+		if m == nil {
+			continue
+		}
+		if m.ID != "" && seen[m.ID] {
+			continue
+		}
+		if m.ID != "" {
+			seen[m.ID] = true
+		}
+		result = append(result, m)
+	}
+	return result
 }
 
 // =====================================================================

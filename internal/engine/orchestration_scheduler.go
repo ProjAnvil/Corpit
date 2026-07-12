@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
@@ -53,6 +54,24 @@ type OrchestrationScheduler struct {
 	// without invoking agents (so user messages interrupt the chain).
 	lastUserMsgID string
 	lastUserMsgMu sync.Mutex
+
+	// contextAssembler + sceneSpec are wired by
+	// Engine.startOrchestration when the corp's feature flag
+	// (FeaturesConfig.ContextAssemblerEnabled) is true (DSN_36 §6.2 B3.0).
+	// When contextAssembler == nil, buildCentralLoopPrompt and
+	// generateFanoutReplyWithMsgID fall back to their legacy inlined
+	// prompt builders — preserving the byte-equal contract (feature flag
+	// OFF ⇒ zero change).
+	//
+	// The sceneSpec holds the base fields fixed at construction time:
+	//   - ResolveSenderNames: false (raw senderID)
+	//   - IncludeTimestamp:   true  ("[HH:MM]" prefix)
+	//   - IncludeRoomPurpose: true  (Purpose printed when non-empty)
+	//   - OrchestrationMode:  string(s.mode) — pinned at construction
+	//     because s.mode is immutable after NewOrchestrationScheduler.
+	//   - RoomType: "" (derived per-call from room.IsDirect())
+	contextAssembler *ctxasm.ContextAssemblerImpl
+	sceneSpec        ctxasm.SceneSpec
 }
 
 // OrchestrationSchedulerDeps groups the dependencies required to build an OrchestrationScheduler.
@@ -159,6 +178,33 @@ func (s *OrchestrationScheduler) resolveGroupChatSelector(d OrchestrationSchedul
 func (s *OrchestrationScheduler) WithCorpLogger(l *slog.Logger) *OrchestrationScheduler {
 	s.corpLogger = l.With("component", "orchestration_scheduler", "room", s.roomID, "mode", string(s.mode))
 	return s
+}
+
+// SetContextAssembler wires the ContextAssembler delegation path on this
+// scheduler (DSN_36 §6.2 B3.0). When assembl is non-nil,
+// buildCentralLoopPrompt and generateFanoutReplyWithMsgID delegate to
+// assembl.Assemble using the supplied sceneSpec; when nil, the legacy
+// inlined prompt builders run unchanged.
+//
+// The sceneSpec must mirror the legacy OrchestrationScheduler behaviour
+// so that feature flag ON produces a byte-equal prompt (DSN_36 §6.3):
+//
+//   - ResolveSenderNames: false (raw senderID in "[HH:MM] senderID: ...")
+//   - IncludeTimestamp:   true  ("[HH:MM]" prefix on every message)
+//   - IncludeRoomPurpose: true  (Purpose printed when non-empty)
+//   - OrchestrationMode:  string(s.mode) — pinned at construction
+//     (s.mode is immutable after NewOrchestrationScheduler, so no
+//     per-call override is needed for this field)
+//   - RoomType: "" (orchestration rooms are always group-type; left
+//     empty so the assembler derives it from room.IsDirect())
+//
+// Engine.startOrchestration is the only caller; it constructs the
+// assembler + spec once when the corp's feature flag is on, and skips
+// the call entirely when off, so a zero-value *OrchestrationScheduler
+// keeps the legacy path by default.
+func (s *OrchestrationScheduler) SetContextAssembler(assembl *ctxasm.ContextAssemblerImpl, sceneSpec ctxasm.SceneSpec) {
+	s.contextAssembler = assembl
+	s.sceneSpec = sceneSpec
 }
 
 // Start dispatches to the central-loop or event-fanout path based on mode.

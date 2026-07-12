@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
+	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
@@ -46,6 +47,21 @@ type EventDrivenScheduler struct {
 	subs       []Subscription
 	logger     *slog.Logger
 	corpLogger *slog.Logger // corp-level scheduler file log
+
+	// contextAssembler + sceneSpec are wired by
+	// Engine.StartEventDrivenConversation when the corp's feature flag
+	// (FeaturesConfig.ContextAssemblerEnabled) is true (DSN_36 §6.2 B3.0).
+	// When contextAssembler == nil, buildContextPrompt falls back to the
+	// legacy inlined prompt builder — preserving the byte-equal contract
+	// (feature flag OFF ⇒ zero change).
+	//
+	// The sceneSpec holds the base fields fixed at construction time
+	// (ResolveSenderNames=true, IncludeTimestamp=false,
+	// IncludeRoomPurpose=true, RoomType="" derived per-call). The Phase
+	// field is per-call: step 2.1 will copy s.sceneSpec and override
+	// Scene.Phase from the room's current phase before each Assemble call.
+	contextAssembler *ctxasm.ContextAssemblerImpl
+	sceneSpec        ctxasm.SceneSpec
 }
 
 // EventDrivenConfig holds configuration for the event-driven scheduler.
@@ -106,6 +122,31 @@ func NewEventDrivenScheduler(
 func (s *EventDrivenScheduler) WithCorpLogger(l *slog.Logger) *EventDrivenScheduler {
 	s.corpLogger = l.With("component", "event_scheduler", "room", s.roomID)
 	return s
+}
+
+// SetContextAssembler wires the ContextAssembler delegation path on this
+// scheduler (DSN_36 §6.2 B3.0). When assembl is non-nil, buildContextPrompt
+// delegates to assembl.Assemble using the supplied sceneSpec; when nil,
+// the legacy inlined prompt builder runs unchanged.
+//
+// The sceneSpec must mirror the legacy EventDrivenScheduler behaviour so
+// that feature flag ON produces a byte-equal prompt (DSN_36 §6.3):
+//
+//   - ResolveSenderNames: true  (EventDrivenScheduler resolves via agentRepo)
+//   - IncludeTimestamp:   false (no "[HH:MM]" prefix)
+//   - IncludeRoomPurpose: true  (Purpose printed when non-empty)
+//   - RoomType: "" (derived per-call from room.IsDirect())
+//   - Phase: ""   (left empty at construction; step 2.1 will override
+//     per-call from the room's current phase in
+//     AssembleRequest.Scene.Phase)
+//
+// Engine.StartEventDrivenConversation is the only caller; it constructs the
+// assembler + spec once when the corp's feature flag is on, and skips the
+// call entirely when off, so a zero-value *EventDrivenScheduler keeps the
+// legacy path by default.
+func (s *EventDrivenScheduler) SetContextAssembler(assembl *ctxasm.ContextAssemblerImpl, sceneSpec ctxasm.SceneSpec) {
+	s.contextAssembler = assembl
+	s.sceneSpec = sceneSpec
 }
 
 // logCorp writes to the corp-level scheduler log file if available.

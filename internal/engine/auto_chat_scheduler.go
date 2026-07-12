@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
+	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
 	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
@@ -89,6 +90,25 @@ type AutoChatScheduler struct {
 	mu         sync.Mutex
 	logger     *slog.Logger
 	corpLogger *slog.Logger // corp-level scheduler file log
+
+	// contextAssembler + sceneSpec are wired by
+	// Engine.StartAutoConversation when the corp's feature flag
+	// (FeaturesConfig.ContextAssemblerEnabled) is true (DSN_36 §6.2 B3.0).
+	// When contextAssembler == nil, generateReply / generateDirectReply /
+	// generateDirectReplyStream fall back to their legacy inlined prompt
+	// builders — preserving the byte-equal contract (feature flag OFF ⇒
+	// zero change).
+	//
+	// The sceneSpec holds the base fields fixed at construction time
+	// (ResolveSenderNames=false, IncludeTimestamp=true,
+	// IncludeRoomPurpose=true, RoomType="" derived per-call). Two per-call
+	// overrides are needed in step 2.2:
+	//   - DM paths (generateDirectReply / generateDirectReplyStream):
+	//     override Scene.IncludeRoomPurpose=false (DM suppresses Purpose).
+	//   - RoomType is left "" so the assembler derives group vs DM from
+	//     room.IsDirect(), matching the legacy branching.
+	contextAssembler *ctxasm.ContextAssemblerImpl
+	sceneSpec        ctxasm.SceneSpec
 }
 
 // NewAutoChatScheduler creates a new AutoChatScheduler.
@@ -133,6 +153,30 @@ func NewAutoChatScheduler(
 func (s *AutoChatScheduler) WithCorpLogger(l *slog.Logger) *AutoChatScheduler {
 	s.corpLogger = l.With("component", "auto_chat_scheduler", "room", s.roomID)
 	return s
+}
+
+// SetContextAssembler wires the ContextAssembler delegation path on this
+// scheduler (DSN_36 §6.2 B3.0). When assembl is non-nil, generateReply /
+// generateDirectReply / generateDirectReplyStream delegate to
+// assembl.Assemble using the supplied sceneSpec; when nil, the legacy
+// inlined prompt builders run unchanged.
+//
+// The sceneSpec must mirror the legacy AutoChatScheduler behaviour so
+// that feature flag ON produces a byte-equal prompt (DSN_36 §6.3):
+//
+//   - ResolveSenderNames: false (raw senderID in "[HH:MM] senderID: ...")
+//   - IncludeTimestamp:   true  ("[HH:MM]" prefix on every message)
+//   - IncludeRoomPurpose: true  (group path prints Purpose; DM paths
+//     override to false per-call in step 2.2)
+//   - RoomType: "" (derived per-call from room.IsDirect())
+//
+// Engine.StartAutoConversation is the only caller; it constructs the
+// assembler + spec once when the corp's feature flag is on, and skips
+// the call entirely when off, so a zero-value *AutoChatScheduler keeps
+// the legacy path by default.
+func (s *AutoChatScheduler) SetContextAssembler(assembl *ctxasm.ContextAssemblerImpl, sceneSpec ctxasm.SceneSpec) {
+	s.contextAssembler = assembl
+	s.sceneSpec = sceneSpec
 }
 
 // logCorp writes to the corp-level scheduler log file if available.

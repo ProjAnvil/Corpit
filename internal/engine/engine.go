@@ -190,20 +190,26 @@ type Engine struct {
 	reindexMu  sync.Mutex
 	reindexJob *reindexJob // current or most-recent async reindex job
 
-	// contextAssembler is the shared ctxasm.ContextAssemblerImpl instance
-	// built lazily by StartConversation when the corp's feature flag
-	// (FeaturesConfig.ContextAssemblerEnabled, DSN_36 §6.2 step 1.3) is
-	// on. When the flag is off the field stays nil and every scheduler
-	// keeps its legacy inlined prompt builder (byte-equal to the pre-DSN_36
-	// behaviour, see DSN_36 §6.3). Once non-nil it is reused for every
-	// subsequent RoomScheduler on this Engine — the assembler is stateless
-	// apart from its logger, so sharing is safe.
+	// contextAssemblers caches ContextAssemblerImpl instances per
+	// fetchLimit, built lazily by StartConversation /
+	// StartEventDrivenConversation / StartAutoConversation /
+	// startOrchestration when the corp's feature flag
+	// (FeaturesConfig.ContextAssemblerEnabled, DSN_36 §6.2) is on.
+	//
+	// Different scheduler types need different fetchLimits to preserve
+	// byte-equality: RoomScheduler and EventDrivenScheduler use their
+	// contextLimit (default 20); AutoChatScheduler and
+	// OrchestrationScheduler hardcode 10. A single shared instance would
+	// fetch the wrong message count and break byte-equality for the
+	// latter two. The map is keyed by fetchLimit; instances are stateless
+	// apart from their logger, so sharing across rooms with the same
+	// fetchLimit is safe.
 	//
 	// contextAssemblerMu serialises the lazy init from concurrent
-	// StartConversation callers; reads after init are lock-free because
-	// the pointer is write-once.
+	// Start* callers; reads after init are lock-free because the map is
+	// write-once per key.
 	contextAssemblerMu sync.Mutex
-	contextAssembler   *ctxasm.ContextAssemblerImpl
+	contextAssemblers  map[int]*ctxasm.ContextAssemblerImpl
 }
 
 // NewEngine creates a new Corp Engine, initializing all sub-modules.
@@ -1003,9 +1009,9 @@ func (e *Engine) StartConversation(ctx context.Context, roomID string, cfg RoomC
 		//                               room.IsDirect() inside Assemble,
 		//                               matching the legacy isDirect branch
 		sceneSpec := ctxasm.SceneSpec{
-			ResolveSenderNames:  true,
-			IncludeTimestamp:    false,
-			IncludeRoomPurpose:  true,
+			ResolveSenderNames: true,
+			IncludeTimestamp:   false,
+			IncludeRoomPurpose: true,
 		}
 		sched.SetContextAssembler(assembl, sceneSpec)
 	}
@@ -1014,46 +1020,46 @@ func (e *Engine) StartConversation(ctx context.Context, roomID string, cfg RoomC
 	return sched
 }
 
-// getOrCreateContextAssembler lazily builds (and caches on the Engine) the
-// shared ContextAssemblerImpl used by every RoomScheduler on this engine
-// when the feature flag is on. The assembler is configured so that
-// Phase 1 byte-equality holds (DSN_36 §6.3):
+// getOrCreateContextAssembler lazily builds (and caches on the Engine) a
+// ContextAssemblerImpl for the given fetchLimit, used by every scheduler
+// on this engine when the feature flag is on. The assembler is configured
+// so that byte-equality holds (DSN_36 §6.3):
 //
-//   - fetchLimit is the scheduler's contextLimit (default 20) — same
-//     message count as the legacy GetMessages call, so the rendered
-//     message list matches.
+//   - fetchLimit matches the scheduler's legacy GetMessages count — same
+//     message count as the legacy path, so the rendered message list
+//     matches. RoomScheduler / EventDrivenScheduler pass contextLimit
+//     (default 20); AutoChatScheduler / OrchestrationScheduler pass 10
+//     (hardcoded in their legacy paths).
 //   - history budget is set to math.MaxInt32, which disables compaction
 //     triggering (token total can never exceed budget*0.9). Compaction
 //     activation is deferred to step 1.5.
-//   - MemorySelector is left as nilMemorySelector (no per-turn memory
-//     injection; MemorySelector lands in Phase 2).
+//   - MemorySelector is left as nil (no per-turn memory injection;
+//     MemorySelector lands in Phase 2).
 //   - The compactor is constructed with a nil provider — even if
 //     compaction somehow triggered, the offline fallback path would run
 //     instead of calling an LLM.
 //
-// The first call performs the construction under contextAssemblerMu;
-// later calls return the cached instance with the lock held only for the
-// pointer read. The instance is stateless apart from its logger, so
-// sharing across rooms is safe.
-//
-// contextLimit from subsequent callers is intentionally ignored once the
-// cached instance exists — the first room's limit wins. This is by
-// design: the corp-wide flag and the legacy default (20) make this a
-// non-issue in practice, and per-room limits would require per-room
-// assemblers (deferred to Phase 2 when compaction actually activates).
-func (e *Engine) getOrCreateContextAssembler(contextLimit int) *ctxasm.ContextAssemblerImpl {
+// The cache is keyed by fetchLimit so that schedulers with different
+// limits get independent instances (a single shared instance would fetch
+// the wrong message count and break byte-equality). Instances are
+// stateless apart from their logger, so sharing across rooms with the
+// same fetchLimit is safe.
+func (e *Engine) getOrCreateContextAssembler(fetchLimit int) *ctxasm.ContextAssemblerImpl {
 	e.contextAssemblerMu.Lock()
 	defer e.contextAssemblerMu.Unlock()
-	if e.contextAssembler != nil {
-		return e.contextAssembler
+	if e.contextAssemblers == nil {
+		e.contextAssemblers = make(map[int]*ctxasm.ContextAssemblerImpl)
+	}
+	if a, ok := e.contextAssemblers[fetchLimit]; ok {
+		return a
 	}
 
 	est := ctxasm.NewDefaultEstimator()
 	// History budget sized so the SummaryBufferCompactor's token trigger
 	// (DefaultCompactionTrigger returns budget*0.9) never fires — any
 	// realistic message list's token total stays well under MaxInt32.
-	// This keeps step 1.3 byte-equal: the compactor returns the raw
-	// messages unchanged (Compacted=false) every turn.
+	// This keeps byte-equal: the compactor returns the raw messages
+	// unchanged (Compacted=false) every turn.
 	budget := ctxasm.TokenBudget{
 		Total:   math.MaxInt32,
 		History: math.MaxInt32,
@@ -1067,16 +1073,17 @@ func (e *Engine) getOrCreateContextAssembler(contextLimit int) *ctxasm.ContextAs
 	if log == nil {
 		log = slog.Default()
 	}
-	e.contextAssembler = ctxasm.NewContextAssembler(
+	a := ctxasm.NewContextAssembler(
 		e.ChatRoomManager,
 		compactor,
 		est,
 		budget,
 		ctxasm.WithResolver(ctxasm.NewAgentResolver(e.agentRepo)),
-		ctxasm.WithFetchLimit(contextLimit),
-		ctxasm.WithLogger(log.With("component", "context_assembler")),
+		ctxasm.WithFetchLimit(fetchLimit),
+		ctxasm.WithLogger(log.With("component", "context_assembler", "fetch_limit", fetchLimit)),
 	)
-	return e.contextAssembler
+	e.contextAssemblers[fetchLimit] = a
+	return a
 }
 
 // ConversationConfigFromSettings builds a RoomConversationConfig from the database scheduler config.
@@ -1289,6 +1296,24 @@ func (e *Engine) StartEventDrivenConversation(ctx context.Context, roomID string
 	sched := NewEventDrivenScheduler(roomID, cfg, e.ChatRoomManager, e.TaskManager, e.AgentRegistry, e.EventBus)
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
+	}
+	// Feature flag (DSN_36 §6.2 B3.0): wire ContextAssembler when the
+	// corp's flag is ON. fetchLimit = cfg.ContextLimit (same as the
+	// legacy GetMessages call) and the base SceneSpec mirrors the legacy
+	// EventDrivenScheduler behaviour so flag ON produces a byte-equal
+	// prompt. The Phase field is left empty here; step 2.1 will override
+	// it per-call in AssembleRequest.Scene.Phase from the room's current
+	// phase. Flag OFF ⇒ SetContextAssembler never called ⇒ legacy path.
+	if e.Config != nil && e.Config.Features.ContextAssemblerEnabled {
+		assembl := e.getOrCreateContextAssembler(cfg.ContextLimit)
+		sceneSpec := ctxasm.SceneSpec{
+			ResolveSenderNames: true,
+			IncludeTimestamp:   false,
+			IncludeRoomPurpose: true,
+			// RoomType left "" — derived per-call from room.IsDirect().
+			// Phase left "" — overridden per-call by step 2.1.
+		}
+		sched.SetContextAssembler(assembl, sceneSpec)
 	}
 	e.schedReg.RegisterEventDriven(roomID, sched)
 	sched.Start(ctx)
@@ -1594,6 +1619,24 @@ func (e *Engine) StartAutoConversation(ctx context.Context, roomID string, cfg A
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
+	// Feature flag (DSN_36 §6.2 B3.0): wire ContextAssembler when the
+	// corp's flag is ON. fetchLimit = 10 (hardcoded in the legacy
+	// generateReply / generateDirectReply / generateDirectReplyStream
+	// paths) and the base SceneSpec mirrors the legacy AutoChatScheduler
+	// behaviour so flag ON produces a byte-equal prompt. The DM paths
+	// (generateDirectReply / generateDirectReplyStream) will override
+	// IncludeRoomPurpose=false per-call in step 2.2 (DM suppresses the
+	// Purpose line). Flag OFF ⇒ legacy path.
+	if e.Config != nil && e.Config.Features.ContextAssemblerEnabled {
+		assembl := e.getOrCreateContextAssembler(10)
+		sceneSpec := ctxasm.SceneSpec{
+			ResolveSenderNames: false,
+			IncludeTimestamp:   true,
+			IncludeRoomPurpose: true,
+			// RoomType left "" — derived per-call from room.IsDirect().
+		}
+		sched.SetContextAssembler(assembl, sceneSpec)
+	}
 	e.schedReg.RegisterAutoChat(roomID, sched)
 
 	// Inject distiller if we have a provider and memory manager
@@ -1858,6 +1901,25 @@ func (e *Engine) startOrchestration(ctx context.Context, roomID string) error {
 	}
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
+	}
+	// Feature flag (DSN_36 §6.2 B3.0): wire ContextAssembler when the
+	// corp's flag is ON. fetchLimit = 10 (hardcoded in legacy
+	// buildCentralLoopPrompt / generateFanoutReplyWithMsgID) and the
+	// base SceneSpec mirrors the legacy OrchestrationScheduler behaviour
+	// so flag ON produces a byte-equal prompt. OrchestrationMode is
+	// pinned to string(mode) at construction — s.mode is immutable after
+	// NewOrchestrationScheduler, so no per-call override is needed for
+	// this field. Flag OFF ⇒ legacy path.
+	if e.Config != nil && e.Config.Features.ContextAssemblerEnabled {
+		assembl := e.getOrCreateContextAssembler(10)
+		sceneSpec := ctxasm.SceneSpec{
+			ResolveSenderNames: false,
+			IncludeTimestamp:   true,
+			IncludeRoomPurpose: true,
+			OrchestrationMode:  string(mode),
+			// RoomType left "" — orchestration rooms are always group-type.
+		}
+		sched.SetContextAssembler(assembl, sceneSpec)
 	}
 	e.schedReg.RegisterOrchestration(roomID, sched)
 	sched.Start(ctx)

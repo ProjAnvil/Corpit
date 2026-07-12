@@ -59,9 +59,9 @@ func directRoom() *repository.ChatRoom {
 // sender messages → "---" → full PASS instructions.
 func TestRenderScene_RoomScheduler_Group(t *testing.T) {
 	scene := SceneSpec{
-		RoomType:            RoomTypeGroup,
-		ResolveSenderNames:  true,
-		IncludeRoomPurpose:  true,
+		RoomType:           RoomTypeGroup,
+		ResolveSenderNames: true,
+		IncludeRoomPurpose: true,
 	}
 	opts := RenderOptions{
 		Resolver: stubResolver{names: map[string]string{
@@ -118,10 +118,10 @@ func TestRenderScene_RoomScheduler_DM(t *testing.T) {
 // (DSN §2.1.2).
 func TestRenderScene_EventDriven_GroupWithPhase(t *testing.T) {
 	scene := SceneSpec{
-		RoomType:            RoomTypeGroup,
-		Phase:               "execution",
-		ResolveSenderNames:  true,
-		IncludeRoomPurpose:  true,
+		RoomType:           RoomTypeGroup,
+		Phase:              "execution",
+		ResolveSenderNames: true,
+		IncludeRoomPurpose: true,
 	}
 	out := renderScene(context.Background(), scene, sampleRoom(), sampleMsgs(), RenderOptions{
 		Resolver: stubResolver{names: map[string]string{"agent-1": "Alice", "human": "Bob"}},
@@ -267,7 +267,7 @@ func TestRenderScene_NilRoom(t *testing.T) {
 func TestRenderScene_SummaryAndMemoryDecorations(t *testing.T) {
 	scene := SceneSpec{RoomType: RoomTypeGroup, ResolveSenderNames: true, IncludeRoomPurpose: true}
 	opts := RenderOptions{
-		Resolver:     stubResolver{names: map[string]string{"agent-1": "Alice"}},
+		Resolver:      stubResolver{names: map[string]string{"agent-1": "Alice"}},
 		SummaryPrefix: "Earlier we agreed to ship on Friday.",
 		MemoryBlock:   "Alice prefers concise answers.",
 	}
@@ -348,12 +348,13 @@ func TestRenderScene_TimestampFormat(t *testing.T) {
 // scheduler equivalence tests.
 //
 // Regression case: room name = `Room "Alpha"`.
-//   Want: [Current Room: "Room "Alpha"" (ID: r-1)]
-//   %q would produce: [Current Room: "Room \"Alpha\"" (ID: r-1)]
+//
+//	Want: [Current Room: "Room "Alpha"" (ID: r-1)]
+//	%q would produce: [Current Room: "Room \"Alpha\"" (ID: r-1)]
 func TestRoomHeader_QuotedNameNoEscaping(t *testing.T) {
 	room := &repository.ChatRoom{
 		ID:      "r-1",
-		Name:     `Room "Alpha"`,
+		Name:    `Room "Alpha"`,
 		Purpose: "anything",
 	}
 	got := roomHeader(SceneSpec{IncludeRoomPurpose: true}, room)
@@ -438,4 +439,212 @@ func TestRoomHeader_IncludeRoomPurpose_EmptyPurpose(t *testing.T) {
 	hdr := roomHeader(SceneSpec{IncludeRoomPurpose: true}, emptyPurposeRoom)
 	assert.Equal(t, `[Current Room: "NoPurpose" (ID: r-x)]`+"\n", hdr,
 		"empty Purpose must suppress the Purpose line regardless of IncludeRoomPurpose")
+}
+
+// ---------------------------------------------------------------------------
+// B3.0.A byte-equal pinning tests (DSN_36 Phase 2 B3.0)
+//
+// The tests above use assert.Contains to check individual elements. The tests
+// below use assert.Equal to lock the *entire* output string byte-for-byte
+// against the exact format the legacy inlined prompt builders in
+// event_scheduler.go / auto_chat_scheduler.go / orchestration_scheduler.go
+// produce. If renderScene ever diverges by a single byte, these fail.
+//
+// The expected strings were derived by hand from the scheduler source:
+//   - event_scheduler.go:830-881     (buildContextPrompt)
+//   - auto_chat_scheduler.go:764-791 (generateReply)
+//   - auto_chat_scheduler.go:796-819 (generateDirectReply)
+//   - orchestration_scheduler.go:515-536 (buildCentralLoopPrompt)
+// ---------------------------------------------------------------------------
+
+// dmRoomWithPurpose returns a DM room that has a non-empty Purpose. Used to
+// verify the AutoChat DM path suppresses the Purpose line
+// (IncludeRoomPurpose=false) even when Purpose is set — distinguishing the
+// IncludeRoomPurpose gate from the empty-Purpose guard.
+func dmRoomWithPurpose() *repository.ChatRoom {
+	return &repository.ChatRoom{
+		ID:       "dm-1",
+		Name:     "Alice / Bob",
+		Purpose:  "Private mentorship",
+		RoomType: repository.RoomTypeDirect,
+	}
+}
+
+// TestByteEqual_EventDriven_Group pins the EventDrivenScheduler group path
+// output (event_scheduler.go:830-881, Phase non-empty) to the byte.
+func TestByteEqual_EventDriven_Group(t *testing.T) {
+	scene := SceneSpec{
+		RoomType:           RoomTypeGroup,
+		Phase:              "execution",
+		ResolveSenderNames: true,
+		IncludeRoomPurpose: true,
+	}
+	opts := RenderOptions{
+		Resolver: stubResolver{names: map[string]string{
+			"agent-1": "Alice",
+			"human":   "Bob",
+		}},
+	}
+	got := renderScene(context.Background(), scene, sampleRoom(), sampleMsgs(), opts)
+
+	want := `[Current Room: "Engineering" (ID: room-1)]` + "\n" +
+		"[Room Purpose: Discuss architecture]\n" +
+		"\n" +
+		"[Chat Room Conversation — Phase: execution]\n" +
+		"\n" +
+		"[Alice] Hello there\n" +
+		"[Bob] Hi agent\n" +
+		"[SYSTEM] Room phase changed to execution\n" +
+		"\n---\n" +
+		"Respond to the conversation above as yourself. Keep your response focused and relevant.\n" +
+		"If you have nothing new or meaningful to add — for example, the topic has been fully discussed, " +
+		"a consensus has been reached, or your expertise is not relevant — respond with exactly: [PASS]\n" +
+		`Do NOT repeat what others already said. Do NOT add filler like "I agree" unless you have a substantive point.`
+	assert.Equal(t, want, got,
+		"EventDriven group path must be byte-equal to event_scheduler.go:830-881")
+}
+
+// TestByteEqual_EventDriven_DM pins the EventDrivenScheduler DM path
+// (isDirect=true → "[Direct Conversation]" + DM footer).
+func TestByteEqual_EventDriven_DM(t *testing.T) {
+	scene := SceneSpec{
+		RoomType:           RoomTypeDirect,
+		Phase:              "execution",
+		ResolveSenderNames: true,
+		IncludeRoomPurpose: true,
+	}
+	opts := RenderOptions{
+		Resolver: stubResolver{names: map[string]string{
+			"agent-1": "Alice",
+			"human":   "Bob",
+		}},
+	}
+	got := renderScene(context.Background(), scene, directRoom(), sampleMsgs(), opts)
+
+	want := `[Current Room: "Alice / Bob" (ID: dm-1)]` + "\n" +
+		"\n" +
+		"[Direct Conversation]\n" +
+		"\n" +
+		"[Alice] Hello there\n" +
+		"[Bob] Hi agent\n" +
+		"[SYSTEM] Room phase changed to execution\n" +
+		"\n---\n" +
+		"This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n"
+	assert.Equal(t, want, got,
+		"EventDriven DM path must be byte-equal to event_scheduler.go:851-873 (isDirect branch)")
+}
+
+// TestByteEqual_AutoChat_Group pins the AutoChatScheduler.generateReply
+// output (auto_chat_scheduler.go:764-791) to the byte.
+func TestByteEqual_AutoChat_Group(t *testing.T) {
+	scene := SceneSpec{
+		RoomType:           RoomTypeGroup,
+		IncludeTimestamp:   true,
+		IncludeRoomPurpose: true,
+	}
+	got := renderScene(context.Background(), scene, sampleRoom(), sampleMsgs(), RenderOptions{})
+
+	want := `[Current Room: "Engineering" (ID: room-1)]` + "\n" +
+		"[Room Purpose: Discuss architecture]\n" +
+		"\n" +
+		"Recent conversation:\n" +
+		"[09:30] agent-1: Hello there\n" +
+		"[09:31] human: Hi agent\n" +
+		"[09:32] system: Room phase changed to execution\n" +
+		"\nRespond naturally to the conversation. Be concise.\n"
+	assert.Equal(t, want, got,
+		"AutoChat group path must be byte-equal to auto_chat_scheduler.go:764-791")
+}
+
+// TestByteEqual_AutoChat_DM pins the AutoChatScheduler.generateDirectReply
+// output (auto_chat_scheduler.go:796-819). The DM path suppresses the
+// Purpose line (IncludeRoomPurpose=false) even when Purpose is non-empty.
+// The same prompt is used by generateDirectReplyStream
+// (auto_chat_scheduler.go:824-840).
+func TestByteEqual_AutoChat_DM(t *testing.T) {
+	scene := SceneSpec{
+		RoomType:           RoomTypeDirect,
+		IncludeTimestamp:   true,
+		IncludeRoomPurpose: false, // DM path suppresses Purpose
+	}
+	got := renderScene(context.Background(), scene, dmRoomWithPurpose(), sampleMsgs(), RenderOptions{})
+
+	want := `[Current Room: "Alice / Bob" (ID: dm-1)]` + "\n" +
+		"\n" +
+		"[Direct Conversation]\n" +
+		"\n" +
+		"[09:30] agent-1: Hello there\n" +
+		"[09:31] human: Hi agent\n" +
+		"[09:32] system: Room phase changed to execution\n" +
+		"\n---\n" +
+		"This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n"
+	assert.Equal(t, want, got,
+		"AutoChat DM path must be byte-equal to auto_chat_scheduler.go:796-819")
+	// Verify the Purpose line is absent despite Purpose being set.
+	assert.NotContains(t, got, "[Room Purpose:",
+		"DM path must suppress Purpose line even when Purpose is non-empty")
+}
+
+// TestByteEqual_Orchestration_Sequential pins the
+// OrchestrationScheduler.buildCentralLoopPrompt /
+// generateFanoutReplyWithMsgID output
+// (orchestration_scheduler.go:515-536 / 765-803) for mode=sequential.
+func TestByteEqual_Orchestration_Sequential(t *testing.T) {
+	scene := SceneSpec{
+		OrchestrationMode:  ModeSequential,
+		IncludeTimestamp:   true,
+		IncludeRoomPurpose: true,
+	}
+	got := renderScene(context.Background(), scene, sampleRoom(), sampleMsgs(), RenderOptions{})
+
+	want := `[Current Room: "Engineering" (ID: room-1)]` + "\n" +
+		"[Room Purpose: Discuss architecture]\n" +
+		"[Orchestration Mode: sequential]\n" +
+		"\n" +
+		"Recent conversation:\n" +
+		"[09:30] agent-1: Hello there\n" +
+		"[09:31] human: Hi agent\n" +
+		"[09:32] system: Room phase changed to execution\n" +
+		"\n" +
+		"You are in a strict sequential turn chain (A→B→C). Speak directly to the topic. Do NOT use [PASS].\n"
+	assert.Equal(t, want, got,
+		"Orchestration sequential path must be byte-equal to orchestration_scheduler.go:515-536")
+}
+
+// TestByteEqual_Orchestration_AllModes sweeps the four orchestration modes
+// and asserts each produces its exact instruction footer
+// (orchestration_scheduler.go:539-551 modeSpecificInstruction).
+func TestByteEqual_Orchestration_AllModes(t *testing.T) {
+	cases := []struct {
+		mode        string
+		instruction string
+	}{
+		{ModeSequential, "You are in a strict sequential turn chain (A→B→C). Speak directly to the topic. Do NOT use [PASS]."},
+		{ModeHandoff, "You are in handoff mode. The current speaker holds the floor. To pass the floor, end your reply with '@name'. If you have nothing to add, briefly defer with '@<next>' instead of [PASS]."},
+		{ModeConcurrent, "This is a concurrent round. All members speak in parallel. Provide your independent perspective. Do NOT use [PASS]."},
+		{ModeGroupChat, "This is an orchestrated group chat. The orchestrator decides who speaks next."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			scene := SceneSpec{
+				OrchestrationMode:  tc.mode,
+				IncludeTimestamp:   true,
+				IncludeRoomPurpose: true,
+			}
+			got := renderScene(context.Background(), scene, sampleRoom(), sampleMsgs(), RenderOptions{})
+
+			want := `[Current Room: "Engineering" (ID: room-1)]` + "\n" +
+				"[Room Purpose: Discuss architecture]\n" +
+				"[Orchestration Mode: " + tc.mode + "]\n" +
+				"\n" +
+				"Recent conversation:\n" +
+				"[09:30] agent-1: Hello there\n" +
+				"[09:31] human: Hi agent\n" +
+				"[09:32] system: Room phase changed to execution\n" +
+				"\n" +
+				tc.instruction + "\n"
+			assert.Equal(t, want, got,
+				"Orchestration %s mode must be byte-equal", tc.mode)
+		})
+	}
 }

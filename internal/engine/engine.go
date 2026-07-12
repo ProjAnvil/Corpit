@@ -160,14 +160,10 @@ type Engine struct {
 	// TaskOrchestrator manages complex task decomposition, team assembly, and execution.
 	TaskOrchestrator *TaskOrchestrator
 
-	schedMu        sync.RWMutex
-	schedulers     map[string]*RoomScheduler
-	edSchedulers   map[string]*EventDrivenScheduler   // event-driven schedulers
-	acSchedulers   map[string]*AutoChatScheduler      // auto group-chat schedulers
-	orchSchedulers map[string]*OrchestrationScheduler // DSN_27: non-freeform modes
-	corpID         string
-	corpName       string
-	corpMission    string
+	schedReg    *SchedulerRegistry
+	corpID      string
+	corpName    string
+	corpMission string
 	// status atomic.Value stores EngineStatus; concurrency-safe.
 	// 与 agent.Runtime.status 同模式（atomic.Value + string enum）。
 	// 零值未 Store 前 Load 会 panic，NewEngine 必须在 return 前 Store 一次。
@@ -242,10 +238,7 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		socialEdgeRepo:       repository.NewSocialEdgeRepo(corpDB),
 		topicSnapshotRepo:    repository.NewTopicSnapshotRepo(corpDB),
 		decisionRecordRepo:   repository.NewDecisionRecordRepo(corpDB),
-		schedulers:           make(map[string]*RoomScheduler),
-		edSchedulers:         make(map[string]*EventDrivenScheduler),
-		acSchedulers:         make(map[string]*AutoChatScheduler),
-		orchSchedulers:       make(map[string]*OrchestrationScheduler),
+		schedReg:             NewSchedulerRegistry(),
 		logger:               slog.With("component", "engine"),
 		ExternalSkillScanner: config.NewExternalSkillScanner(""),
 		ToolApproval:         NewToolApprovalManager(eventBus),
@@ -946,47 +939,10 @@ func (e *Engine) Stop() error {
 	if e.TaskOrchestrator != nil {
 		e.TaskOrchestrator.Stop()
 	}
-	// Stop all schedulers — 先持锁 snapshot + 清空 4 个 map，解锁后逐个 Stop。
-	// RoomScheduler.Stop 会 <-done 阻塞等待 loop goroutine 退出，持锁期间阻塞
-	// 会卡住所有并发 StartConversation / StopConversation / IsSchedulerRunning
-	// 等抢 schedMu 的调用。snapshot 成本极低（一次 map copy），换来零锁持有期阻塞。
-	// 同时消除 range-delete 与并发 StartConversation 的 map iteration/write race。
-	e.schedMu.Lock()
-	roomScheds := make([]*RoomScheduler, 0, len(e.schedulers))
-	for id, s := range e.schedulers {
-		roomScheds = append(roomScheds, s)
-		delete(e.schedulers, id)
-	}
-	edScheds := make([]*EventDrivenScheduler, 0, len(e.edSchedulers))
-	for id, s := range e.edSchedulers {
-		edScheds = append(edScheds, s)
-		delete(e.edSchedulers, id)
-	}
-	acScheds := make([]*AutoChatScheduler, 0, len(e.acSchedulers))
-	for id, s := range e.acSchedulers {
-		acScheds = append(acScheds, s)
-		delete(e.acSchedulers, id)
-	}
-	orchScheds := make([]*OrchestrationScheduler, 0, len(e.orchSchedulers))
-	for id, s := range e.orchSchedulers {
-		orchScheds = append(orchScheds, s)
-		delete(e.orchSchedulers, id)
-	}
-	e.schedMu.Unlock()
-
-	// 解锁后逐个 Stop（可能阻塞，但不影响其他持锁路径）
-	for _, s := range roomScheds {
-		s.Stop()
-	}
-	for _, s := range edScheds {
-		s.Stop()
-	}
-	for _, s := range acScheds {
-		s.Stop()
-	}
-	for _, s := range orchScheds {
-		s.Stop()
-	}
+	// Stop all schedulers — SchedulerRegistry.StopAll snapshots the four maps
+	// under the write lock, clears them, then stops each scheduler outside the
+	// lock (scheduler Stop may block on <-done).
+	e.schedReg.StopAll()
 	for _, rt := range e.AgentRegistry.List() {
 		rt.SetStatus(agent.StatusOffline)
 	}
@@ -1013,9 +969,7 @@ func (e *Engine) StartConversation(ctx context.Context, roomID string, cfg RoomC
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
-	e.schedMu.Lock()
-	e.schedulers[roomID] = sched
-	e.schedMu.Unlock()
+	e.schedReg.RegisterRoom(roomID, sched)
 	sched.Start(ctx)
 	return sched
 }
@@ -1055,24 +1009,7 @@ func (e *Engine) ConversationConfigFromSettings() RoomConversationConfig {
 
 // StopConversation stops a room scheduler.
 func (e *Engine) StopConversation(roomID string) {
-	e.schedMu.Lock()
-	defer e.schedMu.Unlock()
-	if sched, ok := e.schedulers[roomID]; ok {
-		sched.Stop()
-		delete(e.schedulers, roomID)
-	}
-	if sched, ok := e.edSchedulers[roomID]; ok {
-		sched.Stop()
-		delete(e.edSchedulers, roomID)
-	}
-	if sched, ok := e.acSchedulers[roomID]; ok {
-		sched.Stop()
-		delete(e.acSchedulers, roomID)
-	}
-	if sched, ok := e.orchSchedulers[roomID]; ok {
-		sched.Stop()
-		delete(e.orchSchedulers, roomID)
-	}
+	e.schedReg.StopRoom(roomID)
 }
 
 // CancelRoom cancels all ongoing agent work in a room by stopping and
@@ -1232,20 +1169,7 @@ func (e *Engine) RetryAgent(ctx context.Context, roomID, agentID, triggerMsgID s
 // implements retryCapableScheduler, or nil if none. Priority matches
 // SchedulerKindRunning: orchestration > autochat > event_driven > legacy.
 func (e *Engine) lookupRetryScheduler(roomID string) retryCapableScheduler {
-	e.schedMu.RLock()
-	defer e.schedMu.RUnlock()
-	if s, ok := e.orchSchedulers[roomID]; ok {
-		return s
-	}
-	if s, ok := e.acSchedulers[roomID]; ok {
-		return s
-	}
-	if s, ok := e.edSchedulers[roomID]; ok {
-		return s
-	}
-	// Legacy RoomScheduler (pre-DSN_27 freeform) does not implement
-	// retryCapableScheduler; nil signals the caller to error out.
-	return nil
+	return e.schedReg.LookupRetry(roomID)
 }
 
 // restartScheduler re-creates the appropriate scheduler for a room via the factory
@@ -1261,9 +1185,7 @@ func (e *Engine) StartEventDrivenConversation(ctx context.Context, roomID string
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
-	e.schedMu.Lock()
-	e.edSchedulers[roomID] = sched
-	e.schedMu.Unlock()
+	e.schedReg.RegisterEventDriven(roomID, sched)
 	sched.Start(ctx)
 	return sched
 }
@@ -1567,9 +1489,7 @@ func (e *Engine) StartAutoConversation(ctx context.Context, roomID string, cfg A
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
-	e.schedMu.Lock()
-	e.acSchedulers[roomID] = sched
-	e.schedMu.Unlock()
+	e.schedReg.RegisterAutoChat(roomID, sched)
 
 	// Inject distiller if we have a provider and memory manager
 	if e.MemoryManager != nil {
@@ -1756,22 +1676,7 @@ func (e *Engine) EnsureSchedulerForRoom(ctx context.Context, roomID, freeformHin
 // Used by tests and operational dashboards; dispatch logic must not consult it
 // (use ResolveSchedulerForRoom for decisions, this method only reports state).
 func (e *Engine) SchedulerKindRunning(roomID string) string {
-	e.schedMu.RLock()
-	defer e.schedMu.RUnlock()
-	if _, ok := e.orchSchedulers[roomID]; ok {
-		return SchedKindOrchestration
-	}
-	if _, ok := e.acSchedulers[roomID]; ok {
-		return SchedKindAutoChat
-	}
-	if _, ok := e.edSchedulers[roomID]; ok {
-		return SchedKindEventDriven
-	}
-	if _, ok := e.schedulers[roomID]; ok {
-		// Legacy RoomScheduler (pre-DSN_27 freeform path) behaves like AutoChat.
-		return SchedKindAutoChat
-	}
-	return ""
+	return e.schedReg.KindRunning(roomID)
 }
 
 // Scheduler kind labels returned by SchedulerKindRunning.
@@ -1849,9 +1754,7 @@ func (e *Engine) startOrchestration(ctx context.Context, roomID string) error {
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
-	e.schedMu.Lock()
-	e.orchSchedulers[roomID] = sched
-	e.schedMu.Unlock()
+	e.schedReg.RegisterOrchestration(roomID, sched)
 	sched.Start(ctx)
 	e.logger.Info("orchestration scheduler started", "room", roomID, "mode", mode)
 	return nil
@@ -1885,41 +1788,17 @@ func (e *Engine) RecordAudit(ctx context.Context, agentID, action, detailJSON st
 
 // IsSchedulerRunning checks whether a scheduler is active for the given room.
 func (e *Engine) IsSchedulerRunning(roomID string) bool {
-	e.schedMu.RLock()
-	defer e.schedMu.RUnlock()
-	if _, ok := e.schedulers[roomID]; ok {
-		return true
-	}
-	if _, ok := e.edSchedulers[roomID]; ok {
-		return true
-	}
-	if _, ok := e.acSchedulers[roomID]; ok {
-		return true
-	}
-	if _, ok := e.orchSchedulers[roomID]; ok {
-		return true
-	}
-	return false
+	return e.schedReg.IsRunning(roomID)
 }
 
 // PauseConversation pauses the RoomScheduler for a room if one is running.
 func (e *Engine) PauseConversation(roomID string) {
-	e.schedMu.RLock()
-	sched, ok := e.schedulers[roomID]
-	e.schedMu.RUnlock()
-	if ok {
-		sched.Pause()
-	}
+	e.schedReg.PauseRoom(roomID)
 }
 
 // ResumeConversation resumes the RoomScheduler for a room if one is paused.
 func (e *Engine) ResumeConversation(roomID string) {
-	e.schedMu.RLock()
-	sched, ok := e.schedulers[roomID]
-	e.schedMu.RUnlock()
-	if ok {
-		sched.Resume()
-	}
+	e.schedReg.ResumeRoom(roomID)
 }
 
 // ---------------------------------------------------------------------------

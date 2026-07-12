@@ -20,13 +20,13 @@ import (
 // provider.
 type stubRetryProvider struct{}
 
-func (s *stubRetryProvider) Name() string                                                     { return "stub" }
-func (s *stubRetryProvider) Ping(_ context.Context) error                                     { return nil }
-func (s *stubRetryProvider) SupportsTools() bool                                              { return false }
-func (s *stubRetryProvider) Close() error                                                     { return nil }
+func (s *stubRetryProvider) Name() string                 { return "stub" }
+func (s *stubRetryProvider) Ping(_ context.Context) error { return nil }
+func (s *stubRetryProvider) SupportsTools() bool          { return false }
+func (s *stubRetryProvider) Close() error                 { return nil }
 func (s *stubRetryProvider) QuerySync(_ context.Context, _ string, _ *provider.QueryOptions) ([]provider.ProviderMessage, error) {
 	return []provider.ProviderMessage{{
-		Role: provider.RoleAssistant,
+		Role:    provider.RoleAssistant,
 		Content: []provider.ContentBlock{{Type: provider.ContentText, Text: "stub reply"}},
 	}}, nil
 }
@@ -62,10 +62,7 @@ func setupRetryAgentEngine(t *testing.T) (*Engine, string, string) {
 		AgentRegistry:   registry,
 		EventBus:        eventBus,
 		messageRepo:     repository.NewMessageRepo(db.DB),
-		schedulers:      make(map[string]*RoomScheduler),
-		edSchedulers:    make(map[string]*EventDrivenScheduler),
-		acSchedulers:    make(map[string]*AutoChatScheduler),
-		orchSchedulers:  make(map[string]*OrchestrationScheduler),
+		schedReg:        NewSchedulerRegistry(),
 		logger:          slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
 

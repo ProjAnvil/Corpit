@@ -18,6 +18,23 @@ type Config struct {
 	Logging  LoggingConfig  `mapstructure:"logging"`
 	Frontend FrontendConfig `mapstructure:"frontend"`
 	Sandbox  SandboxConfig  `mapstructure:"sandbox"`
+	Features FeaturesConfig `mapstructure:"features"`
+}
+
+// FeaturesConfig carries runtime feature flags that gate progressive
+// rollouts (DSN_36 §6.1). All flags default to false (zero value) so an
+// absent `features:` section leaves existing behaviour unchanged. Flags
+// are intentionally temporary — they are removed once the migration is
+// complete (DSN_36 §6.2 step 2.5).
+type FeaturesConfig struct {
+	// ContextAssemblerEnabled gates the ContextAssembler rollout in the
+	// scheduler layer (DSN_36 §6.2 step 1.3). When true, RoomScheduler
+	// delegates buildContextPrompt to ctxasm.ContextAssembler.Assemble;
+	// when false (default), the legacy inlined prompt builder runs
+	// unchanged. The flag is corp-wide because it lives in the top-level
+	// configuration file, not in the per-corp database — it is a binary
+	// operator toggle, not a user-facing setting.
+	ContextAssemblerEnabled bool `mapstructure:"context_assembler_enabled"`
 }
 
 // SandboxConfig holds runtime toggles for the DSN_23/26 sandbox enforcement

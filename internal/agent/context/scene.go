@@ -51,6 +51,19 @@ type SceneSpec struct {
 	// and event schedulers do not.
 	IncludeTimestamp bool
 
+	// IncludeRoomPurpose controls whether the "[Room Purpose: ...]" header
+	// line is rendered when room.Purpose is non-empty. Most schedulers
+	// (Room/EventDriven/AutoChat group/Orchestration) print it; the DM
+	// variants of AutoChat (generateDirectReply / generateDirectReplyStream)
+	// suppress it. Default false — callers that want the legacy behaviour
+	// must set this explicitly to true.
+	//
+	// This dimension exists because the DM and group paths of different
+	// schedulers diverge on this single line (see DSN §2.1.4 vs §2.1.1);
+	// SceneSpec captures the difference as data rather than as a separate
+	// render function.
+	IncludeRoomPurpose bool
+
 	// InstructionOverride replaces the auto-generated instruction footer.
 	// When empty, the footer is derived from RoomType + OrchestrationMode.
 	// When set, it is appended verbatim after a "\n\n" separator.
@@ -138,13 +151,18 @@ type RenderOptions struct {
 // explicit quote characters. %q would additionally backslash-escape any
 // embedded quotes in the name, diverging from the byte-equal contract
 // required by step 1.3.
-func roomHeader(room *repository.ChatRoom) string {
+//
+// The "[Room Purpose: ...]" line is gated by SceneSpec.IncludeRoomPurpose:
+// most schedulers print it whenever room.Purpose is non-empty, but the DM
+// variants of AutoChat (generateDirectReply / generateDirectReplyStream)
+// suppress it (auto_chat_scheduler.go:802-805 emit only the room name line).
+func roomHeader(scene SceneSpec, room *repository.ChatRoom) string {
 	if room == nil {
 		return ""
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[Current Room: \"%s\" (ID: %s)]\n", room.Name, room.ID)
-	if room.Purpose != "" {
+	if scene.IncludeRoomPurpose && room.Purpose != "" {
 		fmt.Fprintf(&sb, "[Room Purpose: %s]\n", room.Purpose)
 	}
 	return sb.String()
@@ -302,7 +320,7 @@ func renderScene(ctx context.Context, scene SceneSpec, room *repository.ChatRoom
 	var sb strings.Builder
 
 	// 1. Room header (every scheduler emits this when room info is available).
-	if hdr := roomHeader(room); hdr != "" {
+	if hdr := roomHeader(scene, room); hdr != "" {
 		sb.WriteString(hdr)
 	}
 

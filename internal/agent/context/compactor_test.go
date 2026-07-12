@@ -279,3 +279,105 @@ func TestBuildCompactionPrompt_PreservesMessages(t *testing.T) {
 	assert.Contains(t, p, "Decisions and rationale")
 	assert.Contains(t, p, "@mentions")
 }
+
+// TestCompactor_SummaryExceedsBudgetFallsBackCount pins the QA-found
+// invariant (DSN_36 batch 2 块 B): when the LLM returns a summary whose
+// own token count exceeds the budget — leaving no room for any recent
+// messages — Compact MUST NOT report Compacted=true with an over-budget
+// summary and empty recentMsgs. Instead it falls back to count-based
+// truncation of the raw history and reports Compacted=false.
+//
+// Constructed scenario (charsEstimator returns len/4):
+//   - budget = 50 tokens (threshold override = 45)
+//   - input: 50 long messages, each ~185 chars → ~47 tokens/msg → ~2.3k
+//     tokens total, well over threshold → compaction triggers.
+//   - fake LLM returns a 300-char summary → charsEstimator yields 75
+//     tokens → exceeds the 50-token budget on its own.
+//
+// Expected output:
+//   - Compacted == false (summary could not be honoured)
+//   - Summary == "" (the over-budget summary was discarded)
+//   - RecentMsgs == last MessageCountFallback messages of the input
+//     (count-based fallback, NOT empty)
+//   - LLM was invoked exactly once (the over-budget summary came from a
+//     real call — we don't retry)
+func TestCompactor_SummaryExceedsBudgetFallsBackCount(t *testing.T) {
+	est := NewCharsEstimator()
+	// 300 chars / 4 = 75 tokens under charsEstimator.
+	overBudgetSummary := strings.Repeat("x", 300)
+	// Sanity check the estimator produces the expected 75-token count so
+	// the test fails loudly (rather than silently passing) if the
+	// estimator formula ever changes.
+	require.Equal(t, 75, est.Estimate(overBudgetSummary),
+		"test setup invariant: 300-char summary must estimate to 75 tokens")
+
+	prov := &fakeProvider{summary: overBudgetSummary}
+
+	const messageCountFallback = 8
+	c := NewConversationCompactor(est, prov,
+		WithCompactionTrigger(CompactionTrigger{
+			TokenThreshold:       45,
+			MessageCountFallback: messageCountFallback,
+		}),
+	)
+
+	// 50 long messages: each ~185 chars → ~47 tokens. Triggers compaction.
+	msgs := longMsgs(50)
+	const budget = 50
+	res, err := c.Compact(context.Background(), msgs, budget)
+	require.NoError(t, err, "Compact must not propagate errors on over-budget summary")
+
+	require.False(t, res.Compacted,
+		"over-budget summary must NOT be reported as Compacted=true")
+	assert.Empty(t, res.Summary,
+		"over-budget summary must be discarded, not returned")
+	assert.NotEmpty(t, res.RecentMsgs,
+		"count-based fallback must keep at least one message")
+	assert.Equal(t, messageCountFallback, len(res.RecentMsgs),
+		"count-based fallback must keep exactly MessageCountFallback messages")
+	// The fallback window must be the LAST N messages (most recent).
+	assert.Equal(t, msgs[len(msgs)-messageCountFallback:], res.RecentMsgs)
+	assert.Equal(t, 1, prov.calls,
+		"LLM must be invoked exactly once — over-budget summary is not retried")
+
+	// Invariant: when Compacted=true, summary_tokens + recent_tokens ≤
+	// budget. Here Compacted=false so the invariant is vacuously satisfied;
+	// but we additionally check that no summary leaks into the output.
+	assert.Equal(t, 0, res.SummaryTokens)
+}
+
+// TestFallbackCountTruncate_Cases exercises the fallbackCountTruncate
+// helper directly — the count-based truncation used when compaction
+// cannot produce a usable summary.
+func TestFallbackCountTruncate_Cases(t *testing.T) {
+	msgs := []*repository.Message{
+		{ID: "1"}, {ID: "2"}, {ID: "3"}, {ID: "4"}, {ID: "5"},
+	}
+	cases := []struct {
+		name     string
+		maxCount int
+		wantIDs  []string
+	}{
+		{"maxCount=3 keeps last 3", 3, []string{"3", "4", "5"}},
+		{"maxCount=0 returns all (no truncation)", 0, []string{"1", "2", "3", "4", "5"}},
+		{"maxCount<0 returns all", -1, []string{"1", "2", "3", "4", "5"}},
+		{"maxCount>=len returns all", 5, []string{"1", "2", "3", "4", "5"}},
+		{"maxCount=1 keeps only last", 1, []string{"5"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fallbackCountTruncate(msgs, tc.maxCount)
+			gotIDs := make([]string, len(got))
+			for i, m := range got {
+				gotIDs[i] = m.ID
+			}
+			assert.Equal(t, tc.wantIDs, gotIDs)
+		})
+	}
+
+	// Nil input must not panic.
+	assert.NotPanics(t, func() {
+		got := fallbackCountTruncate(nil, 3)
+		assert.Nil(t, got)
+	})
+}

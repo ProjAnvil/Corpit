@@ -59,8 +59,9 @@ func directRoom() *repository.ChatRoom {
 // sender messages → "---" → full PASS instructions.
 func TestRenderScene_RoomScheduler_Group(t *testing.T) {
 	scene := SceneSpec{
-		RoomType:           RoomTypeGroup,
-		ResolveSenderNames: true,
+		RoomType:            RoomTypeGroup,
+		ResolveSenderNames:  true,
+		IncludeRoomPurpose:  true,
 	}
 	opts := RenderOptions{
 		Resolver: stubResolver{names: map[string]string{
@@ -117,9 +118,10 @@ func TestRenderScene_RoomScheduler_DM(t *testing.T) {
 // (DSN §2.1.2).
 func TestRenderScene_EventDriven_GroupWithPhase(t *testing.T) {
 	scene := SceneSpec{
-		RoomType:           RoomTypeGroup,
-		Phase:              "execution",
-		ResolveSenderNames: true,
+		RoomType:            RoomTypeGroup,
+		Phase:               "execution",
+		ResolveSenderNames:  true,
+		IncludeRoomPurpose:  true,
 	}
 	out := renderScene(context.Background(), scene, sampleRoom(), sampleMsgs(), RenderOptions{
 		Resolver: stubResolver{names: map[string]string{"agent-1": "Alice", "human": "Bob"}},
@@ -213,6 +215,7 @@ func TestRenderScene_Orchestration_AllModes(t *testing.T) {
 func TestRenderScene_InstructionOverride(t *testing.T) {
 	scene := SceneSpec{
 		RoomType:            RoomTypeGroup,
+		IncludeRoomPurpose:  true,
 		InstructionOverride: "CUSTOM FOOTER: do the thing.",
 	}
 	out := renderScene(context.Background(), scene, sampleRoom(), sampleMsgs(), RenderOptions{})
@@ -228,7 +231,7 @@ func TestRenderScene_InstructionOverride(t *testing.T) {
 // blank and lets the room data decide.
 func TestRenderScene_AutoRoomTypeDerivation(t *testing.T) {
 	// Empty RoomType + direct room → DM footer.
-	sceneDirect := SceneSpec{RoomType: ""} // blank: derive from room
+	sceneDirect := SceneSpec{RoomType: "", IncludeRoomPurpose: true} // blank: derive from room
 	out := renderScene(context.Background(), sceneDirect, directRoom(), sampleMsgs(), RenderOptions{})
 	assert.Contains(t, out, "[Direct Conversation]")
 	assert.Contains(t, out, "This is a private 1-on-1 conversation.")
@@ -262,7 +265,7 @@ func TestRenderScene_NilRoom(t *testing.T) {
 // SummaryPrefix and MemoryBlock decorations appear in the right places
 // (summary before messages, memory after).
 func TestRenderScene_SummaryAndMemoryDecorations(t *testing.T) {
-	scene := SceneSpec{RoomType: RoomTypeGroup, ResolveSenderNames: true}
+	scene := SceneSpec{RoomType: RoomTypeGroup, ResolveSenderNames: true, IncludeRoomPurpose: true}
 	opts := RenderOptions{
 		Resolver:     stubResolver{names: map[string]string{"agent-1": "Alice"}},
 		SummaryPrefix: "Earlier we agreed to ship on Friday.",
@@ -353,7 +356,7 @@ func TestRoomHeader_QuotedNameNoEscaping(t *testing.T) {
 		Name:     `Room "Alpha"`,
 		Purpose: "anything",
 	}
-	got := roomHeader(room)
+	got := roomHeader(SceneSpec{IncludeRoomPurpose: true}, room)
 	want := `[Current Room: "Room "Alpha"" (ID: r-1)]` + "\n[Room Purpose: anything]\n"
 	assert.Equal(t, want, got)
 
@@ -364,11 +367,75 @@ func TestRoomHeader_QuotedNameNoEscaping(t *testing.T) {
 	// Also exercise the full renderScene path to catch any future
 	// refactoring that bypasses roomHeader.
 	out := renderScene(context.Background(),
-		SceneSpec{RoomType: RoomTypeGroup},
+		SceneSpec{RoomType: RoomTypeGroup, IncludeRoomPurpose: true},
 		room,
 		nil,
 		RenderOptions{},
 	)
 	assert.Contains(t, out, `[Current Room: "Room "Alpha"" (ID: r-1)]`)
 	assert.NotContains(t, out, `\"`)
+}
+
+// TestRoomHeader_IncludeRoomPurpose_Gated pins the QA-found dimension
+// (DSN_36 batch 2 块 A): the "[Room Purpose: ...]" line must be emitted
+// ONLY when SceneSpec.IncludeRoomPurpose is true AND room.Purpose is
+// non-empty. AutoChat's DM path (generateDirectReply /
+// generateDirectReplyStream — auto_chat_scheduler.go:802-805) does NOT
+// emit the Purpose line even when Purpose is set, whereas the group
+// paths and the Room/EventDriven schedulers always do.
+func TestRoomHeader_IncludeRoomPurpose_Gated(t *testing.T) {
+	roomWithPurpose := &repository.ChatRoom{
+		ID:       "dm-1",
+		Name:     "Alice / Bob",
+		Purpose:  "Private mentorship", // non-empty — exercises the gate
+		RoomType: repository.RoomTypeDirect,
+	}
+
+	// DM scene + Purpose non-empty + IncludeRoomPurpose=false → suppress
+	// the Purpose line (mirrors AutoChat.generateDirectReply).
+	dmOut := renderScene(context.Background(),
+		SceneSpec{RoomType: RoomTypeDirect, IncludeRoomPurpose: false},
+		roomWithPurpose,
+		sampleMsgs(),
+		RenderOptions{},
+	)
+	assert.Contains(t, dmOut, `[Current Room: "Alice / Bob" (ID: dm-1)]`)
+	assert.NotContains(t, dmOut, "[Room Purpose:",
+		"DM scene with IncludeRoomPurpose=false must NOT emit the Purpose line")
+
+	// group scene + IncludeRoomPurpose=true → emit the Purpose line.
+	grpOut := renderScene(context.Background(),
+		SceneSpec{RoomType: RoomTypeGroup, IncludeRoomPurpose: true},
+		roomWithPurpose,
+		sampleMsgs(),
+		RenderOptions{},
+	)
+	assert.Contains(t, grpOut, "[Room Purpose: Private mentorship]",
+		"group scene with IncludeRoomPurpose=true must emit the Purpose line")
+
+	// Direct roomHeader call: IncludeRoomPurpose=false produces only the
+	// room-name line even when Purpose is set.
+	hdrOnly := roomHeader(SceneSpec{IncludeRoomPurpose: false}, roomWithPurpose)
+	assert.Equal(t, `[Current Room: "Alice / Bob" (ID: dm-1)]`+"\n", hdrOnly,
+		"roomHeader must omit Purpose line when IncludeRoomPurpose=false")
+
+	// And IncludeRoomPurpose=true produces both lines.
+	hdrBoth := roomHeader(SceneSpec{IncludeRoomPurpose: true}, roomWithPurpose)
+	assert.Equal(t,
+		`[Current Room: "Alice / Bob" (ID: dm-1)]`+"\n"+
+			"[Room Purpose: Private mentorship]\n", hdrBoth)
+}
+
+// TestRoomHeader_IncludeRoomPurpose_EmptyPurpose ensures the Purpose line
+// is suppressed when room.Purpose is empty even if IncludeRoomPurpose=true
+// — matching every scheduler's `if room.Purpose != ""` guard.
+func TestRoomHeader_IncludeRoomPurpose_EmptyPurpose(t *testing.T) {
+	emptyPurposeRoom := &repository.ChatRoom{
+		ID:      "r-x",
+		Name:    "NoPurpose",
+		Purpose: "",
+	}
+	hdr := roomHeader(SceneSpec{IncludeRoomPurpose: true}, emptyPurposeRoom)
+	assert.Equal(t, `[Current Room: "NoPurpose" (ID: r-x)]`+"\n", hdr,
+		"empty Purpose must suppress the Purpose line regardless of IncludeRoomPurpose")
 }

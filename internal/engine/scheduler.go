@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
+	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -61,6 +62,26 @@ type RoomScheduler struct {
 	corpLogger        *slog.Logger    // corp-level scheduler file log
 	consecutivePasses int             // resets to 0 when an agent actually speaks
 	mutedAgents       map[string]bool // agents skipped during scheduling
+
+	// contextAssembler + sceneSpec are wired by Engine.StartConversation
+	// when the corp's feature flag (FeaturesConfig.ContextAssemblerEnabled)
+	// is true. When contextAssembler == nil, buildContextPrompt falls back
+	// to the legacy inlined prompt builder — preserving the byte-equal
+	// contract documented in DSN_36 §6.3 (feature flag OFF ⇒ zero change).
+	//
+	// The sceneSpec is fixed at scheduler construction time and does not
+	// vary per call; RoomScheduler's spec mirrors the legacy behaviour
+	// (DSN_36 §6.2 step 1.3):
+	//   - ResolveSenderNames:   true  (RoomScheduler always resolves)
+	//   - IncludeTimestamp:     false (no "[HH:MM]" prefix)
+	//   - IncludeRoomPurpose:   true  (RoomScheduler prints Purpose on
+	//                                  every path — DM and group alike)
+	//   - RoomType:             ""    (derived per-call from room.IsDirect())
+	//
+	// Both fields are read-only after Start; the scheduler loop is
+	// single-threaded so no locking is required to consume them.
+	contextAssembler *ctxasm.ContextAssemblerImpl
+	sceneSpec        ctxasm.SceneSpec
 }
 
 // RoomConversationConfig holds per-room scheduler settings.
@@ -124,6 +145,29 @@ func NewRoomScheduler(
 func (s *RoomScheduler) WithCorpLogger(l *slog.Logger) *RoomScheduler {
 	s.corpLogger = l.With("component", "room_scheduler", "room", s.roomID)
 	return s
+}
+
+// SetContextAssembler wires the ContextAssembler delegation path on this
+// scheduler (DSN_36 §6.2 step 1.3). When assembl is non-nil,
+// buildContextPrompt delegates to assembl.Assemble using the supplied
+// sceneSpec; when nil, the legacy inlined prompt builder runs unchanged.
+//
+// The sceneSpec must mirror the legacy RoomScheduler behaviour so that
+// feature flag ON produces a byte-equal prompt (DSN_36 §6.3):
+//
+//   - ResolveSenderNames: true
+//   - IncludeTimestamp:   false
+//   - IncludeRoomPurpose: true
+//	  (RoomScheduler prints Purpose on both DM and group paths)
+//   - RoomType: "" (derived per-call from room.IsDirect())
+//
+// Engine.StartConversation is the only caller; it constructs the
+// assembler + spec once when the corp's feature flag is on, and skips
+// the call entirely when off, so a zero-value *RoomScheduler keeps the
+// legacy path by default.
+func (s *RoomScheduler) SetContextAssembler(assembl *ctxasm.ContextAssemblerImpl, sceneSpec ctxasm.SceneSpec) {
+	s.contextAssembler = assembl
+	s.sceneSpec = sceneSpec
 }
 
 // logCorp writes to the corp-level scheduler log file if available.
@@ -553,6 +597,25 @@ func stripPassToken(response string) string {
 }
 
 func (s *RoomScheduler) buildContextPrompt(ctx context.Context, agentID string) (string, error) {
+	// Feature flag ON path (DSN_36 §6.2 step 1.3): delegate to
+	// ContextAssembler when Engine wired one in. The assembler's
+	// fetchLimit is configured to match s.contextLimit and its history
+	// budget is sized so compaction never triggers — producing a
+	// byte-equal prompt to the legacy path below (DSN_36 §6.3).
+	if s.contextAssembler != nil {
+		result, err := s.contextAssembler.Assemble(ctx, ctxasm.AssembleRequest{
+			AgentID: agentID,
+			RoomID:  s.roomID,
+			Scene:   s.sceneSpec,
+		})
+		if err != nil {
+			return "", fmt.Errorf("context assembler: %w", err)
+		}
+		return result.Message, nil
+	}
+
+	// Legacy path: inlined prompt builder. Unchanged when the feature
+	// flag is OFF (s.contextAssembler == nil).
 	msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, s.contextLimit)
 	if err != nil {
 		return "", fmt.Errorf("get messages: %w", err)

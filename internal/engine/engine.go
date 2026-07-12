@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
+	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/crypto"
 	"github.com/ProjAnvil/Corpit/internal/memory"
@@ -187,6 +189,21 @@ type Engine struct {
 	// reindexMu guards reindexJob. The mutex is zero-value-ready.
 	reindexMu  sync.Mutex
 	reindexJob *reindexJob // current or most-recent async reindex job
+
+	// contextAssembler is the shared ctxasm.ContextAssemblerImpl instance
+	// built lazily by StartConversation when the corp's feature flag
+	// (FeaturesConfig.ContextAssemblerEnabled, DSN_36 §6.2 step 1.3) is
+	// on. When the flag is off the field stays nil and every scheduler
+	// keeps its legacy inlined prompt builder (byte-equal to the pre-DSN_36
+	// behaviour, see DSN_36 §6.3). Once non-nil it is reused for every
+	// subsequent RoomScheduler on this Engine — the assembler is stateless
+	// apart from its logger, so sharing is safe.
+	//
+	// contextAssemblerMu serialises the lazy init from concurrent
+	// StartConversation callers; reads after init are lock-free because
+	// the pointer is write-once.
+	contextAssemblerMu sync.Mutex
+	contextAssembler   *ctxasm.ContextAssemblerImpl
 }
 
 // NewEngine creates a new Corp Engine, initializing all sub-modules.
@@ -969,9 +986,97 @@ func (e *Engine) StartConversation(ctx context.Context, roomID string, cfg RoomC
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
+	// Feature flag (DSN_36 §6.2 step 1.3): wire ContextAssembler when the
+	// corp's flag is ON. The flag defaults to false (FeaturesConfig zero
+	// value), so absent configuration leaves the legacy inlined prompt
+	// builder as the sole code path — byte-equal to pre-DSN_36 behaviour
+	// (DSN_36 §6.3).
+	if e.Config != nil && e.Config.Features.ContextAssemblerEnabled {
+		assembl := e.getOrCreateContextAssembler(cfg.ContextLimit)
+		// SceneSpec mirrors the legacy RoomScheduler behaviour so the
+		// assembler's output is byte-equal to the inlined path:
+		//   - ResolveSenderNames=true: agentRepo.GetByID resolution
+		//   - IncludeTimestamp=false:  no "[HH:MM]" prefix
+		//   - IncludeRoomPurpose=true:  RoomScheduler prints Purpose on
+		//                               every path (DM and group alike)
+		//   - RoomType="":              derived per-call from
+		//                               room.IsDirect() inside Assemble,
+		//                               matching the legacy isDirect branch
+		sceneSpec := ctxasm.SceneSpec{
+			ResolveSenderNames:  true,
+			IncludeTimestamp:    false,
+			IncludeRoomPurpose:  true,
+		}
+		sched.SetContextAssembler(assembl, sceneSpec)
+	}
 	e.schedReg.RegisterRoom(roomID, sched)
 	sched.Start(ctx)
 	return sched
+}
+
+// getOrCreateContextAssembler lazily builds (and caches on the Engine) the
+// shared ContextAssemblerImpl used by every RoomScheduler on this engine
+// when the feature flag is on. The assembler is configured so that
+// Phase 1 byte-equality holds (DSN_36 §6.3):
+//
+//   - fetchLimit is the scheduler's contextLimit (default 20) — same
+//     message count as the legacy GetMessages call, so the rendered
+//     message list matches.
+//   - history budget is set to math.MaxInt32, which disables compaction
+//     triggering (token total can never exceed budget*0.9). Compaction
+//     activation is deferred to step 1.5.
+//   - MemorySelector is left as nilMemorySelector (no per-turn memory
+//     injection; MemorySelector lands in Phase 2).
+//   - The compactor is constructed with a nil provider — even if
+//     compaction somehow triggered, the offline fallback path would run
+//     instead of calling an LLM.
+//
+// The first call performs the construction under contextAssemblerMu;
+// later calls return the cached instance with the lock held only for the
+// pointer read. The instance is stateless apart from its logger, so
+// sharing across rooms is safe.
+//
+// contextLimit from subsequent callers is intentionally ignored once the
+// cached instance exists — the first room's limit wins. This is by
+// design: the corp-wide flag and the legacy default (20) make this a
+// non-issue in practice, and per-room limits would require per-room
+// assemblers (deferred to Phase 2 when compaction actually activates).
+func (e *Engine) getOrCreateContextAssembler(contextLimit int) *ctxasm.ContextAssemblerImpl {
+	e.contextAssemblerMu.Lock()
+	defer e.contextAssemblerMu.Unlock()
+	if e.contextAssembler != nil {
+		return e.contextAssembler
+	}
+
+	est := ctxasm.NewDefaultEstimator()
+	// History budget sized so the SummaryBufferCompactor's token trigger
+	// (DefaultCompactionTrigger returns budget*0.9) never fires — any
+	// realistic message list's token total stays well under MaxInt32.
+	// This keeps step 1.3 byte-equal: the compactor returns the raw
+	// messages unchanged (Compacted=false) every turn.
+	budget := ctxasm.TokenBudget{
+		Total:   math.MaxInt32,
+		History: math.MaxInt32,
+	}
+	// nil provider ⇒ compactor's LLM call path is unreachable; even if
+	// the trigger somehow fired, the offline fallback (keep recent,
+	// drop older without summary) would run instead of calling an LLM.
+	compactor := ctxasm.NewConversationCompactor(est, nil)
+
+	log := e.logger
+	if log == nil {
+		log = slog.Default()
+	}
+	e.contextAssembler = ctxasm.NewContextAssembler(
+		e.ChatRoomManager,
+		compactor,
+		est,
+		budget,
+		ctxasm.WithResolver(ctxasm.NewAgentResolver(e.agentRepo)),
+		ctxasm.WithFetchLimit(contextLimit),
+		ctxasm.WithLogger(log.With("component", "context_assembler")),
+	)
+	return e.contextAssembler
 }
 
 // ConversationConfigFromSettings builds a RoomConversationConfig from the database scheduler config.

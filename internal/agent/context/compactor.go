@@ -247,6 +247,26 @@ func (c *summaryBufferCompactor) Compact(ctx context.Context, msgs []*repository
 		recentMsgs = recentMsgs[1:]
 	}
 
+	// Hardened (DSN_36 batch 2 块 B, QA-tracked): if the LLM-produced
+	// summary ITSELF exceeds the budget — even with an empty recent
+	// window — we cannot use it. Previously the loop above would drain
+	// recentMsgs to zero and still report Compacted=true, leaking an
+	// over-budget summary into the assembled prompt. Fall back instead to
+	// pure count-based truncation of the original message list (the
+	// MessageCountFallback knob) and report Compacted=false so the caller
+	// knows compaction did not actually succeed. This keeps the invariant
+	// "summary_tokens + recent_tokens ≤ budget" holding on every return
+	// path with Compacted=true.
+	if summaryTokens > budget {
+		c.logger.Warn("compaction summary exceeds budget; discarding summary and falling back to count-based truncation",
+			"summary_tokens", summaryTokens, "budget", budget,
+			"message_count_fallback", trigger.MessageCountFallback)
+		return &SummaryBufferResult{
+			RecentMsgs: fallbackCountTruncate(msgs, trigger.MessageCountFallback),
+			Compacted:  false,
+		}, nil
+	}
+
 	return &SummaryBufferResult{
 		Summary:       summary,
 		RecentMsgs:    recentMsgs,
@@ -375,4 +395,21 @@ func fitRecentBackward(est TokenEstimator, msgs []*repository.Message, budget in
 		spent = tokenCost(est, msgs[len(msgs)-1].Content)
 	}
 	return count, spent
+}
+
+// fallbackCountTruncate keeps the last `maxCount` messages from msgs in
+// chronological order. Used when the compactor cannot produce a usable
+// summary (LLM failure, summary exceeds budget, etc.) and must fall back
+// to pure count-based truncation of the raw history. When maxCount <= 0
+// or maxCount >= len(msgs), the full slice is returned unchanged.
+//
+// This is the count-based fallback referenced by DSN §4.4.4
+// (MessageCountFallback). It deliberately ignores token costs so callers
+// get a deterministic "last N messages" window even when the estimator
+// is unavailable or returns 0.
+func fallbackCountTruncate(msgs []*repository.Message, maxCount int) []*repository.Message {
+	if maxCount <= 0 || maxCount >= len(msgs) {
+		return msgs
+	}
+	return msgs[len(msgs)-maxCount:]
 }

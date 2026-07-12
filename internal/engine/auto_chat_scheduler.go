@@ -807,7 +807,30 @@ func (s *AutoChatScheduler) postReplyMemoryUpdate(ctx context.Context, agentID s
 
 func (s *AutoChatScheduler) generateReply(ctx context.Context, rt *agent.Runtime, msg *repository.Message) (string, error) {
 	rt.WithCurrentRoom(s.roomID)
-	// Build a context-aware prompt
+
+	// Feature flag ON (DSN_36 §6.2 step 2.2): delegate prompt assembly to
+	// ContextAssembler. The base sceneSpec (ResolveSenderNames=false,
+	// IncludeTimestamp=true, IncludeRoomPurpose=true, RoomType="") is set
+	// by Engine.StartAutoConversation; no per-call override is needed for
+	// the group path — RoomType="" lets the assembler derive "group" from
+	// room.IsDirect(), matching the legacy branching.
+	if s.contextAssembler != nil {
+		result, err := s.contextAssembler.Assemble(ctx, ctxasm.AssembleRequest{
+			AgentID: rt.Profile.ID,
+			RoomID:  s.roomID,
+			Scene:   s.sceneSpec,
+		})
+		if err != nil {
+			return "", fmt.Errorf("context assembler: %w", err)
+		}
+		response, err := rt.Chat(ctx, result.Message)
+		if err != nil {
+			return "", err
+		}
+		return response, nil
+	}
+
+	// Legacy path (feature flag OFF): inlined prompt builder unchanged.
 	contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
 
 	var sb strings.Builder
@@ -839,6 +862,31 @@ func (s *AutoChatScheduler) generateReply(ctx context.Context, rt *agent.Runtime
 // conversation and never to use [PASS].
 func (s *AutoChatScheduler) generateDirectReply(ctx context.Context, rt *agent.Runtime, msg *repository.Message) (string, error) {
 	rt.WithCurrentRoom(s.roomID)
+
+	// Feature flag ON (DSN_36 §6.2 step 2.2): delegate prompt assembly to
+	// ContextAssembler. Per-call override: IncludeRoomPurpose=false — the
+	// DM path suppresses the "[Room Purpose]" line (auto_chat_scheduler.go
+	// legacy generateDirectReply emits only the room-name header).
+	// RoomType="" lets the assembler derive "direct" from room.IsDirect().
+	if s.contextAssembler != nil {
+		scene := s.sceneSpec
+		scene.IncludeRoomPurpose = false
+		result, err := s.contextAssembler.Assemble(ctx, ctxasm.AssembleRequest{
+			AgentID: rt.Profile.ID,
+			RoomID:  s.roomID,
+			Scene:   scene,
+		})
+		if err != nil {
+			return "", fmt.Errorf("context assembler: %w", err)
+		}
+		response, err := rt.Chat(ctx, result.Message)
+		if err != nil {
+			return "", err
+		}
+		return response, nil
+	}
+
+	// Legacy path (feature flag OFF): inlined prompt builder unchanged.
 	contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
 
 	var sb strings.Builder
@@ -867,6 +915,48 @@ func (s *AutoChatScheduler) generateDirectReply(ctx context.Context, rt *agent.R
 // its response.
 func (s *AutoChatScheduler) generateDirectReplyStream(ctx context.Context, rt *agent.Runtime, msg *repository.Message, agentID, streamMsgID string) (string, error) {
 	rt.WithCurrentRoom(s.roomID)
+
+	// Feature flag ON (DSN_36 §6.2 step 2.2): delegate prompt assembly to
+	// ContextAssembler. The prompt produced here is identical to
+	// generateDirectReply's (both DM paths use the same SceneSpec override:
+	// IncludeRoomPurpose=false, RoomType="" → derived "direct"). Only the
+	// streaming callback + ChatStream call differ from the non-stream
+	// variant — unifying the prompt source eliminates the triple-copy
+	// divergence risk among generateReply / generateDirectReply /
+	// generateDirectReplyStream.
+	if s.contextAssembler != nil {
+		scene := s.sceneSpec
+		scene.IncludeRoomPurpose = false
+		result, err := s.contextAssembler.Assemble(ctx, ctxasm.AssembleRequest{
+			AgentID: agentID,
+			RoomID:  s.roomID,
+			Scene:   scene,
+		})
+		if err != nil {
+			return "", fmt.Errorf("context assembler: %w", err)
+		}
+
+		onDelta := func(delta string, blockType string) {
+			s.eventBus.Publish(Event{
+				Type:    EventStreamDelta,
+				RoomID:  s.roomID,
+				AgentID: agentID,
+				Data: map[string]string{
+					"message_id": streamMsgID,
+					"delta":      delta,
+					"block_type": blockType,
+				},
+			})
+		}
+
+		streamResult, err := rt.ChatStream(ctx, result.Message, onDelta, nil)
+		if err != nil {
+			return "", err
+		}
+		return streamResult.Response, nil
+	}
+
+	// Legacy path (feature flag OFF): inlined prompt builder unchanged.
 	contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
 
 	var sb strings.Builder

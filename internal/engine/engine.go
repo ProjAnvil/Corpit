@@ -1036,8 +1036,9 @@ func (e *Engine) StartConversation(ctx context.Context, roomID string, cfg RoomC
 //     ContextBudgetTotal is 0 (default), the budget is MaxInt32 which
 //     disables compaction — byte-equal with the legacy prompt builder
 //     (DSN_36 §1.5).
-//   - MemorySelector is left as nil (no per-turn memory injection;
-//     MemorySelector lands in Phase 2).
+//   - MemorySelector: DSN_36 §2.4 update — when Features.ContextMemoryEnabled
+//     is true, a memorySelectorImpl is wired (per-turn dual-path retrieval).
+//     Flag OFF (default) keeps nilMemorySelector for byte-equality.
 //   - The constructor-injected compactor uses a nil provider as fallback;
 //     a ProviderResolver is injected so Assemble constructs a per-call
 //     compactor with the agent's real provider when compaction is active.
@@ -1088,11 +1089,7 @@ func (e *Engine) getOrCreateContextAssembler(fetchLimit int) *ctxasm.ContextAsse
 	if log == nil {
 		log = slog.Default()
 	}
-	a := ctxasm.NewContextAssembler(
-		e.ChatRoomManager,
-		compactor,
-		est,
-		budget,
+	opts := []ctxasm.Option{
 		ctxasm.WithResolver(ctxasm.NewAgentResolver(e.agentRepo)),
 		ctxasm.WithFetchLimit(fetchLimit),
 		ctxasm.WithProviderResolver(func(agentID string) provider.AIProvider {
@@ -1103,6 +1100,22 @@ func (e *Engine) getOrCreateContextAssembler(fetchLimit int) *ctxasm.ContextAsse
 			return rt.GetProvider()
 		}),
 		ctxasm.WithLogger(log.With("component", "context_assembler", "fetch_limit", fetchLimit)),
+	}
+	// DSN_36 §2.4: wire MemorySelector when the feature flag is on.
+	// Flag OFF (default) ⇒ no MemorySelector ⇒ nilMemorySelector ⇒
+	// Select returns nil ⇒ FormatMemoryBlock(nil)="" ⇒ byte-equal
+	// with Batch 3.
+	if e.Config != nil && e.Config.Features.ContextMemoryEnabled {
+		opts = append(opts, ctxasm.WithMemorySelector(
+			ctxasm.NewMemorySelector(e.MemoryManager, est),
+		))
+	}
+	a := ctxasm.NewContextAssembler(
+		e.ChatRoomManager,
+		compactor,
+		est,
+		budget,
+		opts...,
 	)
 	e.contextAssemblers[fetchLimit] = a
 	return a

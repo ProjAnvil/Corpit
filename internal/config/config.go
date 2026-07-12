@@ -45,6 +45,16 @@ type FeaturesConfig struct {
 	// compaction — preserving byte-equal output with the legacy prompt
 	// builder (DSN_36 §1.5, step 1.5).
 	ContextBudgetTotal int `mapstructure:"context_budget_total"`
+
+	// ContextMemoryEnabled gates the per-turn MemorySelector injection
+	// (DSN_36 §6.2 step 2.4). When true, getOrCreateContextAssembler
+	// wires a memorySelectorImpl into the ContextAssembler so that
+	// query-relevant memories are retrieved and injected each turn.
+	// When false (default), nilMemorySelector is used and no memory
+	// block is injected — preserving byte-equality with Batch 3.
+	// Requires ContextAssemblerEnabled to have any effect (the assembler
+	// path itself must be active for the selector to be reached).
+	ContextMemoryEnabled bool `mapstructure:"context_memory_enabled"`
 }
 
 // SandboxConfig holds runtime toggles for the DSN_23/26 sandbox enforcement

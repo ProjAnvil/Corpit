@@ -385,6 +385,84 @@ func (m *agentRepliedMetric) Evaluate(trace *EvalTrace) MetricResult {
 	}
 }
 
+// replyContainsKeywordMetric checks whether the target agent's LAST reply
+// contains a keyword (case-insensitive substring match). This is a
+// keyword-based metric (not an LLM-judge) per DSN_35 §3.4 Q2 ruling: it is
+// deterministic, cheap, and does not require an additional LLM call.
+type replyContainsKeywordMetric struct {
+	agentName string
+	keyword   string
+}
+
+// ReplyContainsKeyword creates a metric that passes when the named agent's
+// last message in the trace contains keyword (case-insensitive substring).
+// The "last message" is used because multi-turn cases may produce several
+// agent replies; the final reply is the one that should contain the recalled
+// information.
+func ReplyContainsKeyword(agentName, keyword string) Metric {
+	return &replyContainsKeywordMetric{agentName: agentName, keyword: keyword}
+}
+
+func (m *replyContainsKeywordMetric) Name() string {
+	return "reply_contains:" + m.agentName + ":" + m.keyword
+}
+
+func (m *replyContainsKeywordMetric) Evaluate(trace *EvalTrace) MetricResult {
+	if trace.Deps == nil {
+		return MetricResult{Passed: false, Reason: "no deps available", Score: 0}
+	}
+	agentID, ok := trace.Deps.AgentNameToID[m.agentName]
+	if !ok {
+		return MetricResult{
+			Passed: false,
+			Reason: fmt.Sprintf("agent %q not found in registry", m.agentName),
+			Score:  0,
+		}
+	}
+
+	// Find the last message from the target agent.
+	var lastMsg *repository.Message
+	for _, msg := range trace.AgentMessages {
+		if msg.SenderID == agentID {
+			lastMsg = msg // messages are in order; keep updating to get last
+		}
+	}
+	if lastMsg == nil {
+		return MetricResult{
+			Passed: false,
+			Reason: fmt.Sprintf("agent %s has no messages in this run", m.agentName),
+			Score:  0,
+		}
+	}
+
+	lowerContent := strings.ToLower(lastMsg.Content)
+	lowerKeyword := strings.ToLower(m.keyword)
+	if strings.Contains(lowerContent, lowerKeyword) {
+		excerpt := truncateForReason(lastMsg.Content, 200)
+		return MetricResult{
+			Passed: true,
+			Reason: fmt.Sprintf("agent %s's last reply contains %q: %q", m.agentName, m.keyword, excerpt),
+			Score:  1,
+		}
+	}
+	excerpt := truncateForReason(lastMsg.Content, 200)
+	return MetricResult{
+		Passed: false,
+		Reason: fmt.Sprintf("agent %s's last reply does not contain %q (case-insensitive). Reply: %q", m.agentName, m.keyword, excerpt),
+		Score:  0,
+	}
+}
+
+// truncateForReason shortens a string to maxChars runes for use in metric
+// reason strings, appending "..." when truncated.
+func truncateForReason(s string, maxChars int) string {
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return s
+	}
+	return string(runes[:maxChars]) + "..."
+}
+
 // agentSilentMetric checks whether ALL of the target agent's DecisionRecords
 // have FinalAction == "SILENCE" (i.e. the agent never replied).
 type agentSilentMetric struct {

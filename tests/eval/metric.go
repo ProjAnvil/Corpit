@@ -9,6 +9,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/engine"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
@@ -34,6 +35,14 @@ const (
 	// CategoryDecision covers cases that verify agent perception/reply
 	// decisions (reply when mentioned, stay silent on unrelated topics).
 	CategoryDecision CaseCategory = "decision"
+	// CategoryContext covers cases that verify ContextAssembler behaviour
+	// (DSN_36): compaction preserves critical early-conversation
+	// information across a long multi-turn dialogue.
+	CategoryContext CaseCategory = "context"
+	// CategoryMemory covers cases that verify per-turn MemorySelector
+	// injection (DSN_36): query-relevant memories are retrieved and
+	// surfaced in the agent's reply.
+	CategoryMemory CaseCategory = "memory"
 )
 
 // EvalDeps carries the lookup tables that metrics need to evaluate a trace.
@@ -145,4 +154,18 @@ type EvalCase struct {
 	Timeout   time.Duration // per-run deadline (default 180s)
 	Repeats   int           // run count (default 5)
 	Threshold float64       // per-metric pass-rate required (default 0.8)
+
+	// Features, when non-nil, overrides the engine's FeaturesConfig for
+	// this case. The runner applies it before StartAutoConversation and
+	// clears the ContextAssembler cache so the assembler is rebuilt with
+	// the new flags. When nil, the runner resets Features to zero-value
+	// (all flags off) to prevent state leakage between cases (DSN_36
+	// Batch D).
+	Features *config.FeaturesConfig
+
+	// MaxTurns overrides the AutoChatScheduler's MaxTurns for this case.
+	// When 0 (default) the runner uses 20. Multi-turn cases like TC-C1
+	// (28 setup turns + trigger) must set this high enough to avoid the
+	// scheduler stopping mid-sequence.
+	MaxTurns int
 }

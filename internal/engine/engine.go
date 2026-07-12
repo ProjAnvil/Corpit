@@ -1121,6 +1121,18 @@ func (e *Engine) getOrCreateContextAssembler(fetchLimit int) *ctxasm.ContextAsse
 	return a
 }
 
+// ResetContextAssemblers clears all cached ContextAssembler instances so the
+// next getOrCreateContextAssembler call rebuilds them with the current
+// FeaturesConfig. This is intended for test infrastructure (the eval suite)
+// where different cases require different feature-flag combinations — the
+// cached assembler was built under a previous config and would use stale
+// values unless cleared.
+func (e *Engine) ResetContextAssemblers() {
+	e.contextAssemblerMu.Lock()
+	defer e.contextAssemblerMu.Unlock()
+	e.contextAssemblers = nil
+}
+
 // ConversationConfigFromSettings builds a RoomConversationConfig from the database scheduler config.
 func (e *Engine) ConversationConfigFromSettings() RoomConversationConfig {
 	cfg := DefaultConversationConfig()

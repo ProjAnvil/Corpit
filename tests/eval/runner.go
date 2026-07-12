@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
+	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/engine"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
@@ -317,6 +318,21 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	})
 	defer r.env.Engine.EventBus.Unsubscribe(joinedSub)
 
+	// ── Apply feature overrides (DSN_36 Batch D) ──
+
+	// Each case may need different FeaturesConfig flags (context assembler,
+	// budget total, memory enabled). The runner applies the override before
+	// Given/StartAutoConversation and clears the assembler cache so the
+	// assembler is rebuilt with the new config. When ec.Features is nil the
+	// flags are reset to zero-value (all off) to prevent state leakage from
+	// a previous case.
+	if ec.Features != nil {
+		r.env.Engine.Config.Features = *ec.Features
+	} else {
+		r.env.Engine.Config.Features = config.FeaturesConfig{}
+	}
+	r.env.Engine.ResetContextAssemblers()
+
 	// ── Given: set up initial context ──
 
 	roomID, err := ec.Given(ctx, r.env, runIdx)
@@ -330,7 +346,11 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	// ── Start AutoConversation scheduler ──
 
 	acCfg := engine.DefaultAutoChatConfig()
-	acCfg.MaxTurns = 20
+	maxTurns := ec.MaxTurns
+	if maxTurns <= 0 {
+		maxTurns = 20
+	}
+	acCfg.MaxTurns = maxTurns
 	acCfg.ThinkTimeout = timeout
 	acCfg.IdleTimeout = 5 * time.Minute
 	acCfg.StreamOutput = false

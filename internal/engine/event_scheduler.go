@@ -869,6 +869,37 @@ func (s *EventDrivenScheduler) triggerAllAssignedAgents() {
 }
 
 func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID string) (string, error) {
+	// Feature flag ON path (DSN_36 §6.2 step 2.1): delegate to
+	// ContextAssembler when Engine wired one in. The assembler's
+	// fetchLimit matches s.contextLimit and its history budget is sized so
+	// compaction never triggers — producing a byte-equal prompt to the
+	// legacy path below (DSN_36 §6.3).
+	//
+	// Unlike RoomScheduler (step 1.3), EventDrivenScheduler must override
+	// Scene.Phase per-call: the legacy group path always renders
+	// "[Chat Room Conversation — Phase: {phase}]" with the room's current
+	// phase, so the assembler needs the same value in scene.Phase to match.
+	// The DB schema guarantees phase is never empty (NOT NULL DEFAULT
+	// 'planning' CHECK(phase IN ('planning','execution','review'))), so the
+	// sceneLabel branch that omits the Phase tag (Phase == "") is
+	// unreachable for a valid room — byte-equality holds.
+	if s.contextAssembler != nil {
+		scene := s.sceneSpec
+		phase, _ := s.chatMgr.GetRoomPhase(ctx, s.roomID)
+		scene.Phase = string(phase)
+		result, err := s.contextAssembler.Assemble(ctx, ctxasm.AssembleRequest{
+			AgentID: agentID,
+			RoomID:  s.roomID,
+			Scene:   scene,
+		})
+		if err != nil {
+			return "", fmt.Errorf("context assembler: %w", err)
+		}
+		return result.Message, nil
+	}
+
+	// Legacy path: inlined prompt builder. Unchanged when the feature
+	// flag is OFF (s.contextAssembler == nil).
 	msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, s.contextLimit)
 	if err != nil {
 		return "", fmt.Errorf("get messages: %w", err)

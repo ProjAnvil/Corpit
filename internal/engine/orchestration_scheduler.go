@@ -557,8 +557,40 @@ func (s *OrchestrationScheduler) invokeAgentSequentialWithMsgID(ctx context.Cont
 	return reply, nil
 }
 
-// buildCentralLoopPrompt constructs the context prompt with mode-specific scene instructions.
+// buildCentralLoopPrompt constructs the context prompt for a central-loop
+// turn (sequential / handoff). Delegates to buildOrchestrationPrompt, the
+// single shared prompt builder used by both the central-loop and the
+// event-fanout paths — see DSN_36 §6.2 step 2.3.
 func (s *OrchestrationScheduler) buildCentralLoopPrompt(ctx context.Context, agentID string) (string, error) {
+	return s.buildOrchestrationPrompt(ctx, agentID)
+}
+
+// buildOrchestrationPrompt is the unified context-prompt builder shared by
+// buildCentralLoopPrompt (central-loop path) and generateFanoutReplyWithMsgID
+// (event-fanout path). DSN_36 §6.2 step 2.3 consolidated the two previously
+// byte-for-byte duplicated inline builders into this method so both paths
+// produce identical output under either flag state.
+//
+// When contextAssembler is wired (feature flag ON), the prompt is produced
+// by ContextAssembler.Assemble using s.sceneSpec — which pins
+// OrchestrationMode=string(s.mode), ResolveSenderNames=false,
+// IncludeTimestamp=true, IncludeRoomPurpose=true. s.mode is immutable after
+// NewOrchestrationScheduler, so no per-call override is needed. When nil
+// (feature flag OFF), the legacy inlined builder runs unchanged.
+func (s *OrchestrationScheduler) buildOrchestrationPrompt(ctx context.Context, agentID string) (string, error) {
+	if s.contextAssembler != nil {
+		result, err := s.contextAssembler.Assemble(ctx, ctxasm.AssembleRequest{
+			AgentID: agentID,
+			RoomID:  s.roomID,
+			Scene:   s.sceneSpec,
+		})
+		if err != nil {
+			return "", fmt.Errorf("context assembler: %w", err)
+		}
+		return result.Message, nil
+	}
+
+	// Legacy inlined prompt builder (unchanged when feature flag is OFF).
 	room, err := s.chatMgr.GetRoom(ctx, s.roomID)
 	if err != nil {
 		return "", err
@@ -808,31 +840,21 @@ func (s *OrchestrationScheduler) generateFanoutReply(ctx context.Context, agentI
 
 // generateFanoutReplyWithMsgID is the parameterized core used by both
 // generateFanoutReply (fresh NewID) and RetryAgent (engine-allocated newMsgID).
+//
+// The context prompt is built by buildOrchestrationPrompt — the same shared
+// builder used by the central-loop path (DSN_36 §6.2 step 2.3). This
+// consolidation guarantees the fanout and central-loop paths produce
+// byte-equal prompts under either flag state.
 func (s *OrchestrationScheduler) generateFanoutReplyWithMsgID(ctx context.Context, agentID string, trigger *repository.Message, retryMsgID string) (string, error) {
 	rt, exists := s.registry.Get(agentID)
 	if !exists || rt == nil {
 		return "", fmt.Errorf("agent %q not registered", agentID)
 	}
 
-	room, err := s.chatMgr.GetRoom(ctx, s.roomID)
+	prompt, err := s.buildOrchestrationPrompt(ctx, agentID)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("build prompt: %w", err)
 	}
-	contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
-
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("[Current Room: \"%s\" (ID: %s)]\n", room.Name, room.ID))
-	if room.Purpose != "" {
-		sb.WriteString(fmt.Sprintf("[Room Purpose: %s]\n", room.Purpose))
-	}
-	sb.WriteString(fmt.Sprintf("[Orchestration Mode: %s]\n", s.mode))
-	sb.WriteString("\nRecent conversation:\n")
-	for _, m := range contextMsgs {
-		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
-	}
-	sb.WriteString("\n")
-	sb.WriteString(s.modeSpecificInstruction())
-	sb.WriteString("\n")
 
 	thinkCtx, cancel := context.WithTimeout(ctx, s.thinkTimeout)
 	defer cancel()
@@ -840,7 +862,7 @@ func (s *OrchestrationScheduler) generateFanoutReplyWithMsgID(ctx context.Contex
 	// one-shot). Same wiring as invokeAgentSequential.
 	rt.SetRetryCallback(s.buildOrchRetryCallback(agentID, retryMsgID))
 	defer rt.SetRetryCallback(nil)
-	reply, err := rt.Chat(thinkCtx, sb.String())
+	reply, err := rt.Chat(thinkCtx, prompt)
 	if err != nil {
 		s.handleOrchFailure(agentID, retryMsgID, err, false)
 		return "", fmt.Errorf("agent chat: %w", err)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/memory"
+	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -162,6 +163,17 @@ func (nilMemorySelector) Select(context.Context, MemorySelectRequest, int) ([]me
 	return nil, nil
 }
 
+// ProviderResolver dynamically resolves the provider.AIProvider for a
+// given agent at Assemble time. This allows the assembler to construct a
+// per-call ConversationCompactor backed by the correct agent's LLM
+// provider, rather than needing a single provider wired at construction
+// time (DSN_36 §1.5, decision 2).
+//
+// Returning nil is valid — the assembler falls back to the
+// constructor-injected compactor (which typically has a nil provider,
+// triggering the offline count-based truncation path).
+type ProviderResolver func(agentID string) provider.AIProvider
+
 // Compactor is the subset of ConversationCompactor that
 // ContextAssemblerImpl depends on. Re-declared here (and named without the
 // "Conversation" prefix for brevity at the call site) so that test doubles
@@ -185,13 +197,14 @@ type Compactor interface {
 //   - resolver: resolves senderID → display name (Room/EventDriven path).
 //   - logger: structured logger (slog).
 type ContextAssemblerImpl struct {
-	chatMgr        ChatManager
-	compactor      Compactor
-	memorySelector MemorySelector
-	estimator      TokenEstimator
-	budget         TokenBudget
-	resolver       SenderResolver
-	logger         *slog.Logger
+	chatMgr          ChatManager
+	compactor        Compactor
+	memorySelector   MemorySelector
+	estimator        TokenEstimator
+	budget           TokenBudget
+	resolver         SenderResolver
+	providerResolver ProviderResolver
+	logger           *slog.Logger
 
 	// fetchLimit is the upper bound on the number of raw messages pulled
 	// from chatMgr per turn. The compactor further trims this to fit
@@ -208,6 +221,22 @@ type Option func(*ContextAssemblerImpl)
 // (raw senderIDs are emitted).
 func WithResolver(r SenderResolver) Option {
 	return func(a *ContextAssemblerImpl) { a.resolver = r }
+}
+
+// WithProviderResolver injects a ProviderResolver so the assembler can
+// construct a per-call ConversationCompactor backed by the agent's own LLM
+// provider (DSN_36 §1.5, decision 2). When nil (or when the resolver returns
+// nil for a given agent), the constructor-injected compactor is used as
+// fallback — which typically has a nil provider and runs the offline
+// count-based truncation path.
+//
+// The per-call compactor is constructed fresh on each Assemble invocation
+// via NewConversationCompactor(est, prov), which is O(1) (a struct
+// allocation with no caches, goroutines, or mutable shared state). The
+// resulting compactor is used only within that single Assemble call and
+// discarded, so there is no cross-turn or cross-goroutine contention.
+func WithProviderResolver(r ProviderResolver) Option {
+	return func(a *ContextAssemblerImpl) { a.providerResolver = r }
 }
 
 // WithMemorySelector overrides the default nilMemorySelector.
@@ -304,7 +333,24 @@ func (a *ContextAssemblerImpl) Assemble(ctx context.Context, req AssembleRequest
 
 	// 3. Compaction (within budget.History). Failure downgrades to a
 	// count-based truncation fallback so the turn still runs.
-	compacted, err := a.compactor.Compact(ctx, rawMsgs, a.budget.History)
+	//
+	// When a ProviderResolver is configured, resolve the agent's provider
+	// and construct a per-call compactor backed by that provider (DSN_36
+	// §1.5, decision 2). This enables real LLM summarisation without
+	// wiring a single provider at construction time. When the resolver
+	// is absent or returns nil, the constructor-injected compactor is
+	// used (typically nil-provider offline fallback). The per-call
+	// compactor is O(1) to construct — just a struct allocation, no
+	// caches or goroutines — so this is safe under concurrent Assemble
+	// calls (each gets its own compactor instance, no shared mutable
+	// state).
+	compactor := a.compactor
+	if a.providerResolver != nil {
+		if prov := a.providerResolver(req.AgentID); prov != nil {
+			compactor = NewConversationCompactor(a.estimator, prov)
+		}
+	}
+	compacted, err := compactor.Compact(ctx, rawMsgs, a.budget.History)
 	if err != nil {
 		a.logger.Warn("compaction failed, falling back to count-based truncation",
 			"error", err, "room_id", req.RoomID)

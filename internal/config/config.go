@@ -35,6 +35,16 @@ type FeaturesConfig struct {
 	// configuration file, not in the per-corp database — it is a binary
 	// operator toggle, not a user-facing setting.
 	ContextAssemblerEnabled bool `mapstructure:"context_assembler_enabled"`
+
+	// ContextBudgetTotal is the total per-turn token budget (in tokens)
+	// allocated to the ContextAssembler for History + Memory + Scene +
+	// Response segments. When > 0, the assembler builds a real
+	// TokenBudget via BuildBudget(total, DefaultBudgetRatio()) and
+	// compaction may trigger when history exceeds the History slice.
+	// When 0 (default), the budget is set to MaxInt32 which disables
+	// compaction — preserving byte-equal output with the legacy prompt
+	// builder (DSN_36 §1.5, step 1.5).
+	ContextBudgetTotal int `mapstructure:"context_budget_total"`
 }
 
 // SandboxConfig holds runtime toggles for the DSN_23/26 sandbox enforcement

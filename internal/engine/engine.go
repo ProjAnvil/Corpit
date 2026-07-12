@@ -1023,21 +1023,26 @@ func (e *Engine) StartConversation(ctx context.Context, roomID string, cfg RoomC
 // getOrCreateContextAssembler lazily builds (and caches on the Engine) a
 // ContextAssemblerImpl for the given fetchLimit, used by every scheduler
 // on this engine when the feature flag is on. The assembler is configured
-// so that byte-equality holds (DSN_36 §6.3):
+// so that byte-equality holds when compaction is off (DSN_36 §6.3):
 //
 //   - fetchLimit matches the scheduler's legacy GetMessages count — same
 //     message count as the legacy path, so the rendered message list
 //     matches. RoomScheduler / EventDrivenScheduler pass contextLimit
 //     (default 20); AutoChatScheduler / OrchestrationScheduler pass 10
 //     (hardcoded in their legacy paths).
-//   - history budget is set to math.MaxInt32, which disables compaction
-//     triggering (token total can never exceed budget*0.9). Compaction
-//     activation is deferred to step 1.5.
+//   - When FeaturesConfig.ContextBudgetTotal > 0, a real TokenBudget is
+//     built via BuildBudget(total, DefaultBudgetRatio()) and compaction
+//     may trigger when history exceeds budget.History. When
+//     ContextBudgetTotal is 0 (default), the budget is MaxInt32 which
+//     disables compaction — byte-equal with the legacy prompt builder
+//     (DSN_36 §1.5).
 //   - MemorySelector is left as nil (no per-turn memory injection;
 //     MemorySelector lands in Phase 2).
-//   - The compactor is constructed with a nil provider — even if
-//     compaction somehow triggered, the offline fallback path would run
-//     instead of calling an LLM.
+//   - The constructor-injected compactor uses a nil provider as fallback;
+//     a ProviderResolver is injected so Assemble constructs a per-call
+//     compactor with the agent's real provider when compaction is active.
+//     When budget is MaxInt32 (compaction off), the compactor's Compact
+//     short-circuits before any provider call, so byte-equal holds.
 //
 // The cache is keyed by fetchLimit so that schedulers with different
 // limits get independent instances (a single shared instance would fetch
@@ -1055,18 +1060,28 @@ func (e *Engine) getOrCreateContextAssembler(fetchLimit int) *ctxasm.ContextAsse
 	}
 
 	est := ctxasm.NewDefaultEstimator()
-	// History budget sized so the SummaryBufferCompactor's token trigger
-	// (DefaultCompactionTrigger returns budget*0.9) never fires — any
-	// realistic message list's token total stays well under MaxInt32.
-	// This keeps byte-equal: the compactor returns the raw messages
-	// unchanged (Compacted=false) every turn.
-	budget := ctxasm.TokenBudget{
-		Total:   math.MaxInt32,
-		History: math.MaxInt32,
+
+	// Budget: when ContextBudgetTotal > 0, build a real budget that
+	// enables compaction. Otherwise use MaxInt32 so the compactor's
+	// token trigger never fires — preserving byte-equal output.
+	var budget ctxasm.TokenBudget
+	if e.Config != nil && e.Config.Features.ContextBudgetTotal > 0 {
+		budget = ctxasm.BuildBudget(
+			e.Config.Features.ContextBudgetTotal,
+			ctxasm.DefaultBudgetRatio(),
+		)
+	} else {
+		budget = ctxasm.TokenBudget{
+			Total:   math.MaxInt32,
+			History: math.MaxInt32,
+		}
 	}
-	// nil provider ⇒ compactor's LLM call path is unreachable; even if
-	// the trigger somehow fired, the offline fallback (keep recent,
-	// drop older without summary) would run instead of calling an LLM.
+
+	// Constructor-injected compactor with nil provider — used as the
+	// fallback when ProviderResolver is absent or returns nil. Even if
+	// compaction somehow triggered through this path, the offline
+	// fallback (keep recent, drop older without summary) would run
+	// instead of calling an LLM.
 	compactor := ctxasm.NewConversationCompactor(est, nil)
 
 	log := e.logger
@@ -1080,6 +1095,13 @@ func (e *Engine) getOrCreateContextAssembler(fetchLimit int) *ctxasm.ContextAsse
 		budget,
 		ctxasm.WithResolver(ctxasm.NewAgentResolver(e.agentRepo)),
 		ctxasm.WithFetchLimit(fetchLimit),
+		ctxasm.WithProviderResolver(func(agentID string) provider.AIProvider {
+			rt, ok := e.AgentRegistry.Get(agentID)
+			if !ok {
+				return nil
+			}
+			return rt.GetProvider()
+		}),
 		ctxasm.WithLogger(log.With("component", "context_assembler", "fetch_limit", fetchLimit)),
 	)
 	e.contextAssemblers[fetchLimit] = a

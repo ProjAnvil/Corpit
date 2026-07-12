@@ -3,12 +3,15 @@ package ctxasm
 import (
 	"context"
 	"errors"
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ProjAnvil/Corpit/internal/memory"
+	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -406,4 +409,192 @@ func TestNilMemorySelector_Contract(t *testing.T) {
 	hits, err := nilMemorySelector{}.Select(context.Background(), MemorySelectRequest{}, 100)
 	require.NoError(t, err)
 	assert.Nil(t, hits)
+}
+
+// --- ProviderResolver + compaction tests (DSN_36 §1.5) ---
+
+// makeLongMsgs returns n messages of approximately known token weight each
+// (using the chars estimator, each message is ~ceil(len/4) tokens).
+func makeLongMsgs(n int) []*repository.Message {
+	msgs := make([]*repository.Message, n)
+	for i := range n {
+		// 80 chars → ~20 tokens per message (charsEstimator rounds up).
+		content := strings.Repeat("abcdefghij", 8) // exactly 80 chars
+		msgs[i] = &repository.Message{
+			SenderID: "agent-1",
+			Content:  content,
+			Type:     repository.MessageTypeText,
+		}
+	}
+	return msgs
+}
+
+// TestAssemble_ProviderResolver_CompactionTriggers verifies that when
+// budget.Total is small enough to trigger compaction, the ProviderResolver
+// is consulted and the per-call compactor backed by the resolved provider
+// produces a real LLM summary (DSN_36 §1.5, decision 2).
+func TestAssemble_ProviderResolver_CompactionTriggers(t *testing.T) {
+	est := NewCharsEstimator()
+	// total=200 → History=100 (0.50 ratio). Trigger threshold = 90 (100*0.9).
+	// 10 messages × ~20 tokens each = ~200 tokens → well over 90.
+	budget := BuildBudget(200, DefaultBudgetRatio())
+
+	chatMgr := stubChatMgr{
+		room: &repository.ChatRoom{ID: "r1", Name: "R"},
+		msgs: makeLongMsgs(10),
+	}
+
+	fp := &fakeProvider{summary: "Key decisions were made about the roadmap."}
+
+	// The constructor-injected compactor is a stub that would NOT compact.
+	// If the ProviderResolver path works, the per-call compactor overrides
+	// it and real compaction fires.
+	stub := &stubCompactor{}
+
+	a := NewContextAssembler(
+		chatMgr,
+		stub,
+		est,
+		budget,
+		WithProviderResolver(func(agentID string) provider.AIProvider {
+			assert.Equal(t, "agent-1", agentID, "resolver must receive the correct agentID")
+			return fp
+		}),
+	)
+
+	res, err := a.Assemble(context.Background(), AssembleRequest{
+		AgentID: "agent-1",
+		RoomID:  "r1",
+		Scene:   SceneSpec{RoomType: RoomTypeGroup},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	// The per-call compactor (backed by fakeProvider) should have run.
+	assert.True(t, res.CompactionTriggered, "compaction must trigger under small budget")
+	assert.Contains(t, res.Message, "[Summary of earlier conversation]")
+	assert.Contains(t, res.Message, "Key decisions were made about the roadmap.")
+	// The fake provider was actually called for summarisation.
+	assert.Greater(t, fp.calls, 0, "fakeProvider must have been called for summarisation")
+	// The stub compactor was NOT used (per-call compactor overrode it).
+	assert.Equal(t, 0, stub.lastCount, "constructor-injected stub must not be used when resolver returns a provider")
+}
+
+// TestAssemble_BudgetMaxInt32_CompactionNotTriggered verifies the
+// byte-equal invariant: when budget.History is MaxInt32, compaction never
+// fires even with a ProviderResolver injected. The provider must NOT be
+// called (DSN_36 §1.5 byte-equal guarantee).
+func TestAssemble_BudgetMaxInt32_CompactionNotTriggered(t *testing.T) {
+	est := NewCharsEstimator()
+	budget := TokenBudget{
+		Total:   math.MaxInt32,
+		History: math.MaxInt32,
+	}
+
+	chatMgr := stubChatMgr{
+		room: &repository.ChatRoom{ID: "r1", Name: "R"},
+		msgs:  makeLongMsgs(10),
+	}
+
+	fp := &fakeProvider{summary: "SHOULD NOT BE CALLED"}
+
+	a := NewContextAssembler(
+		chatMgr,
+		&stubCompactor{},
+		est,
+		budget,
+		WithProviderResolver(func(agentID string) provider.AIProvider {
+			return fp
+		}),
+	)
+
+	res, err := a.Assemble(context.Background(), AssembleRequest{
+		AgentID: "agent-1",
+		RoomID:  "r1",
+		Scene:   SceneSpec{RoomType: RoomTypeGroup},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	// Compaction must not trigger under MaxInt32 budget.
+	assert.False(t, res.CompactionTriggered, "compaction must not trigger when budget is MaxInt32")
+	// The provider must not be called — the compactor short-circuits before
+	// any LLM call when the token total is under the (huge) threshold.
+	assert.Equal(t, 0, fp.calls, "fakeProvider must not be called when budget is MaxInt32")
+	// No summary block in the output.
+	assert.NotContains(t, res.Message, "[Summary of earlier conversation]")
+}
+
+// TestAssemble_ProviderResolverReturnsNil_FallbackCompactor verifies that
+// when the ProviderResolver returns nil for a given agent, the
+// constructor-injected compactor is used as fallback.
+func TestAssemble_ProviderResolverReturnsNil_FallbackCompactor(t *testing.T) {
+	est := NewCharsEstimator()
+	budget := BuildBudget(200, DefaultBudgetRatio())
+
+	chatMgr := stubChatMgr{
+		room: &repository.ChatRoom{ID: "r1", Name: "R"},
+		msgs: makeLongMsgs(10),
+	}
+
+	// The stub records that it was called and returns a known result.
+	stub := &stubCompactor{result: &SummaryBufferResult{
+		Summary:    "Fallback summary from stub.",
+		RecentMsgs: []*repository.Message{{SenderID: "agent-1", Content: "recent", Type: repository.MessageTypeText}},
+		Compacted:  true,
+	}}
+
+	a := NewContextAssembler(
+		chatMgr,
+		stub,
+		est,
+		budget,
+		WithProviderResolver(func(agentID string) provider.AIProvider {
+			return nil // simulate agent not found / no provider
+		}),
+	)
+
+	res, err := a.Assemble(context.Background(), AssembleRequest{
+		AgentID: "agent-1",
+		RoomID:  "r1",
+		Scene:   SceneSpec{RoomType: RoomTypeGroup},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	// The stub compactor was used (not a per-call one).
+	assert.Greater(t, stub.lastCount, 0, "fallback stub compactor must be called when resolver returns nil")
+	assert.True(t, res.CompactionTriggered, "result reflects the stub's Compacted=true")
+	assert.Contains(t, res.Message, "Fallback summary from stub.")
+}
+
+// TestAssemble_NoProviderResolver_ConstructorCompactorUsed verifies that
+// without WithProviderResolver, the constructor-injected compactor handles
+// all Compact calls (backward compatibility with the pre-1.5 wiring).
+func TestAssemble_NoProviderResolver_ConstructorCompactorUsed(t *testing.T) {
+	est := NewCharsEstimator()
+	budget := BuildBudget(200, DefaultBudgetRatio())
+
+	chatMgr := stubChatMgr{
+		room: &repository.ChatRoom{ID: "r1", Name: "R"},
+		msgs: makeLongMsgs(10),
+	}
+
+	stub := &stubCompactor{}
+
+	a := NewContextAssembler(
+		chatMgr,
+		stub,
+		est,
+		budget,
+		// No WithProviderResolver — backward compatible.
+	)
+
+	_, err := a.Assemble(context.Background(), AssembleRequest{
+		AgentID: "agent-1",
+		RoomID:  "r1",
+		Scene:   SceneSpec{RoomType: RoomTypeGroup},
+	})
+	require.NoError(t, err)
+	assert.Greater(t, stub.lastCount, 0, "constructor compactor must be used when no resolver is set")
 }

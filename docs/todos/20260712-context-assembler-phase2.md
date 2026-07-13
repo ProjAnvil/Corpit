@@ -1,11 +1,12 @@
 ---
 id: "20260712-context-assembler-phase2"
 title: "DSN_36 Phase 2: 其他 3 个 scheduler 接入 ContextAssembler（B3.0 前置 + 2.1/2.2/2.3 并行）"
-status: in-progress
+status: done
 assignee: lead
 priority: P1
 created: "2026-07-12"
 updated: "2026-07-12"
+closed: "2026-07-12"
 tags: [context-assembler, dsn-36, phase-2]
 depends_on: ["20260712-context-assembler-phase1"]
 ---
@@ -123,3 +124,17 @@ B3.0 一次性消化这两个共同前置依赖，让 2.1-2.3 变成纯机械接
 - **scene.go 已就绪**：1.2 实现 Phase/OrchestrationMode/IncludeTimestamp/IncludeRoomPurpose 全维度（scene.go:24-75, 198-304），roomHeader 注释引用全 4 scheduler 行号，无需改 scene.go，只需补 byte-equal 断言。
 - **byte-equal 保证四要素**（沿用 1.3）：fetchLimit 匹配现有 / budget.History=MaxInt32 / nilMemorySelector / flag OFF 走旧路径。
 - **不做**：compaction 行为启用（1.5）、MemorySelector 实现（2.4）、feature flag 移除（2.5）——留给最后统一 live eval 批次。
+
+---
+
+## 完成总结（2026-07-12 关闭）
+
+**全量回归**：`go test ./...` exit 0 / `go test -race ./internal/engine/...` exit 0（合并后 640c849）。
+
+**main commits**：6109a06 (B3.0) / 799bbf8 (§2.1 EventDriven) / 84f2c9c (§2.2 AutoChat) / 640c849 (§2.3 Orchestration)。共 32 个新 byte-equal 测试 + 6 个 scene 预验证，6 处 flag 分支委托（scheduler.go:605 / event:886 / auto_chat:817,871,927 / orch:581）。
+
+**qa 复核**：通过，无 blocker。两个低优先级观察供后续参考：
+1. Orchestration flag-ON 双重 err 包装（`build prompt: context assembler:`）——与 invokeAgentSequentialWithMsgID:541 既有模式一致，后续统一时处理。
+2. **测试用 NewCharsEstimator vs 生产 NewDefaultEstimator**——byte-equal 不受影响（estimator 不参与渲染），但 **1.5 启用 compaction 时是关键**：estimator 决定 compaction 触发阈值，测试/生产必须对齐，否则单测过的 compaction 在生产行为偏移。
+
+**剩余步骤**：1.5 compaction 启用 + 2.4 MemorySelector（改变行为，需 live eval，卡 EVAL_PROVIDER）+ 2.5 移除 flag。

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"strings"
 
 	"github.com/ProjAnvil/Corpit/internal/memory"
@@ -173,10 +172,13 @@ func (im *InnerMonologue) buildPrompt(input *MonologueInput) string {
 }
 
 // parseMonologueResult parses the LLM response into a MonologueResult.
-// It tries direct JSON parse first, then regex extraction, then fallback to SILENCE.
-// When multiple valid JSON blocks exist (e.g. agent self-corrects after a failed
-// tool attempt), all REPLY contents are concatenated so the user sees the full
-// conversation flow including intermediate and final responses.
+// It tries direct JSON parse first, then tolerant extraction via
+// extractAllJSONObjects (which strips markdown fences and brace-matches
+// objects while ignoring braces inside string literals), then falls back to
+// SILENCE. When multiple valid JSON blocks exist (e.g. agent self-corrects
+// after a failed tool attempt), all REPLY contents are concatenated so the
+// user sees the full conversation flow including intermediate and final
+// responses.
 func parseMonologueResult(text string) (*MonologueResult, error) {
 	text = strings.TrimSpace(text)
 
@@ -186,35 +188,34 @@ func parseMonologueResult(text string) (*MonologueResult, error) {
 		return normalizeResult(result), nil
 	}
 
-	// Collect ALL valid JSON blocks from the response.
-	// When the LLM self-corrects (e.g. tries a tool, fails, then gives a direct
-	// answer), there will be multiple JSON blocks — we merge all REPLY contents.
-	re := regexp.MustCompile(`\{[^{}]*"action"\s*:\s*"(?:REPLY|SILENCE)"[^{}]*\}`)
-	allMatches := re.FindAllString(text, -1)
-	var validResults []*MonologueResult
-	for _, m := range allMatches {
+	// Collect ALL valid JSON blocks from the response using brace-matching
+	// extraction. This tolerates markdown code fences, extra prose around the
+	// JSON, and braces appearing inside string literals (e.g. code snippets
+	// the agent embedded in its content/reason fields).
+	blocks := extractAllJSONObjects(text)
+	var actionResults []*MonologueResult
+	var otherResults []*MonologueResult
+	for _, b := range blocks {
 		candidate := &MonologueResult{}
-		if err := json.Unmarshal([]byte(m), candidate); err == nil {
-			validResults = append(validResults, normalizeResult(candidate))
+		if err := json.Unmarshal([]byte(b), candidate); err != nil {
+			continue
 		}
+		normalized := normalizeResult(candidate)
+		if candidate.Action == "REPLY" || candidate.Action == "SILENCE" {
+			actionResults = append(actionResults, normalized)
+		} else {
+			otherResults = append(otherResults, normalized)
+		}
+	}
+	// Prefer monologue-shaped blocks (carrying a known action); fall back to
+	// any parseable JSON object so we still surface something useful.
+	validResults := actionResults
+	if len(validResults) == 0 {
+		validResults = otherResults
 	}
 
 	if len(validResults) == 0 {
-		// Broader regex: find any {...} block
-		reBroad := regexp.MustCompile(`\{[^{}]+\}`)
-		matches := reBroad.FindAllString(text, -1)
-		for _, m := range matches {
-			candidate := &MonologueResult{}
-			if err := json.Unmarshal([]byte(m), candidate); err == nil {
-				if candidate.Action == "REPLY" || candidate.Action == "SILENCE" {
-					validResults = append(validResults, normalizeResult(candidate))
-				}
-			}
-		}
-	}
-
-	if len(validResults) == 0 {
-		return nil, fmt.Errorf("no valid JSON found in response")
+		return nil, errNoJSON
 	}
 
 	// Single result — return as-is

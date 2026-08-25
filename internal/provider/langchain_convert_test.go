@@ -251,7 +251,7 @@ func TestFromLangChainMessage_DedupesContentAndContentBlocks(t *testing.T) {
 		m := messages.Message{
 			Role:          messages.RoleAI,
 			Content:       "X",
-			ContentBlocks: []messages.ContentBlock{{"type": "text", "text": "X"}},
+			ContentBlocks: []messages.ContentBlock{messages.TextBlock{Text: "X"}},
 		}
 		pm := fromLangChainMessage(m)
 		require.Len(t, pm.Content, 1)
@@ -278,8 +278,8 @@ func TestFromLangChainMessage_DedupesContentAndContentBlocks(t *testing.T) {
 			Role:    messages.RoleAI,
 			Content: "",
 			ContentBlocks: []messages.ContentBlock{
-				{"type": "text", "text": "A"},
-				{"type": "text", "text": "B"},
+				messages.TextBlock{Text: "A"},
+				messages.TextBlock{Text: "B"},
 			},
 		}
 		pm := fromLangChainMessage(m)
@@ -298,8 +298,8 @@ func TestFromLangChainMessage_DedupesContentAndContentBlocks(t *testing.T) {
 			Role:    messages.RoleAI,
 			Content: "A",
 			ContentBlocks: []messages.ContentBlock{
-				{"type": "text", "text": "A"},
-				{"type": "text", "text": "B"},
+				messages.TextBlock{Text: "A"},
+				messages.TextBlock{Text: "B"},
 			},
 		}
 		pm := fromLangChainMessage(m)
@@ -309,16 +309,16 @@ func TestFromLangChainMessage_DedupesContentAndContentBlocks(t *testing.T) {
 	})
 }
 
-// TestFromLangChainMessage_ContentBlockNoTypeTreatedAsText covers the
-// pre-existing branch where a ContentBlock omits "type" (treated as text). The
-// dedup fix must still apply: flat Content is dropped when any text-shaped
-// ContentBlock (with or without an explicit type) is present.
-func TestFromLangChainMessage_ContentBlockNoTypeTreatedAsText(t *testing.T) {
+// TestFromLangChainMessage_PlainTextBlockTreatedAsText covers the v0.5.x typed
+// ContentBlock union's non-"text" text carrier (PlainTextBlock, type
+// "text-plain"). The dedup fix must still apply: flat Content is dropped when
+// any text-shaped ContentBlock (TextBlock or PlainTextBlock) is present.
+func TestFromLangChainMessage_PlainTextBlockTreatedAsText(t *testing.T) {
 	m := messages.Message{
 		Role:    messages.RoleAI,
 		Content: "X",
 		ContentBlocks: []messages.ContentBlock{
-			{"text": "X"}, // no "type" key
+			messages.PlainTextBlock{Text: "X"},
 		},
 	}
 	pm := fromLangChainMessage(m)
@@ -328,21 +328,20 @@ func TestFromLangChainMessage_ContentBlockNoTypeTreatedAsText(t *testing.T) {
 }
 
 // TestFromLangChainMessage_NonTextBlocksIgnoredByDedup covers the case where
-// ContentBlocks contains only non-text entries (e.g. tool_use shaped blocks
-// surfaced through ContentBlocks) — the code must still fall back to flat
-// Content for the actual text, and not treat non-text blocks as triggering
-// the ContentBlocks-preferred path.
+// ContentBlocks contains only non-text entries (e.g. reasoning blocks) — the
+// code must still fall back to flat Content for the actual text, and not treat
+// non-text blocks as triggering the ContentBlocks-preferred path.
 func TestFromLangChainMessage_NonTextBlocksIgnoredByDedup(t *testing.T) {
 	m := messages.Message{
 		Role:    messages.RoleAI,
 		Content: "real text",
 		ContentBlocks: []messages.ContentBlock{
-			{"type": "image_url", "image_url": "http://example.com/x.png"},
+			messages.ReasoningBlock{Reasoning: "thinking..."},
 		},
 	}
 	pm := fromLangChainMessage(m)
 	// Non-text block does not set hasTextBlock, so flat Content is used.
-	// (image_url blocks are not handled by fromLangChainMessage and are
+	// (reasoning/media blocks are not handled by fromLangChainMessage and are
 	// intentionally dropped here.)
 	require.Len(t, pm.Content, 1)
 	assert.Equal(t, ContentText, pm.Content[0].Type)

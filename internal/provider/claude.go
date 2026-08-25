@@ -612,6 +612,25 @@ func wrapClaudeError(prefix string, err error, stderrMu *sync.Mutex, stderrLines
 		)
 	}
 
+	// v0.2.143: terminal error results surface as typed *claude.ResultError
+	// (Subtype / APIErrorStatus / TerminalReason) instead of a bare formatted
+	// string. ResultError embeds ProcessError, so errors.As for ProcessError
+	// does NOT match it — handle it first so the structured fields land in
+	// both the log line and the returned error text.
+	var resultErr *claude.ResultError
+	if errors.As(err, &resultErr) {
+		slog.Error("claude result error",
+			"path", prefix,
+			"subtype", resultErr.Subtype,
+			"api_error_status", resultErr.APIErrorStatus,
+			"terminal_reason", resultErr.TerminalReason,
+			"session_id", resultErr.SessionID,
+			"errors", resultErr.Errors,
+		)
+		return fmt.Errorf("%s: %w (subtype=%s api_status=%d terminal_reason=%s)",
+			prefix, err, resultErr.Subtype, resultErr.APIErrorStatus, resultErr.TerminalReason)
+	}
+
 	var processErr *claude.ProcessError
 	if errors.As(err, &processErr) && processErr.Stderr != "" {
 		return fmt.Errorf("%s: %w\nstderr: %s", prefix, err, processErr.Stderr)

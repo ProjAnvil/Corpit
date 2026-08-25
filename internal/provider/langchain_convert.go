@@ -149,12 +149,21 @@ func fromLangChainMessage(m messages.Message) ProviderMessage {
 	// are handled below.
 	hasTextBlock := false
 	for _, block := range m.ContentBlocks {
-		blockType, _ := block["type"].(string)
-		if blockType == "" || blockType == "text" {
-			if text, ok := block["text"].(string); ok && text != "" {
-				hasTextBlock = true
-				pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: text})
-			}
+		// v0.5.x: ContentBlocks is a sealed typed union. Only text-bearing
+		// blocks participate in the text path; everything else (tool_call,
+		// reasoning, media) is handled elsewhere or ignored.
+		var text string
+		switch b := block.(type) {
+		case messages.TextBlock:
+			text = b.Text
+		case messages.PlainTextBlock:
+			text = b.Text
+		default:
+			continue
+		}
+		if text != "" {
+			hasTextBlock = true
+			pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: text})
 		}
 	}
 	if !hasTextBlock && m.Content != "" {

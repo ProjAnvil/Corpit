@@ -15,6 +15,7 @@ import (
 	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/core/modelconfig"
 	"github.com/projanvil/langchain-golang/langchain/agents"
+	lcTypes "github.com/projanvil/langchain-golang/langgraph/types"
 	anthropicpartner "github.com/projanvil/langchain-golang/partners/anthropic"
 	ollamapartner "github.com/projanvil/langchain-golang/partners/ollama"
 	openaipartner "github.com/projanvil/langchain-golang/partners/openai"
@@ -57,12 +58,16 @@ var langchainRetryBackoffScale = 1.0
 // isRetryableLangChainError classifies a langchain-golang error as retryable
 // (DSN_30 §4.4.1). LangChain partner errors are wrapped langchain-golang
 // errors; the underlying HTTP status is often only available in the error
-// string (langchain-golang does not yet expose a typed error).
+// string (partners do not expose typed HTTP errors), while graph-executor
+// failures are typed (GraphRecursionError, v0.6.0).
 //
 // Policy:
 //   - nil → false
 //   - context.Canceled / DeadlineExceeded → false (caller gave up)
+//   - typed *types.GraphRecursionError (v0.6.0) → false (deterministic for a
+//     given graph+input; retrying with the same limit cannot succeed)
 //   - error string contains definitive non-retryable signals → false
+//     (partners still surface HTTP failures as strings only)
 //   - everything else → true (conservative; matches Claude's stance that
 //     "retry unless we can definitively classify as non-transient")
 func isRetryableLangChainError(err error) bool {
@@ -70,6 +75,14 @@ func isRetryableLangChainError(err error) bool {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	// v0.6.0: the graph executor surfaces a typed recursion-limit error.
+	// Tripping the limit is deterministic for a given graph+input — retrying
+	// with the same MaxTurns just burns the attempt budget, so fail fast and
+	// let the application layer surface "increase max_turns" instead.
+	var recErr *lcTypes.GraphRecursionError
+	if errors.As(err, &recErr) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
@@ -95,8 +108,8 @@ func isRetryableLangChainError(err error) bool {
 		}
 	}
 	// Otherwise retry conservatively (transient transport errors, 429 rate
-	// limit, 5xx server errors, timeouts, etc.). Once langchain-golang
-	// exposes typed errors we can tighten this.
+	// limit, 5xx server errors, timeouts, etc.). If langchain-golang starts
+	// exposing typed HTTP errors from partners, tighten this to typed checks.
 	return true
 }
 

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	lcTypes "github.com/projanvil/langchain-golang/langgraph/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -38,6 +39,8 @@ func TestIsRetryableLangChainError(t *testing.T) {
 		{name: "413 is not retryable (payload too large)", err: errors.New("Unexpected status code 413"), want: false},
 		{name: "422 is not retryable (unprocessable)", err: errors.New("Unexpected status code 422"), want: false},
 		{name: "generic error is retryable (conservative)", err: errors.New("something broke"), want: true},
+		{name: "graph recursion limit is NOT retryable (deterministic)", err: &lcTypes.GraphRecursionError{Limit: 10, Node: "model"}, want: false},
+		{name: "wrapped graph recursion limit is NOT retryable", err: fmt.Errorf("langchain query: %w", &lcTypes.GraphRecursionError{Limit: 10}), want: false},
 	}
 
 	for _, tt := range tests {

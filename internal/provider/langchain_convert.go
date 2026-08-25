@@ -149,21 +149,26 @@ func fromLangChainMessage(m messages.Message) ProviderMessage {
 	// are handled below.
 	hasTextBlock := false
 	for _, block := range m.ContentBlocks {
-		// v0.5.x: ContentBlocks is a sealed typed union. Only text-bearing
-		// blocks participate in the text path; everything else (tool_call,
-		// reasoning, media) is handled elsewhere or ignored.
-		var text string
+		// v0.5.x: ContentBlocks is a sealed typed union. Text-bearing blocks
+		// feed the text path; reasoning blocks (v0.5.3+: anthropic
+		// thinking_delta, openai reasoning_content) surface as thinking —
+		// the same contract the Claude provider uses for ThinkingBlock.
+		// Everything else (tool_call, media) is handled elsewhere or ignored.
 		switch b := block.(type) {
 		case messages.TextBlock:
-			text = b.Text
+			if b.Text != "" {
+				hasTextBlock = true
+				pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: b.Text})
+			}
 		case messages.PlainTextBlock:
-			text = b.Text
-		default:
-			continue
-		}
-		if text != "" {
-			hasTextBlock = true
-			pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: text})
+			if b.Text != "" {
+				hasTextBlock = true
+				pm.Content = append(pm.Content, ContentBlock{Type: ContentText, Text: b.Text})
+			}
+		case messages.ReasoningBlock:
+			if b.Reasoning != "" {
+				pm.Content = append(pm.Content, ContentBlock{Type: ContentThinking, Text: b.Reasoning})
+			}
 		}
 	}
 	if !hasTextBlock && m.Content != "" {

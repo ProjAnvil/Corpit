@@ -11,7 +11,7 @@ require (
 	github.com/openai/openai-go/v3 v3.30.0
 	github.com/philippgille/chromem-go v0.7.0
 	github.com/pkoukk/tiktoken-go v0.1.8
-	github.com/projanvil/langchain-golang v0.5.5
+	github.com/projanvil/langchain-golang v0.6.0
 	github.com/rs/zerolog v1.35.0
 	github.com/samber/slog-zerolog/v2 v2.9.2
 	github.com/spf13/cobra v1.10.2

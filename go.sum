@@ -113,8 +113,8 @@ github.com/pkoukk/tiktoken-go v0.1.8 h1:85ENo+3FpWgAACBaEUVp+lctuTcYUO7BtmfhlN/Q
 github.com/pkoukk/tiktoken-go v0.1.8/go.mod h1:9NiV+i9mJKGj1rYOT+njbv+ZwA/zJxYdewGl6qVatpg=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-github.com/projanvil/langchain-golang v0.5.5 h1:xhbLJJ1RSX6e54YVYSCRGv6i8/6kCgbOKr5j7O+ztXA=
-github.com/projanvil/langchain-golang v0.5.5/go.mod h1:1Combx+N96YyHchbXTfJXGIB3ckJs3QAXxF98O5/PyY=
+github.com/projanvil/langchain-golang v0.6.0 h1:ASW9zvuxtN2LaFCnG0vlubvl/WnIh22Adf+yOX2OuQM=
+github.com/projanvil/langchain-golang v0.6.0/go.mod h1:gz4eZpWp3F+x/UYN6jN02dSOag66SbpR3xp6PYfdCUQ=
 github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=

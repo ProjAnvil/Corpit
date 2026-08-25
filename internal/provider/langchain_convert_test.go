@@ -328,22 +328,58 @@ func TestFromLangChainMessage_PlainTextBlockTreatedAsText(t *testing.T) {
 }
 
 // TestFromLangChainMessage_NonTextBlocksIgnoredByDedup covers the case where
-// ContentBlocks contains only non-text entries (e.g. reasoning blocks) — the
-// code must still fall back to flat Content for the actual text, and not treat
-// non-text blocks as triggering the ContentBlocks-preferred path.
+// ContentBlocks contains only non-text, non-reasoning entries (e.g. media
+// blocks) — the code must still fall back to flat Content for the actual text,
+// and not treat non-text blocks as triggering the ContentBlocks-preferred path.
 func TestFromLangChainMessage_NonTextBlocksIgnoredByDedup(t *testing.T) {
 	m := messages.Message{
 		Role:    messages.RoleAI,
 		Content: "real text",
 		ContentBlocks: []messages.ContentBlock{
-			messages.ReasoningBlock{Reasoning: "thinking..."},
+			messages.ImageBlock{URL: "http://example.com/x.png"},
 		},
 	}
 	pm := fromLangChainMessage(m)
 	// Non-text block does not set hasTextBlock, so flat Content is used.
-	// (reasoning/media blocks are not handled by fromLangChainMessage and are
+	// (media blocks are not handled by fromLangChainMessage and are
 	// intentionally dropped here.)
 	require.Len(t, pm.Content, 1)
 	assert.Equal(t, ContentText, pm.Content[0].Type)
 	assert.Equal(t, "real text", pm.Content[0].Text)
+}
+
+// TestFromLangChainMessage_ReasoningBlockSurfacesAsThinking covers the v0.5.3+
+// reasoning content blocks (anthropic thinking_delta, openai
+// reasoning_content): they map onto ContentThinking — the same contract the
+// Claude provider uses for ThinkingBlock — without disturbing the text path.
+func TestFromLangChainMessage_ReasoningBlockSurfacesAsThinking(t *testing.T) {
+	m := messages.Message{
+		Role: messages.RoleAI,
+		ContentBlocks: []messages.ContentBlock{
+			messages.ReasoningBlock{Reasoning: "let me think..."},
+			messages.TextBlock{Text: "the answer"},
+		},
+	}
+	pm := fromLangChainMessage(m)
+	require.Len(t, pm.Content, 2)
+	assert.Equal(t, ContentThinking, pm.Content[0].Type)
+	assert.Equal(t, "let me think...", pm.Content[0].Text)
+	assert.Equal(t, ContentText, pm.Content[1].Type)
+	assert.Equal(t, "the answer", pm.Content[1].Text)
+}
+
+// TestFromLangChainMessage_EmptyReasoningBlockDropped pins that a reasoning
+// block with empty Reasoning text produces no content block (no empty
+// thinking bubbles).
+func TestFromLangChainMessage_EmptyReasoningBlockDropped(t *testing.T) {
+	m := messages.Message{
+		Role:    messages.RoleAI,
+		Content: "text",
+		ContentBlocks: []messages.ContentBlock{
+			messages.ReasoningBlock{Reasoning: ""},
+		},
+	}
+	pm := fromLangChainMessage(m)
+	require.Len(t, pm.Content, 1)
+	assert.Equal(t, ContentText, pm.Content[0].Type)
 }

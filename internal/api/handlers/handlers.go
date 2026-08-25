@@ -16,6 +16,7 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/engine"
 	"github.com/ProjAnvil/Corpit/internal/memory"
+	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -1497,14 +1498,27 @@ func (h *Handler) GetAISettings(c fiber.Ctx) error {
 	return c.JSON(s)
 }
 
-// UpdateAISettings updates the AI settings for the corp.
+// UpdateAISettings updates the AI settings for the corp. Empty/absent
+// agent_backend and langchain_partner keep their current values; unknown
+// values are rejected with 400 before touching the DB.
 func (h *Handler) UpdateAISettings(c fiber.Ctx) error {
 	var req engine.AISettings
 	if err := c.Bind().JSON(&req); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
 	}
+	if req.AgentBackend != "" && !provider.IsValidBackend(req.AgentBackend) {
+		return fiber.NewError(fiber.StatusBadRequest,
+			fmt.Sprintf("agent_backend must be one of: %s, %s", provider.BackendClaudeSDK, provider.BackendLangChain))
+	}
+	if req.LangChainPartner != "" && !provider.IsValidPartner(req.LangChainPartner) {
+		return fiber.NewError(fiber.StatusBadRequest,
+			fmt.Sprintf("langchain_partner must be one of: %s, %s, %s",
+				provider.PartnerAnthropic, provider.PartnerOpenAI, provider.PartnerOllama))
+	}
 	if err := h.eng.UpdateAISettings(c.Context(), req); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	return c.JSON(req)
+	// Respond with the effective settings (empty fields above resolve to the
+	// previously stored values, so echoing req back would misreport them).
+	return c.JSON(h.eng.GetAISettings(c.Context()))
 }

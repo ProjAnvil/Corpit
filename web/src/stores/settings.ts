@@ -1,6 +1,7 @@
 import { ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { getAISettings, updateAISettings } from '@/api/client'
+import type { AgentBackend, LangChainPartner } from '@/types'
 import i18n from '@/i18n'
 
 export type AppLanguage = 'zh-CN' | 'en-US'
@@ -14,6 +15,8 @@ function initialLanguage(): AppLanguage {
 
 export const useSettingsStore = defineStore('settings', () => {
   const streamOutput = ref(true)
+  const agentBackend = ref<AgentBackend>('claude_sdk')
+  const langChainPartner = ref<LangChainPartner>('anthropic')
   const loaded = ref(false)
   const language = ref<AppLanguage>(initialLanguage())
 
@@ -29,6 +32,8 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       const s = await getAISettings()
       streamOutput.value = s.stream_output
+      agentBackend.value = s.agent_backend ?? 'claude_sdk'
+      langChainPartner.value = s.langchain_partner ?? 'anthropic'
       loaded.value = true
     } catch {
       // default to streaming
@@ -42,6 +47,16 @@ export const useSettingsStore = defineStore('settings', () => {
     streamOutput.value = enabled
   }
 
+  async function setAgentBackend(backend: AgentBackend) {
+    await updateAISettings({ agent_backend: backend })
+    agentBackend.value = backend
+  }
+
+  async function setLangChainPartner(partner: LangChainPartner) {
+    await updateAISettings({ langchain_partner: partner })
+    langChainPartner.value = partner
+  }
+
   watch(language, (next) => {
     document.documentElement.lang = next
     i18n.global.locale.value = next
@@ -49,10 +64,14 @@ export const useSettingsStore = defineStore('settings', () => {
 
   return {
     streamOutput,
+    agentBackend,
+    langChainPartner,
     loaded,
     language,
     fetchAISettings,
     setLanguage,
     setStreamOutput,
+    setAgentBackend,
+    setLangChainPartner,
   }
 })

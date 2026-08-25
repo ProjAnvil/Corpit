@@ -516,52 +516,63 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 		return // ~70% messages stop here
 
 	case agent.DecisionReplyNow:
-		s.logger.Info("processing message (reply-now)", "agent", rt.Profile.Name, "agent_id", agentID, "message_len", len(msg.Content))
-		s.logCorp(slog.LevelInfo, "reply_now_start", "agent", rt.Profile.Name, "agent_id", agentID, "trigger_msg", msg.ID)
-		replyStart := time.Now()
-		// DSN_30 §5.2.2: reply-now is always one-shot — pre-allocate a
-		// retryMsgID so the frontend's streamingMessages Map can correlate
-		// agent.retry / agent.failed events even though no stream.delta fires.
-		replyMsgID := repository.NewID()
-		rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, replyMsgID))
-		reply, genErr := s.generateReply(ctx, rt, msg)
-		rt.SetRetryCallback(nil)
-		replyElapsed := time.Since(replyStart)
-		if genErr != nil {
-			s.logger.Error("failed to generate reply", "agent", rt.Profile.Name, "error", genErr)
-			s.logCorp(slog.LevelError, "reply_now_error", "agent", rt.Profile.Name, "elapsed_ms", replyElapsed.Milliseconds(), "error", genErr.Error())
-			s.handleAutoFailure(agentID, replyMsgID, genErr, false)
-			return
-		}
-		s.logger.Info("response generated (reply-now)", "agent", rt.Profile.Name, "agent_id", agentID, "response_len", len(reply))
-		s.logCorp(slog.LevelInfo, "reply_now_done", "agent", rt.Profile.Name, "agent_id", agentID, "elapsed_ms", replyElapsed.Milliseconds(), "response_len", len(reply))
-		// Filter PASS responses — treat as silence rather than posting a message
-		if IsPassResponse(reply) {
-			s.logger.Info("agent passed (reply-now)", "agent", rt.Profile.Name)
-			record.FinalAction = "SILENCE"
-			s.persistDecisionRecord(ctx, record)
-			s.eventBus.Publish(Event{
-				Type:    EventAgentPassed,
-				RoomID:  s.roomID,
-				AgentID: agentID,
-				Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
-			})
-			return
-		}
-		s.coordinator.Submit(&SpeakRequest{
-			AgentID:   agentID,
-			RoomID:    s.roomID,
-			TriggerID: msg.ID,
-			Content:   reply,
-			Score:     result.CompositeScore,
-		})
-		record.FinalAction = "REPLY"
-		s.persistDecisionRecord(ctx, record)
-		s.postReplyMemoryUpdate(ctx, agentID, msg, reply)
+		s.handleReplyNow(ctx, rt, agentID, msg, record, result.CompositeScore)
 
 	case agent.DecisionConsider:
 		s.logger.Info("processing message (consider)", "agent", rt.Profile.Name, "agent_id", agentID, "message_len", len(msg.Content))
 		s.logCorp(slog.LevelInfo, "consider_start", "agent", rt.Profile.Name, "agent_id", agentID, "trigger_msg", msg.ID)
+
+		// Decide→answer pipeline split: the CONSIDER branch dispatches on the
+		// agent's backend instead of always running the legacy monologue.
+		//
+		// (a) LangChain backend — explicit decide stage (fixed langgraph
+		//     graph, provider/langchain_graph.go). REPLY falls through to the
+		//     standard answer path (handleReplyNow → generateReply) so the
+		//     reply is drafted by the tools-enabled agent with [PASS] honored,
+		//     exactly like REPLY_NOW.
+		if dec, ok, decErr := rt.DecideReply(ctx, s.buildReplyDecideContext(ctx, rt, msg, graphScore)); ok {
+			if decErr != nil {
+				// Construction-level failure (e.g. graph compile). The decide
+				// stage is auxiliary — degrade to silence like the monologue
+				// does on error rather than failing the pipeline.
+				s.logger.Warn("decide stage failed, treating as silence", "agent", rt.Profile.Name, "error", decErr)
+				dec = &provider.ReplyDecision{Reply: false, Reason: fmt.Sprintf("decide stage error: %v", decErr)}
+			}
+			s.logger.Info("langchain decide decision", "agent", rt.Profile.Name, "agent_id", agentID, "reply", dec.Reply, "reason", dec.Reason)
+			s.logCorp(slog.LevelInfo, "monologue_done",
+				"agent", rt.Profile.Name,
+				"agent_id", agentID,
+				"action", decideActionString(dec),
+				"reason", dec.Reason,
+				"backend", "langchain")
+			record.MonologueAction = decideActionString(dec)
+			record.Reasoning = dec.Reason
+			if dec.Reply {
+				s.handleReplyNow(ctx, rt, agentID, msg, record, result.CompositeScore)
+			} else {
+				record.FinalAction = "SILENCE"
+				s.persistDecisionRecord(ctx, record)
+			}
+			return
+		}
+
+		// (b) Claude SDK backend — NO separate decide/monologue LLM call by
+		//     design: the agent decides autonomously inside the main answer
+		//     call via the [PASS] protocol (the group prompt footer instructs
+		//     it to emit [PASS] when it has nothing to add). CONSIDER
+		//     therefore degrades to the REPLY_NOW path with [PASS] honored.
+		if backend, _ := provider.ProviderBackend(rt.Profile.Provider); backend == provider.BackendClaudeSDK {
+			s.logCorp(slog.LevelInfo, "consider_autonomous_decide",
+				"agent", rt.Profile.Name,
+				"agent_id", agentID,
+				"backend", string(provider.BackendClaudeSDK))
+			s.handleReplyNow(ctx, rt, agentID, msg, record, result.CompositeScore)
+			return
+		}
+
+		// (c) Direct-API providers (claude-api/openai/gemini/ollama) — legacy
+		//     InnerMonologue path, unchanged: one no-tools LLM call that
+		//     decides AND drafts the reply.
 		monologue := s.getMonologue(agentID, rt)
 		wm := s.getWorkingMemory(agentID)
 		wm.Update(msg)
@@ -598,15 +609,10 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 
 		// DSN_30 §5.2.3: monologue.Deliberate calls provider internally. The
 		// retries are silent (the monologue is auxiliary decision-making, not
-		// the main reply path), so we do NOT inject a retry callback here —
-		// only the terminal failure surfaces as agent.failed.
-		monologueMsgID := repository.NewID()
-		decision, err := monologue.Deliberate(ctx, input)
-		if err != nil {
-			s.logger.Error("monologue error", "agent", rt.Profile.Name, "error", err)
-			s.handleAutoFailure(agentID, monologueMsgID, err, false)
-			return
-		}
+		// the main reply path), so we do NOT inject a retry callback here.
+		// Deliberate never returns an error — LLM/parse failures degrade to a
+		// SILENCE decision by contract.
+		decision := monologue.Deliberate(ctx, input)
 
 		s.logger.Info("monologue decision", "agent", rt.Profile.Name, "agent_id", agentID, "action", decision.Action, "content_len", len(decision.Content))
 		s.logCorp(slog.LevelInfo, "monologue_done",
@@ -640,6 +646,96 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 		}
 		s.persistDecisionRecord(ctx, record)
 	}
+}
+
+// decideActionString maps a ReplyDecision onto the monologue-style action
+// string persisted in DecisionRecord.MonologueAction, so observability keeps a
+// uniform vocabulary across all three decide paths.
+func decideActionString(dec *provider.ReplyDecision) string {
+	if dec != nil && dec.Reply {
+		return "REPLY"
+	}
+	return "SILENCE"
+}
+
+// handleReplyNow runs the shared "generate the reply now" path: it builds the
+// answer prompt, invokes the agent's provider, honors the [PASS] protocol
+// (pass ⇒ silence + EventAgentPassed), submits real replies to the speaking
+// coordinator, and persists the decision record. It is used by the REPLY_NOW
+// perception branch and by both explicit-decide backends (LangChain decide
+// REPLY, Claude SDK autonomous decide) in the CONSIDER branch.
+//
+// DSN_30 §5.2.2: reply-now is always one-shot — pre-allocate a retryMsgID so
+// the frontend's streamingMessages Map can correlate agent.retry /
+// agent.failed events even though no stream.delta fires.
+func (s *AutoChatScheduler) handleReplyNow(ctx context.Context, rt *agent.Runtime, agentID string, msg *repository.Message, record *repository.DecisionRecord, compositeScore float64) {
+	s.logger.Info("processing message (reply-now)", "agent", rt.Profile.Name, "agent_id", agentID, "message_len", len(msg.Content))
+	s.logCorp(slog.LevelInfo, "reply_now_start", "agent", rt.Profile.Name, "agent_id", agentID, "trigger_msg", msg.ID)
+	replyStart := time.Now()
+	replyMsgID := repository.NewID()
+	rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, replyMsgID))
+	reply, genErr := s.generateReply(ctx, rt, msg)
+	rt.SetRetryCallback(nil)
+	replyElapsed := time.Since(replyStart)
+	if genErr != nil {
+		s.logger.Error("failed to generate reply", "agent", rt.Profile.Name, "error", genErr)
+		s.logCorp(slog.LevelError, "reply_now_error", "agent", rt.Profile.Name, "elapsed_ms", replyElapsed.Milliseconds(), "error", genErr.Error())
+		s.handleAutoFailure(agentID, replyMsgID, genErr, false)
+		return
+	}
+	s.logger.Info("response generated (reply-now)", "agent", rt.Profile.Name, "agent_id", agentID, "response_len", len(reply))
+	s.logCorp(slog.LevelInfo, "reply_now_done", "agent", rt.Profile.Name, "agent_id", agentID, "elapsed_ms", replyElapsed.Milliseconds(), "response_len", len(reply))
+	// Filter PASS responses — treat as silence rather than posting a message
+	if IsPassResponse(reply) {
+		s.logger.Info("agent passed (reply-now)", "agent", rt.Profile.Name)
+		record.FinalAction = "SILENCE"
+		s.persistDecisionRecord(ctx, record)
+		s.eventBus.Publish(Event{
+			Type:    EventAgentPassed,
+			RoomID:  s.roomID,
+			AgentID: agentID,
+			Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
+		})
+		return
+	}
+	s.coordinator.Submit(&SpeakRequest{
+		AgentID:   agentID,
+		RoomID:    s.roomID,
+		TriggerID: msg.ID,
+		Content:   reply,
+		Score:     compositeScore,
+	})
+	record.FinalAction = "REPLY"
+	s.persistDecisionRecord(ctx, record)
+	s.postReplyMemoryUpdate(ctx, agentID, msg, reply)
+}
+
+// buildReplyDecideContext assembles the DecideContext for the LangChain
+// backend's explicit decide stage. Unlike the shared engine helper, the
+// AutoChat scheduler sits behind the perception layer, so it can enrich the
+// context with the real graph score, the topic summary and recalled memories
+// (the same inputs the legacy monologue prompt consumes).
+func (s *AutoChatScheduler) buildReplyDecideContext(ctx context.Context, rt *agent.Runtime, msg *repository.Message, graphScore float64) *provider.DecideContext {
+	dc := buildReplyDecideContext(ctx, s.chatMgr, s.registry, s.roomID, rt, 10)
+	dc.TriggerMessage = msg.Content
+	dc.SenderName, dc.SenderRole = s.getSenderInfo(ctx, msg.SenderID)
+	dc.GraphScore = graphScore
+	if s.topicTracker != nil {
+		if topic := s.topicTracker.GetTopic(s.roomID); topic != nil {
+			dc.TopicSummary = topic.Summary
+		}
+	}
+	// Best-effort memory recall — identical queries to the legacy monologue.
+	// Uses the monologue's RetrieveMemories helper (pure memory-manager
+	// access; no LLM call and no monologue prompt involved).
+	if s.memManager != nil {
+		monologue := s.getMonologue(rt.Profile.ID, rt)
+		episodic, semantic, _ := monologue.RetrieveMemories(ctx, rt.Profile.ID, dc.SenderName, msg.Content)
+		for _, hit := range append(episodic, semantic...) {
+			dc.Memories = append(dc.Memories, fmt.Sprintf("[%s] %s", hit.Category, hit.Content))
+		}
+	}
+	return dc
 }
 
 // persistDecisionRecord saves a decision record and publishes an observability event.

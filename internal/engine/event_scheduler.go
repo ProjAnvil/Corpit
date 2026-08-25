@@ -591,13 +591,9 @@ func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID
 	})
 
 	// publishIdle notifies the frontend that this agent is no longer thinking.
-	// Using defer guarantees cleanup even on panic.
-	idlePublished := false
+	// Deferred so cleanup is guaranteed even on panic; it runs exactly once
+	// (here), so no double-publish guard is needed.
 	publishIdle := func() {
-		if idlePublished {
-			return
-		}
-		idlePublished = true
 		rt.SetStatus(agent.StatusIdle)
 		s.eventBus.Publish(Event{
 			Type:    EventAgentStatusChange,
@@ -614,6 +610,39 @@ func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID
 		}
 		publishIdle()
 	}()
+
+	// Explicit decide stage (decide→answer pipeline split), group rooms only.
+	// Backends exposing provider.ReplyDecider (the LangChain fixed graph) get
+	// a decision-only LLM call BEFORE the answer invocation; a SILENCE
+	// decision short-circuits to the same outcome a [PASS] response would
+	// produce (EventAgentPassed, no persisted message). Claude SDK and
+	// direct-API providers return ok=false here and behave exactly as before
+	// — the [PASS] footer in the prompt remains their decision mechanism and
+	// a safety net for decide-REPLY false positives. Decide-stage errors fail
+	// open (proceed to the answer, preserving pre-split behavior).
+	isDirect := s.chatMgr.IsDirectRoom(ctx, s.roomID)
+	if !isDirect {
+		dec, ok, decErr := rt.DecideReply(ctx, buildReplyDecideContext(ctx, s.chatMgr, s.registry, s.roomID, rt, s.contextLimit))
+		switch {
+		case !ok:
+			// No explicit decide stage for this backend — zero behavior change.
+		case decErr != nil:
+			s.logger.Warn("decide stage failed, proceeding to answer", "agent", agentID, "error", decErr)
+			s.logCorp(slog.LevelWarn, "decide_error_fail_open", "agent", agentID, "error", decErr.Error())
+		case dec != nil && !dec.Reply:
+			s.logger.Info("agent silenced by decide stage", "agent", agentID, "reason", dec.Reason)
+			s.logCorp(slog.LevelInfo, "agent_passed", "agent", agentID, "reason", "decide_silence")
+			s.eventBus.Publish(Event{
+				Type:    EventAgentPassed,
+				RoomID:  s.roomID,
+				AgentID: agentID,
+				Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
+			})
+			// No stream.end needed: unlike the [PASS] path, no tokens were
+			// ever streamed, so there is no in-flight bubble to clean up.
+			return nil
+		}
+	}
 
 	chatCtx := ctx
 	if s.thinkTimeout > 0 {
@@ -678,7 +707,7 @@ func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID
 
 	// Detect pass signal — agent has nothing to add; suppress message.
 	// In direct (1-on-1) rooms, PASS is never allowed; strip the token if present.
-	isDirect := s.chatMgr.IsDirectRoom(ctx, s.roomID)
+	// (isDirect was computed above for the decide-stage gate.)
 	if IsPassResponse(response) {
 		if isDirect {
 			// Strip the [PASS] token so we don't swallow the reply in DMs.

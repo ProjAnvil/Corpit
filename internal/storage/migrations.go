@@ -17,17 +17,19 @@ var migrations = []Migration{
 	{Version: 1, SQL: ddlV1},
 	{Version: 2, SQL: ddlV2},
 	{Version: 3, SQL: ddlV3},
-	{Version: 4, SQL: ddlCorpV5},    // reuse corpV5 for single-DB mode
-	{Version: 5, SQL: ddlCorpV6},    // social graph + topic snapshots
-	{Version: 6, SQL: ddlCorpV7},    // decision records
-	{Version: 7, SQL: ddlCorpV8},    // sandbox permission system
-	{Version: 8, SQL: ddlCorpV9},    // room type (group/direct)
-	{Version: 9, SQL: ddlCorpV10},   // stream output toggle
-	{Version: 10, SQL: ddlV11},      // role template category + max_count
-	{Version: 11, SQL: ddlCorpV11},  // orchestration mode + config (chatrooms)
-	{Version: 12, SQL: ddlCorpV12},  // decision_records reason + selected_by
-	{Version: 13, SQL: ddlGlobalV4}, // app_settings (DSN_32 §4.5.2)
-	{Version: 14, SQL: ddlCorpV13},  // skills registry (DSN_24/DSN_33)
+	{Version: 4, SQL: ddlCorpV5},                     // reuse corpV5 for single-DB mode
+	{Version: 5, SQL: ddlCorpV6},                     // social graph + topic snapshots
+	{Version: 6, SQL: ddlCorpV7},                     // decision records
+	{Version: 7, SQL: ddlCorpV8},                     // sandbox permission system
+	{Version: 8, SQL: ddlCorpV9},                     // room type (group/direct)
+	{Version: 9, SQL: ddlCorpV10},                    // stream output toggle
+	{Version: 10, SQL: ddlV11},                       // role template category + max_count
+	{Version: 11, SQL: ddlCorpV11},                   // orchestration mode + config (chatrooms)
+	{Version: 12, SQL: ddlCorpV12},                   // decision_records reason + selected_by
+	{Version: 13, SQL: ddlGlobalV4},                  // app_settings (DSN_32 §4.5.2)
+	{Version: 14, SQL: ddlCorpV13},                   // skills registry (DSN_24/DSN_33)
+	{Version: 15, SQL: ddlMemoriesFTSTrigramRebuild}, // DSN_37: trigram tokenizer rebuild
+	{Version: 16, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -48,9 +50,11 @@ var corpMigrations = []Migration{
 	{Version: 8, SQL: ddlCorpV8},
 	{Version: 9, SQL: ddlCorpV9},
 	{Version: 10, SQL: ddlCorpV10},
-	{Version: 11, SQL: ddlCorpV11}, // orchestration mode + config (chatrooms)
-	{Version: 12, SQL: ddlCorpV12}, // decision_records reason + selected_by
-	{Version: 13, SQL: ddlCorpV13}, // skills registry (DSN_24/DSN_33)
+	{Version: 11, SQL: ddlCorpV11},                   // orchestration mode + config (chatrooms)
+	{Version: 12, SQL: ddlCorpV12},                   // decision_records reason + selected_by
+	{Version: 13, SQL: ddlCorpV13},                   // skills registry (DSN_24/DSN_33)
+	{Version: 14, SQL: ddlMemoriesFTSTrigramRebuild}, // DSN_37: trigram tokenizer rebuild
+	{Version: 15, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -229,13 +233,14 @@ CREATE TABLE IF NOT EXISTS memories (
 CREATE INDEX IF NOT EXISTS idx_memories_owner ON memories(owner_id, scope);
 CREATE INDEX IF NOT EXISTS idx_memories_importance ON memories(importance DESC);
 
--- FTS5 for memory search
+-- FTS5 for memory search (DSN_37: trigram tokenizer for CJK support)
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content,
     category,
     tags,
     content=memories,
-    content_rowid=rowid
+    content_rowid=rowid,
+    tokenize='trigram'
 );
 
 -- Triggers to keep FTS in sync
@@ -501,13 +506,14 @@ CREATE TABLE IF NOT EXISTS memories (
 CREATE INDEX IF NOT EXISTS idx_memories_owner ON memories(owner_id, scope);
 CREATE INDEX IF NOT EXISTS idx_memories_importance ON memories(importance DESC);
 
--- FTS5 for memory search
+-- FTS5 for memory search (DSN_37: trigram tokenizer for CJK support)
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     content,
     category,
     tags,
     content=memories,
-    content_rowid=rowid
+    content_rowid=rowid,
+    tokenize='trigram'
 );
 
 -- Triggers to keep FTS in sync
@@ -820,4 +826,73 @@ CREATE TABLE IF NOT EXISTS skill_role_defaults (
     org_level TEXT NOT NULL CHECK(org_level IN ('CEO','VP','Manager','IC')),
     UNIQUE(skill_id, org_level)
 );
+`
+
+// ddlCorpV14 adds the corp-level default agent backend + langchain partner to
+// scheduler_configs. Both columns carry NOT NULL DEFAULTs so existing DBs
+// migrate cleanly to the compiled-in defaults (claude_sdk / anthropic) without
+// a backfill — same pattern as the stream_output toggle (ddlCorpV10).
+const ddlCorpV14 = `
+-- Corp-level default agent backend (claude_sdk | langchain) and the default
+-- langchain partner used when agents boot without an explicit provider.
+ALTER TABLE scheduler_configs ADD COLUMN agent_backend TEXT NOT NULL DEFAULT 'claude_sdk';
+ALTER TABLE scheduler_configs ADD COLUMN langchain_partner TEXT NOT NULL DEFAULT 'anthropic';
+`
+
+// ddlMemoriesFTSTrigramRebuild rebuilds the memories_fts virtual table with
+// the trigram tokenizer to fix CJK substring search (DSN_37).
+//
+// SQLite FTS5 tokenizer is fixed at CREATE VIRTUAL TABLE time and cannot be
+// altered in place. This migration drops the old unicode61-based FTS table and
+// recreates it with tokenize='trigram', then backfills from the authoritative
+// memories table and restores sync triggers.
+//
+// Idempotent: safe for fresh DBs (ddlV1/ddlCorpV1 already use trigram; this
+// rebuilds to the same tokenizer) and existing DBs (unicode61 → trigram). The
+// DROP IF EXISTS guards make it safe to re-run.
+//
+// Backfill column order MUST match the INSERT column list and the sync
+// triggers: (rowid, content, category, tags). An earlier draft swapped category
+// and tags — FTS5 external-content backfill binds by position, so such a swap
+// silently corrupts the category/tags index columns.
+const ddlMemoriesFTSTrigramRebuild = `
+-- 1. Drop old triggers (they reference the old FTS table)
+DROP TRIGGER IF EXISTS memories_ai;
+DROP TRIGGER IF EXISTS memories_ad;
+DROP TRIGGER IF EXISTS memories_au;
+
+-- 2. Drop old FTS table (unicode61 tokenizer)
+DROP TABLE IF EXISTS memories_fts;
+
+-- 3. Create new FTS table with trigram tokenizer
+CREATE VIRTUAL TABLE memories_fts USING fts5(
+    content,
+    category,
+    tags,
+    content=memories,
+    content_rowid=rowid,
+    tokenize='trigram'
+);
+
+-- 4. Recreate sync triggers (identical to ddlV1/ddlCorpV1 originals)
+CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+    INSERT INTO memories_fts(rowid, content, category, tags)
+    VALUES (new.rowid, new.content, new.category, new.tags);
+END;
+CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, category, tags)
+    VALUES ('delete', old.rowid, old.content, old.category, old.tags);
+END;
+CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, category, tags)
+    VALUES ('delete', old.rowid, old.content, old.category, old.tags);
+    INSERT INTO memories_fts(rowid, content, category, tags)
+    VALUES (new.rowid, new.content, new.category, new.tags);
+END;
+
+-- 5. Backfill FTS index from authoritative memories table.
+-- Column order MUST match the INSERT column list (rowid, content, category, tags).
+-- COALESCE(tags, '') handles possible NULL tags values.
+INSERT INTO memories_fts(rowid, content, category, tags)
+SELECT rowid, content, category, COALESCE(tags, '') FROM memories;
 `

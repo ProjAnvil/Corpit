@@ -54,7 +54,10 @@ func NewInnerMonologue(prov provider.AIProvider, memMgr *memory.Manager, logger 
 }
 
 // Deliberate executes the inner monologue prompt and returns a structured decision.
-func (im *InnerMonologue) Deliberate(ctx context.Context, input *MonologueInput) (*MonologueResult, error) {
+// It never fails: provider errors and JSON parse failures both degrade to a
+// SILENCE result (the monologue is auxiliary decision-making and must not
+// break the reply pipeline).
+func (im *InnerMonologue) Deliberate(ctx context.Context, input *MonologueInput) *MonologueResult {
 	prompt := im.buildPrompt(input)
 
 	msgs, err := im.prov.QuerySync(ctx, prompt, nil)
@@ -62,7 +65,7 @@ func (im *InnerMonologue) Deliberate(ctx context.Context, input *MonologueInput)
 		return &MonologueResult{
 			Action: "SILENCE",
 			Reason: fmt.Sprintf("LLM error: %v", err),
-		}, nil
+		}
 	}
 
 	// Extract text from response
@@ -83,10 +86,10 @@ func (im *InnerMonologue) Deliberate(ctx context.Context, input *MonologueInput)
 			Action:   "SILENCE",
 			Reason:   "JSON parse failure",
 			Thinking: text,
-		}, nil
+		}
 	}
 
-	return result, nil
+	return result
 }
 
 // RetrieveMemories uses the memory manager to retrieve episodic and semantic memories
@@ -173,12 +176,12 @@ func (im *InnerMonologue) buildPrompt(input *MonologueInput) string {
 
 // parseMonologueResult parses the LLM response into a MonologueResult.
 // It tries direct JSON parse first, then tolerant extraction via
-// extractAllJSONObjects (which strips markdown fences and brace-matches
-// objects while ignoring braces inside string literals), then falls back to
-// SILENCE. When multiple valid JSON blocks exist (e.g. agent self-corrects
-// after a failed tool attempt), all REPLY contents are concatenated so the
-// user sees the full conversation flow including intermediate and final
-// responses.
+// provider.ExtractAllJSONObjects (which strips markdown fences and
+// brace-matches objects while ignoring braces inside string literals), then
+// falls back to SILENCE. When multiple valid JSON blocks exist (e.g. agent
+// self-corrects after a failed tool attempt), all REPLY contents are
+// concatenated so the user sees the full conversation flow including
+// intermediate and final responses.
 func parseMonologueResult(text string) (*MonologueResult, error) {
 	text = strings.TrimSpace(text)
 
@@ -192,30 +195,20 @@ func parseMonologueResult(text string) (*MonologueResult, error) {
 	// extraction. This tolerates markdown code fences, extra prose around the
 	// JSON, and braces appearing inside string literals (e.g. code snippets
 	// the agent embedded in its content/reason fields).
-	blocks := extractAllJSONObjects(text)
-	var actionResults []*MonologueResult
-	var otherResults []*MonologueResult
+	blocks := provider.ExtractAllJSONObjects(text)
+	var validResults []*MonologueResult
 	for _, b := range blocks {
 		candidate := &MonologueResult{}
 		if err := json.Unmarshal([]byte(b), candidate); err != nil {
 			continue
 		}
-		normalized := normalizeResult(candidate)
-		if candidate.Action == "REPLY" || candidate.Action == "SILENCE" {
-			actionResults = append(actionResults, normalized)
-		} else {
-			otherResults = append(otherResults, normalized)
-		}
-	}
-	// Prefer monologue-shaped blocks (carrying a known action); fall back to
-	// any parseable JSON object so we still surface something useful.
-	validResults := actionResults
-	if len(validResults) == 0 {
-		validResults = otherResults
+		// normalizeResult coerces every action to REPLY/SILENCE, so every
+		// parseable block is a valid monologue result by construction.
+		validResults = append(validResults, normalizeResult(candidate))
 	}
 
 	if len(validResults) == 0 {
-		return nil, errNoJSON
+		return nil, provider.ErrNoJSON
 	}
 
 	// Single result — return as-is

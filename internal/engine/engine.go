@@ -709,39 +709,21 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		)
 	}
 
-	// Inject decrypted API key and base_url from provider_configs (global DB).
-	// For langchain agents, the partner is read from the agent's config JSON
-	// ("partner" key) and passed to resolveProviderCredentials so it selects the
-	// matching partner config. Non-langchain providers ignore the partner
-	// parameter entirely.
-	partner := ""
-	if agentRec.Provider == "langchain" && agentRec.Config != "" {
-		var raw map[string]any
-		if json.Unmarshal([]byte(agentRec.Config), &raw) == nil {
-			if v, ok := raw["partner"].(string); ok {
-				partner = v
-			}
-		}
-	}
+	// Resolve the concrete registry provider name + partner for this agent.
+	// An explicit agentRec.Provider always wins (for langchain the partner is
+	// read from the agent's config JSON); an empty provider falls back to the
+	// corp-level default backend (AISettings.AgentBackend / LangChainPartner).
+	// See backend_resolve.go for the full rule set. The resolved provider —
+	// not necessarily agentRec.Provider — drives both credential resolution
+	// and ProviderRegistry.Create below.
+	corpBackend, corpPartner := e.corpBackendDefaults()
+	providerName, partner := resolveBackendForAgent(
+		agentRec.Provider, agentRec.Config, corpBackend, corpPartner,
+		e.logger, agentRec.ID, agentRec.Name,
+	)
 	opts.Partner = partner
 
-	// Surface the langchain missing-partner footgun: this is the real-world
-	// failure mode where agents created by an older binary lack the "partner"
-	// key in their config JSON. Without a partner, NewLangChainProvider rejects
-	// the boot downstream, but the resulting error message ("partner field
-	// required") gives no hint about WHY partner is empty. Logging a dedicated
-	// warning here makes the root cause immediately diagnosable.
-	if agentRec.Provider == "langchain" && partner == "" {
-		e.logger.Warn(
-			"langchain agent config has empty partner; boot will fail unless partner is set "+
-				"(agent may have been created by an older binary that did not write the \"partner\" key)",
-			"agent_id", agentRec.ID,
-			"agent_name", agentRec.Name,
-			"provider", agentRec.Provider,
-		)
-	}
-
-	apiKey, baseURL, credErr := e.resolveProviderCredentials(context.Background(), agentRec.Provider, partner)
+	apiKey, baseURL, credErr := e.resolveProviderCredentials(context.Background(), providerName, partner)
 	if credErr != nil {
 		// Credential resolution failed (decryption error, DB error, etc.).
 		// Previously this err was swallowed by an `if err == nil` guard,
@@ -758,12 +740,12 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 				"(decryption failure or DB error while reading provider_configs)",
 			"agent_id", agentRec.ID,
 			"agent_name", agentRec.Name,
-			"provider", agentRec.Provider,
+			"provider", providerName,
 			"partner", partner,
 			"error", credErr,
 		)
 		return fmt.Errorf("boot agent %q: resolve provider credentials for provider=%q partner=%q: %w",
-			agentRec.Name, agentRec.Provider, partner, credErr)
+			agentRec.Name, providerName, partner, credErr)
 	}
 	if apiKey != "" {
 		opts.APIKey = apiKey
@@ -776,7 +758,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		opts.BaseURL = baseURL
 	}
 
-	prov, err := e.ProviderRegistry.Create(agentRec.Provider, tools, opts)
+	prov, err := e.ProviderRegistry.Create(providerName, tools, opts)
 	if err != nil {
 		return fmt.Errorf("create provider: %w", err)
 	}
@@ -2020,23 +2002,51 @@ func (e *Engine) ResumeConversation(roomID string) {
 // ---------------------------------------------------------------------------
 
 // AISettings holds global AI behaviour preferences for the corp.
+//
+// AgentBackend / LangChainPartner are the corp-level defaults used when an
+// agent boots without an explicit provider (see backend_resolve.go). Empty
+// strings on input mean "keep the current value"; reads always return the
+// effective value (compiled-in defaults claude_sdk / anthropic when unset).
 type AISettings struct {
-	StreamOutput bool `json:"stream_output"`
+	StreamOutput     bool   `json:"stream_output"`
+	AgentBackend     string `json:"agent_backend"`
+	LangChainPartner string `json:"langchain_partner"`
 }
 
 // GetAISettings returns the corp-level AI settings.
 func (e *Engine) GetAISettings(ctx context.Context) AISettings {
-	if e.schedulerConfigRepo == nil || e.corpID == "" {
-		return AISettings{StreamOutput: true}
+	s := AISettings{
+		StreamOutput:     true,
+		AgentBackend:     string(provider.BackendClaudeSDK),
+		LangChainPartner: provider.PartnerAnthropic,
 	}
-	v, _ := e.schedulerConfigRepo.GetStreamOutput(ctx, e.corpID)
-	return AISettings{StreamOutput: v}
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return s
+	}
+	s.StreamOutput, _ = e.schedulerConfigRepo.GetStreamOutput(ctx, e.corpID)
+	s.AgentBackend, s.LangChainPartner = e.schedulerConfigRepo.GetAgentDefaults(ctx, e.corpID)
+	return s
 }
 
-// UpdateAISettings persists the corp-level AI settings.
+// UpdateAISettings persists the corp-level AI settings. Empty AgentBackend /
+// LangChainPartner keep their current values (matching how partial PUT
+// payloads behave for stream_output's absence semantics at the handler layer).
 func (e *Engine) UpdateAISettings(ctx context.Context, s AISettings) error {
 	if e.schedulerConfigRepo == nil || e.corpID == "" {
 		return fmt.Errorf("scheduler config repo not initialised")
 	}
-	return e.schedulerConfigRepo.UpdateStreamOutput(ctx, e.corpID, s.StreamOutput)
+	if err := e.schedulerConfigRepo.UpdateStreamOutput(ctx, e.corpID, s.StreamOutput); err != nil {
+		return err
+	}
+	backend, partner := s.AgentBackend, s.LangChainPartner
+	if backend == "" || partner == "" {
+		curBackend, curPartner := e.schedulerConfigRepo.GetAgentDefaults(ctx, e.corpID)
+		if backend == "" {
+			backend = curBackend
+		}
+		if partner == "" {
+			partner = curPartner
+		}
+	}
+	return e.schedulerConfigRepo.UpdateAgentDefaults(ctx, e.corpID, backend, partner)
 }

@@ -24,15 +24,37 @@ describe('useSettingsStore', () => {
       expect(store.streamOutput).toBe(true)
       expect(store.loaded).toBe(false)
     })
+
+    it('defaults agentBackend to claude_sdk and langChainPartner to anthropic', () => {
+      const store = useSettingsStore()
+      expect(store.agentBackend).toBe('claude_sdk')
+      expect(store.langChainPartner).toBe('anthropic')
+    })
   })
 
   describe('fetchAISettings', () => {
     it('sets streamOutput from API on success', async () => {
-      mockGetAISettings.mockResolvedValue({ stream_output: false })
+      mockGetAISettings.mockResolvedValue({
+        stream_output: false,
+        agent_backend: 'langchain',
+        langchain_partner: 'ollama',
+      })
       const store = useSettingsStore()
       await store.fetchAISettings()
       expect(store.streamOutput).toBe(false)
       expect(store.loaded).toBe(true)
+    })
+
+    it('sets agentBackend and langChainPartner from API on success', async () => {
+      mockGetAISettings.mockResolvedValue({
+        stream_output: true,
+        agent_backend: 'langchain',
+        langchain_partner: 'ollama',
+      })
+      const store = useSettingsStore()
+      await store.fetchAISettings()
+      expect(store.agentBackend).toBe('langchain')
+      expect(store.langChainPartner).toBe('ollama')
     })
 
     it('keeps default true on API error', async () => {
@@ -46,7 +68,11 @@ describe('useSettingsStore', () => {
 
   describe('setStreamOutput', () => {
     it('calls API and updates state', async () => {
-      mockUpdateAISettings.mockResolvedValue({ stream_output: false })
+      mockUpdateAISettings.mockResolvedValue({
+        stream_output: false,
+        agent_backend: 'claude_sdk',
+        langchain_partner: 'anthropic',
+      })
       const store = useSettingsStore()
       await store.setStreamOutput(false)
       expect(mockUpdateAISettings).toHaveBeenCalledWith({ stream_output: false })
@@ -60,6 +86,48 @@ describe('useSettingsStore', () => {
       await expect(store.setStreamOutput(false)).rejects.toThrow('fail')
       // State should not have been updated because the error throws before the assignment
       expect(store.streamOutput).toBe(true)
+    })
+  })
+
+  describe('setAgentBackend', () => {
+    it('calls API with agent_backend and updates state', async () => {
+      mockUpdateAISettings.mockResolvedValue({
+        stream_output: true,
+        agent_backend: 'langchain',
+        langchain_partner: 'anthropic',
+      })
+      const store = useSettingsStore()
+      await store.setAgentBackend('langchain')
+      expect(mockUpdateAISettings).toHaveBeenCalledWith({ agent_backend: 'langchain' })
+      expect(store.agentBackend).toBe('langchain')
+    })
+
+    it('propagates error without updating state', async () => {
+      mockUpdateAISettings.mockRejectedValue(new Error('fail'))
+      const store = useSettingsStore()
+      await expect(store.setAgentBackend('langchain')).rejects.toThrow('fail')
+      expect(store.agentBackend).toBe('claude_sdk')
+    })
+  })
+
+  describe('setLangChainPartner', () => {
+    it('calls API with langchain_partner and updates state', async () => {
+      mockUpdateAISettings.mockResolvedValue({
+        stream_output: true,
+        agent_backend: 'langchain',
+        langchain_partner: 'ollama',
+      })
+      const store = useSettingsStore()
+      await store.setLangChainPartner('ollama')
+      expect(mockUpdateAISettings).toHaveBeenCalledWith({ langchain_partner: 'ollama' })
+      expect(store.langChainPartner).toBe('ollama')
+    })
+
+    it('propagates error without updating state', async () => {
+      mockUpdateAISettings.mockRejectedValue(new Error('fail'))
+      const store = useSettingsStore()
+      await expect(store.setLangChainPartner('openai')).rejects.toThrow('fail')
+      expect(store.langChainPartner).toBe('anthropic')
     })
   })
 })

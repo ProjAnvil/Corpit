@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/projanvil/langchain-golang/core/language"
@@ -24,6 +25,11 @@ import (
 var (
 	_ AIProvider        = (*LangChainProvider)(nil)
 	_ StreamingProvider = (*LangChainProvider)(nil)
+	// LangChainProvider is the ONLY provider implementing ReplyDecider: the
+	// LangChain backend runs an explicit decide stage (fixed langgraph graph,
+	// see langchain_graph.go). Claude SDK decides autonomously via [PASS] and
+	// direct-API providers keep the legacy monologue — neither implements it.
+	_ ReplyDecider = (*LangChainProvider)(nil)
 )
 
 // Supported langchain partners.
@@ -160,6 +166,13 @@ type LangChainProvider struct {
 	chatModel language.ChatModel
 	tools     []ToolDefinition
 	opts      *QueryOptions
+
+	// replyGraphOnce/replyGraph lazily build the fixed decide→answer
+	// langgraph graph backing the ReplyDecider implementation. Built once
+	// because compilation is pure validation; the compiled graph is stateless
+	// and safe for concurrent Invoke.
+	replyGraphOnce sync.Once
+	replyGraph     *LangChainReplyGraph
 }
 
 // NewLangChainProvider builds a provider over a langchain-golang agent. The
@@ -259,27 +272,46 @@ func (p *LangChainProvider) Ping(ctx context.Context) error {
 }
 
 // buildAgent constructs the langchain agent with the current tools/options.
-// Tools are converted from Corpit ToolDefinitions; the SystemPrompt and
-// recursion limit (MaxTurns) are wired through CreateAgent options.
 func (p *LangChainProvider) buildAgent() (*agents.Agent, error) {
-	convTools, err := convertTools(p.tools)
+	return newLangChainAgent(p.chatModel, p.tools, p.opts)
+}
+
+// newLangChainAgent constructs a tools-enabled langchain agent from the given
+// model/tools/options. Tools are converted from Corpit ToolDefinitions; the
+// SystemPrompt and recursion limit (MaxTurns) are wired through CreateAgent
+// options. Shared by LangChainProvider.buildAgent (regular answer path) and
+// the LangChainReplyGraph answer node (decide→answer graph) so both produce
+// identically-configured agents.
+func newLangChainAgent(chatModel language.ChatModel, tools []ToolDefinition, opts *QueryOptions) (*agents.Agent, error) {
+	convTools, err := convertTools(tools)
 	if err != nil {
 		return nil, fmt.Errorf("langchain build agent: %w", err)
 	}
 
 	var agentOpts []agents.AgentOption
-	if p.opts.SystemPrompt != "" {
-		agentOpts = append(agentOpts, agents.WithAgentSystemPrompt(p.opts.SystemPrompt))
+	if opts != nil && opts.SystemPrompt != "" {
+		agentOpts = append(agentOpts, agents.WithAgentSystemPrompt(opts.SystemPrompt))
 	}
-	if p.opts.MaxTurns > 0 {
-		agentOpts = append(agentOpts, agents.WithAgentRecursionLimit(p.opts.MaxTurns))
+	if opts != nil && opts.MaxTurns > 0 {
+		agentOpts = append(agentOpts, agents.WithAgentRecursionLimit(opts.MaxTurns))
 	}
 
-	agent, err := agents.CreateAgent(p.chatModel, convTools, agentOpts...)
+	agent, err := agents.CreateAgent(chatModel, convTools, agentOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("langchain create agent: %w", err)
 	}
 	return agent, nil
+}
+
+// DecideReply implements ReplyDecider: it runs ONLY the decide stage of the
+// fixed langgraph decide→answer graph (a single decision-only, no-tools model
+// call — see langchain_graph.go). Schedulers gate their own answer path on the
+// returned decision, so the full graph's answer node is not exercised here.
+func (p *LangChainProvider) DecideReply(ctx context.Context, dc *DecideContext) (*ReplyDecision, error) {
+	p.replyGraphOnce.Do(func() {
+		p.replyGraph = NewLangChainReplyGraph(p.chatModel, p.tools, p.opts)
+	})
+	return p.replyGraph.DecideReply(ctx, dc)
 }
 
 // QuerySync runs the agent to completion and returns the resulting messages.

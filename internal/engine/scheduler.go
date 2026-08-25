@@ -507,13 +507,9 @@ func (s *RoomScheduler) invokeAgentWithPass(ctx context.Context, agentID string)
 	})
 
 	// publishIdle notifies the frontend that this agent is no longer thinking.
-	// Using defer guarantees cleanup even on panic.
-	idlePublished := false
+	// Deferred so cleanup is guaranteed even on panic; it runs exactly once
+	// (here), so no double-publish guard is needed.
 	publishIdle := func() {
-		if idlePublished {
-			return
-		}
-		idlePublished = true
 		rt.SetStatus(agent.StatusIdle)
 		s.eventBus.Publish(Event{
 			Type:    EventAgentStatusChange,
@@ -529,6 +525,35 @@ func (s *RoomScheduler) invokeAgentWithPass(ctx context.Context, agentID string)
 		}
 		publishIdle()
 	}()
+
+	// Explicit decide stage (decide→answer pipeline split), group rooms only.
+	// Backends exposing provider.ReplyDecider (the LangChain fixed graph) get
+	// a decision-only LLM call BEFORE the answer invocation; a SILENCE
+	// decision counts as a pass for the caller's consecutivePasses logic, the
+	// same outcome a [PASS] response would produce. Claude SDK and direct-API
+	// providers return ok=false here and behave exactly as before — the
+	// [PASS] footer in the prompt remains their decision mechanism and a
+	// safety net. Decide-stage errors fail open (answer as today).
+	if room, roomErr := s.chatMgr.GetRoom(ctx, s.roomID); roomErr == nil && room != nil && !room.IsDirect() {
+		dec, ok, decErr := rt.DecideReply(ctx, buildReplyDecideContext(ctx, s.chatMgr, s.registry, s.roomID, rt, s.contextLimit))
+		switch {
+		case !ok:
+			// No explicit decide stage for this backend — zero behavior change.
+		case decErr != nil:
+			s.logger.Warn("decide stage failed, proceeding to answer", "agent", agentID, "error", decErr)
+			s.logCorp(slog.LevelWarn, "decide_error_fail_open", "agent", agentID, "error", decErr.Error())
+		case dec != nil && !dec.Reply:
+			s.logger.Info("agent silenced by decide stage", "agent", agentID, "reason", dec.Reason)
+			s.logCorp(slog.LevelInfo, "agent_passed", "agent", agentID, "reason", "decide_silence")
+			s.eventBus.Publish(Event{
+				Type:    EventAgentPassed,
+				RoomID:  s.roomID,
+				AgentID: agentID,
+				Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
+			})
+			return true, nil
+		}
+	}
 
 	// Apply think timeout if configured
 	chatCtx := ctx

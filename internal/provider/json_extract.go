@@ -1,4 +1,4 @@
-package agent
+package provider
 
 import (
 	"encoding/json"
@@ -6,7 +6,14 @@ import (
 	"strings"
 )
 
-// extractAllJSONObjects extracts all top-level JSON object substrings from raw.
+// This file is the shared home of the tolerant LLM-JSON extractor. It used to
+// live in internal/agent (monologue_parser.go) serving only the inner
+// monologue; the decide→answer pipeline split moved it here because BOTH the
+// legacy InnerMonologue (package agent) and the LangChain fixed graph's decide
+// node (package provider, langchain_graph.go) parse the same loosely-formatted
+// LLM JSON, and the provider package is the lowest common dependency.
+
+// ExtractAllJSONObjects extracts all top-level JSON object substrings from raw.
 // Each returned substring is a syntactically valid JSON object (passes
 // json.Valid). It tolerates real-world LLM output, including:
 //
@@ -16,7 +23,7 @@ import (
 //   - String literals containing { } characters (e.g. code snippets in content)
 //
 // Returns an empty slice when no valid JSON object can be extracted.
-func extractAllJSONObjects(raw string) []string {
+func ExtractAllJSONObjects(raw string) []string {
 	raw = strings.TrimSpace(raw)
 
 	// Fast path: entire input is a single JSON object.
@@ -129,6 +136,7 @@ func stripMarkdownFence(raw string) (string, bool) {
 	return body[:closeIdx], true
 }
 
-// errNoJSON is the sentinel returned by parseMonologueResult when the LLM
-// response contains no extractable JSON object.
-var errNoJSON = fmt.Errorf("no valid JSON found in response")
+// ErrNoJSON is the sentinel returned by decision/monologue parsers when the
+// LLM response contains no extractable JSON object. Callers treat it as a
+// degrade-to-SILENCE signal, never as a pipeline failure.
+var ErrNoJSON = fmt.Errorf("no valid JSON found in response")

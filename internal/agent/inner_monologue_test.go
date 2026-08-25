@@ -49,8 +49,7 @@ func TestDeliberate_Reply(t *testing.T) {
 		GraphScore: 0.5,
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	assert.Equal(t, "REPLY", result.Action)
 	assert.NotEmpty(t, result.Content)
 	assert.NotEmpty(t, result.Thinking)
@@ -70,8 +69,7 @@ func TestDeliberate_Silence(t *testing.T) {
 		GraphScore: 0.1,
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	assert.Equal(t, "SILENCE", result.Action)
 }
 
@@ -88,8 +86,7 @@ func TestDeliberate_MalformedJSON(t *testing.T) {
 		SenderRole: "user",
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err) // should not error, just fallback
+	result := im.Deliberate(context.Background(), input) // should not error, just fallback
 	assert.Equal(t, "SILENCE", result.Action)
 }
 
@@ -108,8 +105,7 @@ func TestDeliberate_JSONInMarkdown(t *testing.T) {
 		SenderRole: "user",
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	assert.Equal(t, "REPLY", result.Action)
 	assert.Equal(t, "Sure!", result.Content)
 }
@@ -157,8 +153,7 @@ func TestDeliberate_WithMemoryHits(t *testing.T) {
 		},
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	assert.Equal(t, "REPLY", result.Action)
 	assert.NotEmpty(t, result.Content)
 }
@@ -215,8 +210,7 @@ func TestDeliberate_EmptyContent(t *testing.T) {
 		SenderRole: "user",
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	assert.Equal(t, "SILENCE", result.Action)
 }
 
@@ -234,8 +228,7 @@ func TestDeliberate_LargeJSONResponse(t *testing.T) {
 		SenderRole: "user",
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	assert.Equal(t, "REPLY", result.Action)
 	assert.Len(t, result.Content, 10000)
 }
@@ -251,8 +244,7 @@ func TestDeliberate_ProviderError(t *testing.T) {
 		SenderRole: "user",
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err) // should not propagate; returns SILENCE
+	result := im.Deliberate(context.Background(), input) // should not propagate; returns SILENCE
 	assert.Equal(t, "SILENCE", result.Action)
 }
 
@@ -269,8 +261,7 @@ func TestDeliberate_JSONWithExtraFields(t *testing.T) {
 		SenderRole: "user",
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	assert.Equal(t, "REPLY", result.Action)
 	assert.Equal(t, "answer", result.Content)
 }
@@ -288,8 +279,7 @@ func TestDeliberate_PartialJSON(t *testing.T) {
 		SenderRole: "user",
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	// Should extract JSON from the middle of the text
 	assert.Equal(t, "REPLY", result.Action)
 }
@@ -339,8 +329,7 @@ func TestDeliberate_MultiBlockSelfCorrection(t *testing.T) {
 		GraphScore: 0.5,
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	assert.Equal(t, "REPLY", result.Action)
 	// Should contain BOTH blocks' content, concatenated
 	assert.Contains(t, result.Content, "Let me check the room members.")
@@ -365,8 +354,7 @@ func TestDeliberate_MultiBlockSilenceOverridesReply(t *testing.T) {
 		SenderRole: "user",
 	}
 
-	result, err := im.Deliberate(context.Background(), input)
-	require.NoError(t, err)
+	result := im.Deliberate(context.Background(), input)
 	// Last block says SILENCE, so final action is SILENCE
 	assert.Equal(t, "SILENCE", result.Action)
 	// But the earlier REPLY content is still preserved

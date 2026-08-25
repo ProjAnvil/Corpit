@@ -319,8 +319,13 @@ export interface StreamingEntry {
 }
 
 // Corp-level AI settings
+export type AgentBackend = 'claude_sdk' | 'langchain'
+export type LangChainPartner = 'anthropic' | 'openai' | 'ollama'
+
 export interface AISettings {
   stream_output: boolean
+  agent_backend: AgentBackend
+  langchain_partner: LangChainPartner
 }
 
 // Provider configuration

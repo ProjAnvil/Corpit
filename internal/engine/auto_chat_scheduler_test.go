@@ -1043,9 +1043,9 @@ func TestAutoChat_EpisodicCounters_ConcurrentAccess_NoRace(t *testing.T) {
 	// temp-dir SQLite) so the episodic memory store + episodicCounters write
 	// path is exercised.
 	ladymEng, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
-		DB:        f.db.DB,
-		CorpID:    "corp-autochat-race",
-		CorpName:  "corp-autochat-race",
+		DB:       f.db.DB,
+		CorpID:   "corp-autochat-race",
+		CorpName: "corp-autochat-race",
 		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
 			filepath.ToSlash(filepath.Join(t.TempDir(), "ladym.db")) + `"}}}`,
 	})

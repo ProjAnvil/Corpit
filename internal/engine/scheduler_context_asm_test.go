@@ -121,9 +121,9 @@ func buildLegacyAndAssemblerPrompts(t *testing.T, setup roomAssemblerSetup) (leg
 		ctxasm.WithFetchLimit(setup.cfg.ContextLimit),
 	)
 	sceneSpec := ctxasm.SceneSpec{
-		ResolveSenderNames:  true,
-		IncludeTimestamp:    false,
-		IncludeRoomPurpose:  true,
+		ResolveSenderNames: true,
+		IncludeTimestamp:   false,
+		IncludeRoomPurpose: true,
 		// RoomType left empty → ContextAssembler derives from room.IsDirect()
 	}
 	modernSched.SetContextAssemblerForTest(assembler, sceneSpec)

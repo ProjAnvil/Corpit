@@ -19,9 +19,9 @@ import (
 func newSwapLadyMEngine(t *testing.T, sdb *storage.DB, path string) memory.MemoryEngine {
 	t.Helper()
 	engine, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
-		DB:        sdb.DB,
-		CorpID:    "corp-swap",
-		CorpName:  "corp-swap",
+		DB:       sdb.DB,
+		CorpID:   "corp-swap",
+		CorpName: "corp-swap",
 		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
 			filepath.ToSlash(path) + `"}}}`,
 	})

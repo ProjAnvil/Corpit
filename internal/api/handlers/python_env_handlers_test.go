@@ -52,7 +52,10 @@ type stubUv struct {
 }
 
 type (
-	resolveCall    struct{ explicit string; allowDownload bool }
+	resolveCall struct {
+		explicit      string
+		allowDownload bool
+	}
 	createCall     struct{ uvPath, corpName string }
 	pipInstallCall struct {
 		uvPath, corpName string

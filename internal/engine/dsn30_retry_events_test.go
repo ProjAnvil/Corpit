@@ -22,10 +22,10 @@ type failProvider struct {
 	err error
 }
 
-func (f *failProvider) Name() string                          { return "fail" }
-func (f *failProvider) Ping(_ context.Context) error          { return nil }
-func (f *failProvider) SupportsTools() bool                   { return false }
-func (f *failProvider) Close() error                          { return nil }
+func (f *failProvider) Name() string                 { return "fail" }
+func (f *failProvider) Ping(_ context.Context) error { return nil }
+func (f *failProvider) SupportsTools() bool          { return false }
+func (f *failProvider) Close() error                 { return nil }
 func (f *failProvider) QuerySync(_ context.Context, _ string, _ *provider.QueryOptions) ([]provider.ProviderMessage, error) {
 	return nil, f.err
 }
@@ -125,7 +125,7 @@ func TestEventDrivenScheduler_InvokeAgent_FailurePublishesAgentFailed(t *testing
 	require.NoError(t, err)
 
 	// Register an agent whose provider always 429s.
-	agDB := createTestAgent(t, db, corp.ID, "Alice", "CTO", "VP", )
+	agDB := createTestAgent(t, db, corp.ID, "Alice", "CTO", "VP")
 	prov := &failProvider{err: errors.New("Claude Code returned an error result: success")}
 	rt := agent.NewRuntime(agent.Profile{
 		ID:    agDB.ID,
@@ -182,7 +182,7 @@ func TestEventDrivenScheduler_InvokeAgent_CancelledDoesNotPublishAgentFailed(t *
 	room, err := chatMgr.CreateRoom(ctx, "dsn30-cancel", "DSN30 cancel", "system")
 	require.NoError(t, err)
 
-	agDB := createTestAgent(t, db, corp.ID, "Alice", "CTO", "VP", )
+	agDB := createTestAgent(t, db, corp.ID, "Alice", "CTO", "VP")
 	prov := &failProvider{err: context.Canceled}
 	rt := agent.NewRuntime(agent.Profile{
 		ID:    agDB.ID,

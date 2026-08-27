@@ -374,7 +374,6 @@ func (wcs *WorkCycleScheduler) selectBestAgent(_ context.Context, task *reposito
 	return best.agentID
 }
 
-
 // executeWorkCycle runs the full work cycle for an agent on a task:
 // 1. Mark agent as working (increment active count).
 // 2. Transition task to in_progress.

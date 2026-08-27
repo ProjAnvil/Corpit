@@ -477,25 +477,25 @@ var builtinRiskMap = map[string]CommandRisk{
 	// bare invocation (`sh script.sh`) and explicit -c (`bash -c '...'`),
 	// which the prefix matcher (:502-518) resolves via the two/three-word
 	// lookups below.
-	"sh":     RiskDangerous,
-	"bash":   RiskDangerous,
-	"zsh":    RiskDangerous,
-	"dash":   RiskDangerous,
-	"fish":   RiskDangerous,
-	"ksh":    RiskDangerous,
-	"ash":    RiskDangerous,
-	"csh":    RiskDangerous,
-	"tcsh":   RiskDangerous,
-	"sh -c":  RiskDangerous,
+	"sh":      RiskDangerous,
+	"bash":    RiskDangerous,
+	"zsh":     RiskDangerous,
+	"dash":    RiskDangerous,
+	"fish":    RiskDangerous,
+	"ksh":     RiskDangerous,
+	"ash":     RiskDangerous,
+	"csh":     RiskDangerous,
+	"tcsh":    RiskDangerous,
+	"sh -c":   RiskDangerous,
 	"bash -c": RiskDangerous,
 
 	// Other interpreters capable of running arbitrary code.
-	"perl":     RiskDangerous,
-	"perl -e":  RiskDangerous,
-	"ruby":     RiskDangerous,
-	"ruby -e":  RiskDangerous,
-	"node":     RiskDangerous,
-	"python":   RiskDangerous,
+	"perl":    RiskDangerous,
+	"perl -e": RiskDangerous,
+	"ruby":    RiskDangerous,
+	"ruby -e": RiskDangerous,
+	"node":    RiskDangerous,
+	"python":  RiskDangerous,
 }
 
 // aggregateRisk combines the per-segment risks of a command chain (split on

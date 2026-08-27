@@ -43,10 +43,10 @@ type SystemMetrics struct {
 
 // MetricsSnapshot is a point-in-time view of all metrics.
 type MetricsSnapshot struct {
-	Timestamp       time.Time                `json:"timestamp"`
+	Timestamp       time.Time                   `json:"timestamp"`
 	ProviderMetrics map[string]*ProviderMetrics `json:"provider_metrics"`
 	AgentMetrics    map[string]*AgentMetrics    `json:"agent_metrics"`
-	SystemMetrics   *SystemMetrics             `json:"system_metrics"`
+	SystemMetrics   *SystemMetrics              `json:"system_metrics"`
 }
 
 // MetricsCollector collects and aggregates provider performance metrics.

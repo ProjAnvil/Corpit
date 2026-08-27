@@ -493,7 +493,7 @@ func TestAssemble_BudgetMaxInt32_CompactionNotTriggered(t *testing.T) {
 
 	chatMgr := stubChatMgr{
 		room: &repository.ChatRoom{ID: "r1", Name: "R"},
-		msgs:  makeLongMsgs(10),
+		msgs: makeLongMsgs(10),
 	}
 
 	fp := &fakeProvider{summary: "SHOULD NOT BE CALLED"}

@@ -12,10 +12,10 @@ import (
 
 func makeOrchestratorRuntime(id, name, role string, level agent.OrgLevel) *agent.Runtime {
 	profile := agent.Profile{
-		ID:     id,
-		Name:   name,
-		Role:   role,
-		Level:  level,
+		ID:    id,
+		Name:  name,
+		Role:  role,
+		Level: level,
 	}
 	return agent.NewRuntime(profile, nil, nil)
 }
@@ -38,10 +38,10 @@ func TestTaskOrchestrator_OnTaskCreated_FindsCEO(t *testing.T) {
 	require.NoError(t, reg.Register(icRT))
 
 	eng := &Engine{
-		AgentRegistry:  reg,
-		EventBus:       eb,
-		TaskManager:    &TaskManager{eventBus: eb},
-		taskRepo:       &repository.TaskRepo{},
+		AgentRegistry: reg,
+		EventBus:      eb,
+		TaskManager:   &TaskManager{eventBus: eb},
+		taskRepo:      &repository.TaskRepo{},
 	}
 
 	to := NewTaskOrchestrator(eng, eb, OrchestrationConfig{
@@ -169,10 +169,10 @@ func TestTaskOrchestrator_AssembleTeam_InvitesAgents(t *testing.T) {
 	require.NoError(t, reg.Register(icRT2))
 
 	eng := &Engine{
-		AgentRegistry:  reg,
-		EventBus:       eb,
-		TaskManager:    &TaskManager{eventBus: eb},
-		taskRepo:       &repository.TaskRepo{},
+		AgentRegistry: reg,
+		EventBus:      eb,
+		TaskManager:   &TaskManager{eventBus: eb},
+		taskRepo:      &repository.TaskRepo{},
 	}
 
 	to := NewTaskOrchestrator(eng, eb, OrchestrationConfig{

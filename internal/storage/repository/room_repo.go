@@ -60,9 +60,9 @@ type RoomMember struct {
 
 // RoomRepo provides CRUD for chatrooms and room members.
 type RoomRepo struct {
-	db             *sql.DB
+	db              *sql.DB
 	phaseEnterTimes map[string]time.Time
-	phaseMu        sync.RWMutex
+	phaseMu         sync.RWMutex
 }
 
 func NewRoomRepo(db *sql.DB) *RoomRepo {

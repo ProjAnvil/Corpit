@@ -11,11 +11,11 @@ import (
 // --- Mock implementations ---
 
 type mockSocialGrapher struct {
-	scores          map[string]map[string]float64 // from -> to -> score
-	coDiscussed     int
-	ignored         int
-	repliedTo       int
-	interactionErr  error
+	scores         map[string]map[string]float64 // from -> to -> score
+	coDiscussed    int
+	ignored        int
+	repliedTo      int
+	interactionErr error
 }
 
 func (m *mockSocialGrapher) GetRelationScore(_ context.Context, from, to string) (float64, error) {

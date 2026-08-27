@@ -151,7 +151,7 @@ func matchRmRootOrHome(cmd string, tokens []string) (string, bool) {
 	hasR, hasF := false, false
 	var args []string
 	for _, t := range tokens[1:] {
-		if strings.HasPrefix(t, "-") && !strings.Contains(t, "=" ) {
+		if strings.HasPrefix(t, "-") && !strings.Contains(t, "=") {
 			lower := strings.ToLower(t)
 			for _, c := range lower[1:] {
 				if c == 'r' {

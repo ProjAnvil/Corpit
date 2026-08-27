@@ -29,14 +29,14 @@ func (oh *OrchestrationHandler) GetOrchestrationState(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"task_id":     state.TaskID,
-		"room_id":     state.RoomID,
-		"stage":       state.Stage,
-		"ceo_id":      state.CEOID,
-		"subtasks":    state.Subtasks,
-		"assignees":   state.Assignees,
-		"created_at":  state.CreatedAt,
-		"updated_at":  state.UpdatedAt,
+		"task_id":    state.TaskID,
+		"room_id":    state.RoomID,
+		"stage":      state.Stage,
+		"ceo_id":     state.CEOID,
+		"subtasks":   state.Subtasks,
+		"assignees":  state.Assignees,
+		"created_at": state.CreatedAt,
+		"updated_at": state.UpdatedAt,
 	})
 }
 

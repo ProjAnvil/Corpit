@@ -27,10 +27,10 @@ import (
 // prompt back as the assistant response.
 type echoProvider struct{}
 
-func (echoProvider) Name() string                 { return "echo" }
-func (echoProvider) Ping(context.Context) error   { return nil }
-func (echoProvider) SupportsTools() bool          { return false }
-func (echoProvider) Close() error                 { return nil }
+func (echoProvider) Name() string               { return "echo" }
+func (echoProvider) Ping(context.Context) error { return nil }
+func (echoProvider) SupportsTools() bool        { return false }
+func (echoProvider) Close() error               { return nil }
 func (echoProvider) QuerySync(_ context.Context, prompt string, _ *provider.QueryOptions) ([]provider.ProviderMessage, error) {
 	return []provider.ProviderMessage{{
 		Role: provider.RoleAssistant,
@@ -222,9 +222,9 @@ func newAutoChatSchedulerLegacy(t *testing.T, f autoChatByteEqualFixture) *engin
 func makeEchoRuntime(t *testing.T, f autoChatByteEqualFixture, prov provider.AIProvider) *agent.Runtime {
 	t.Helper()
 	profile := agent.Profile{
-		ID:   f.agentID,
-		Name: "Alice",
-		Role: "Engineer",
+		ID:            f.agentID,
+		Name:          "Alice",
+		Role:          "Engineer",
 		Participation: agent.DefaultParticipationConfig(),
 	}
 	return agent.NewRuntime(profile, prov, nil)

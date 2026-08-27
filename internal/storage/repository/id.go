@@ -1,10 +1,10 @@
 package repository
 
 import (
-"crypto/rand"
-"time"
+	"crypto/rand"
+	"time"
 
-"github.com/oklog/ulid/v2"
+	"github.com/oklog/ulid/v2"
 )
 
 // NewID generates a new ULID.

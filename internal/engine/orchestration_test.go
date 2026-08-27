@@ -52,8 +52,8 @@ func TestMarshalConfig_Empty(t *testing.T) {
 
 func TestMarshalConfig_RoundTrip(t *testing.T) {
 	original := ChatOrchestrationConfig{
-		AgentOrder:  []string{"a", "b", "c"},
-		Rounds:      2,
+		AgentOrder:    []string{"a", "b", "c"},
+		Rounds:        2,
 		SelectPerTurn: 3,
 	}
 	s, err := MarshalConfig(original)

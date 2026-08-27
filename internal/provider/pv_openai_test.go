@@ -166,7 +166,7 @@ func TestOpenAIProvider_QuerySync_TemperatureForwarded(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"object": "chat.completion",
 			"choices": []map[string]any{{
-				"message":      map[string]any{"role": "assistant", "content": "ok"},
+				"message":       map[string]any{"role": "assistant", "content": "ok"},
 				"finish_reason": "stop",
 			}},
 		})
@@ -236,7 +236,7 @@ func TestOpenAIProvider_QuerySync_ToolHandlerErrorFedBack(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"object": "chat.completion",
 			"choices": []map[string]any{{
-				"message":      map[string]any{"role": "assistant", "content": "after failure"},
+				"message":       map[string]any{"role": "assistant", "content": "after failure"},
 				"finish_reason": "stop",
 			}},
 		})

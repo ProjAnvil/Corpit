@@ -23,7 +23,7 @@ type fakeProvider struct {
 	calls      int
 }
 
-func (f *fakeProvider) Name() string { return "fake" }
+func (f *fakeProvider) Name() string               { return "fake" }
 func (f *fakeProvider) Ping(context.Context) error { return nil }
 func (f *fakeProvider) QuerySync(_ context.Context, prompt string, _ *provider.QueryOptions) ([]provider.ProviderMessage, error) {
 	f.calls++
@@ -38,7 +38,7 @@ func (f *fakeProvider) QuerySync(_ context.Context, prompt string, _ *provider.Q
 	}, nil
 }
 func (f *fakeProvider) SupportsTools() bool { return false }
-func (f *fakeProvider) Close() error         { return nil }
+func (f *fakeProvider) Close() error        { return nil }
 
 // longMsgs returns n messages of approximately known token weight each
 // so the estimator drives the compactor's trigger reliably.
@@ -251,8 +251,8 @@ func TestCompactor_CustomTriggerOverride(t *testing.T) {
 	prov := &fakeProvider{summary: "x"}
 	c := NewConversationCompactor(est, prov,
 		WithCompactionTrigger(CompactionTrigger{
-			TokenThreshold:        1_000_000, // very high — should never fire on tokens
-			MessageCountFallback:  1_000_000,
+			TokenThreshold:       1_000_000, // very high — should never fire on tokens
+			MessageCountFallback: 1_000_000,
 		}),
 	)
 

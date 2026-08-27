@@ -161,7 +161,7 @@ func TestDSN26_I9_MemoryPersistenceAndRestart(t *testing.T) {
 	// which sm.Evaluate must classify /outside/A as in-bounds.
 	// -----------------------------------------------------------------------
 	approvalMgr2 := engine.NewToolApprovalManager(engine.NewEventBus()) // L2 wiped
-	approvalMgr2.SetTimeout(500 * time.Millisecond) // short — we expect NO Ask
+	approvalMgr2.SetTimeout(500 * time.Millisecond)                     // short — we expect NO Ask
 
 	mgr2, enforcer2 := newE2EEnforcer(t, db, corp.ID, ag.ID, ag.Name, wsDir, "open", approvalMgr2)
 

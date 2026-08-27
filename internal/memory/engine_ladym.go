@@ -10,8 +10,8 @@ import (
 	"sync"
 
 	"github.com/ProjAnvil/LadyM/adapter"
-	ladymprov "github.com/ProjAnvil/LadyM/providers"
 	"github.com/ProjAnvil/LadyM/ladym"
+	ladymprov "github.com/ProjAnvil/LadyM/providers"
 
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"

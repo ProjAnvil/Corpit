@@ -19,9 +19,9 @@ import (
 func newTestLadyMEngine(t *testing.T, sdb *storage.DB, corpID string) memory.MemoryEngine {
 	t.Helper()
 	engine, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
-		DB:        sdb.DB,
-		CorpID:    corpID,
-		CorpName:  corpID,
+		DB:       sdb.DB,
+		CorpID:   corpID,
+		CorpName: corpID,
 		ConfigJSON: `{"memory_engine":{"type":"ladym","ladym_options":{"db_path":"` +
 			filepath.Join(t.TempDir(), "ladym.db") + `"}}}`,
 	})
@@ -383,15 +383,16 @@ func TestNewMemoryEngineWithDeps_FailFast(t *testing.T) {
 
 // TestNewMemoryEngineWithDeps_DefaultsBuildOffline verifies the zero-config
 // path: empty config constructs a working LadyM engine with no network.
-func TestNewMemoryEngineWithDeps_DefaultsBuildOffline(t *testing.T) {	sdb, err := storage.OpenMemory()
+func TestNewMemoryEngineWithDeps_DefaultsBuildOffline(t *testing.T) {
+	sdb, err := storage.OpenMemory()
 	require.NoError(t, err)
 	require.NoError(t, storage.Migrate(sdb.DB))
 	t.Cleanup(func() { sdb.Close() })
 
 	engine, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
-		DB:        sdb.DB,
-		CorpID:    "corp-defaults",
-		CorpName:  "corp-defaults",
+		DB:       sdb.DB,
+		CorpID:   "corp-defaults",
+		CorpName: "corp-defaults",
 		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
 			filepath.Join(t.TempDir(), "ladym.db") + `"}}}`,
 	})

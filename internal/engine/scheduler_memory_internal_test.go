@@ -31,9 +31,9 @@ func TestRoomScheduler_RecordEpisodicMemory(t *testing.T) {
 	t.Cleanup(func() { memDB.Close() })
 
 	memMgr, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
-		DB:        memDB.DB,
-		CorpID:    corp.ID,
-		CorpName:  corp.ID,
+		DB:       memDB.DB,
+		CorpID:   corp.ID,
+		CorpName: corp.ID,
 		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
 			filepath.Join(t.TempDir(), "ladym.db") + `"}}}`,
 	})

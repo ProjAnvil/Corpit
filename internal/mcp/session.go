@@ -9,12 +9,12 @@ import (
 
 // Session represents an authenticated agent's MCP session.
 type Session struct {
-	SessionID   string
-	AgentID     string
-	AgentName   string
-	CorpID      string
-	CreatedAt   time.Time
-	LastActive  time.Time
+	SessionID  string
+	AgentID    string
+	AgentName  string
+	CorpID     string
+	CreatedAt  time.Time
+	LastActive time.Time
 }
 
 // SessionManager handles MCP session creation, validation and expiry.

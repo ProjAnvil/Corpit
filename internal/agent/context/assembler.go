@@ -451,8 +451,8 @@ func fallbackTruncate(msgs []*repository.Message, budget int, est TokenEstimator
 // FormatMemoryBlock renders a list of memory hits as a text block suitable
 // for injection into the assembled prompt. The format is:
 //
-//	- [{category}] {content} (importance: {0.70})
-//	- ...
+//   - [{category}] {content} (importance: {0.70})
+//   - ...
 //
 // Exposed (top-level) so MemorySelector implementations and tests can share
 // the rendering contract.

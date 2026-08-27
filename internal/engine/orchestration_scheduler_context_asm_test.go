@@ -487,7 +487,7 @@ func TestOrchScheduler_ContextAssembler_FetchLimitMatch(t *testing.T) {
 		"byte-equal must hold when the room has more messages than the fetchLimit")
 
 	// The last 10 of 12 messages should appear; the first 2 should not.
-	assert.Contains(t, modern, "Message L") // 12th message (index 11)
+	assert.Contains(t, modern, "Message L")    // 12th message (index 11)
 	assert.NotContains(t, modern, "Message A") // 1st message (index 0)
 	assert.NotContains(t, modern, "Message B") // 2nd message (index 1)
 }

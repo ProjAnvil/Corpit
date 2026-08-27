@@ -56,9 +56,9 @@ type RoomScheduler struct {
 	// loop to exit) does not let a second concurrent Start observe cancel==nil
 	// in that gap, launch its own loop, and end up with two parallel loops
 	// double-closing s.done. See Start godoc for the full rationale.
-	startMu           sync.Mutex
-	paused            bool
-	done              chan struct{}
+	startMu sync.Mutex
+	paused  bool
+	done    chan struct{}
 	// loopStarted is set under s.mu when Start first assigns cancel. It
 	// lets Stop distinguish "constructed but never started" (done will
 	// never close → must not wait) from "loop exited naturally" (done is
@@ -177,7 +177,7 @@ func (s *RoomScheduler) WithCorpLogger(l *slog.Logger) *RoomScheduler {
 //   - ResolveSenderNames: true
 //   - IncludeTimestamp:   false
 //   - IncludeRoomPurpose: true
-//	  (RoomScheduler prints Purpose on both DM and group paths)
+//     (RoomScheduler prints Purpose on both DM and group paths)
 //   - RoomType: "" (derived per-call from room.IsDirect())
 //
 // Engine.StartConversation is the only caller; it constructs the

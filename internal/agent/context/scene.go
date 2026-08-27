@@ -89,10 +89,10 @@ const (
 // has no dependency on internal/engine (which would be a cycle, since
 // engine will import this package during step 1.3).
 const (
-	ModeSequential  = "sequential"
-	ModeHandoff     = "handoff"
-	ModeConcurrent  = "concurrent"
-	ModeGroupChat   = "groupchat"
+	ModeSequential = "sequential"
+	ModeHandoff    = "handoff"
+	ModeConcurrent = "concurrent"
+	ModeGroupChat  = "groupchat"
 	// ModeFreeform is the empty/non-orchestrated sentinel — mirrors the
 	// default OrchestrationMode value used by non-orchestration schedulers.
 	ModeFreeform = ""

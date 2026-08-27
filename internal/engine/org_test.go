@@ -35,7 +35,7 @@ func TestOrgManager_HireAgent(t *testing.T) {
 	ag, err := mgr.HireAgent(ctx, engine.HireRequest{
 		Name:     "Alice",
 		Role:     "SWE",
-		Level: "IC",
+		Level:    "IC",
 		Provider: "claude",
 		Model:    "sonnet",
 	})
@@ -59,7 +59,7 @@ func TestOrgManager_HireAgent_WithDept(t *testing.T) {
 	ag, err := mgr.HireAgent(ctx, engine.HireRequest{
 		Name:     "Bob",
 		Role:     "SWE",
-		Level: "IC",
+		Level:    "IC",
 		DeptName: "Engineering",
 		Provider: "claude",
 		Model:    "sonnet",

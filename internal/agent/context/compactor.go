@@ -64,7 +64,7 @@ type ConversationCompactor interface {
 // A zero-value CompactionTrigger is replaced by DefaultCompactionTrigger
 // at construction time.
 type CompactionTrigger struct {
-	TokenThreshold      int
+	TokenThreshold       int
 	MessageCountFallback int
 }
 
@@ -210,8 +210,8 @@ func (c *summaryBufferCompactor) Compact(ctx context.Context, msgs []*repository
 	// without summarising. This is the offline fallback path.
 	if c.prov == nil {
 		return &SummaryBufferResult{
-			RecentMsgs:   recentMsgs,
-			Compacted:    false, // not "compacted" — we just truncated
+			RecentMsgs:    recentMsgs,
+			Compacted:     false, // not "compacted" — we just truncated
 			SummaryTokens: 0,
 		}, nil
 	}

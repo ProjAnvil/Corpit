@@ -424,11 +424,11 @@ func (um *UvManager) RunScript(ctx context.Context, scriptName, argsJSON string)
 // by ResolveUvBinary for both management-API display and internal pip/venv
 // operations.
 type UvBinaryResolution struct {
-	Source       string              `json:"source"`        // "explicit" | "system" | "corpit-managed" | "not-found"
-	Path         string              `json:"path"`          // resolved binary path (empty if not-found)
-	Version      string              `json:"version"`       // `uv --version` output (empty if not-found)
-	ExplicitPath string              `json:"explicit_path"` // user-configured path from app_settings (may be empty)
-	SystemUv     *SystemUvDetection  `json:"system_uv"`     // OS detection result (always populated for display)
+	Source       string             `json:"source"`        // "explicit" | "system" | "corpit-managed" | "not-found"
+	Path         string             `json:"path"`          // resolved binary path (empty if not-found)
+	Version      string             `json:"version"`       // `uv --version` output (empty if not-found)
+	ExplicitPath string             `json:"explicit_path"` // user-configured path from app_settings (may be empty)
+	SystemUv     *SystemUvDetection `json:"system_uv"`     // OS detection result (always populated for display)
 }
 
 // SystemUvDetection is the result of searching for uv on the system PATH.

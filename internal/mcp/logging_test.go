@@ -13,10 +13,10 @@ func TestRedactArgs_NilInput(t *testing.T) {
 
 func TestRedactArgs_RedactsKnownSensitiveKeys(t *testing.T) {
 	args := map[string]any{
-		"api_key":      "sk-secret-123",
-		"API_Key":      "sk-upper-456",
-		"token":        "tok-abc",
-		"password":     "hunter2",
+		"api_key":       "sk-secret-123",
+		"API_Key":       "sk-upper-456",
+		"token":         "tok-abc",
+		"password":      "hunter2",
 		"Authorization": "Bearer xyz",
 		"normal_field":  "visible",
 	}

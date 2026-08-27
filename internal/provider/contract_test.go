@@ -53,7 +53,7 @@ func (c *claudeContractProvider) query(ctx context.Context, onRetry RetryCallbac
 // the generic retry function — the contract under test is the OnRetry /
 // exhaustion / non-retryable behavior, not the agent dispatch.
 type langchainContractProvider struct {
-	t       *testing.T
+	t               *testing.T
 	retryableErr    error
 	nonRetryableErr error
 	failCount       int32 // atomic; op fails until attempts reach this many, then nil

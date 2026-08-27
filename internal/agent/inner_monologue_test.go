@@ -168,9 +168,9 @@ func TestRetrieveMemories(t *testing.T) {
 	// LadyM-backed manager (DSN_38): hermetic — hashing embedding + temp-dir
 	// SQLite file.
 	ladymEng, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
-		DB:        db.DB,
-		CorpID:    "corp-monologue",
-		CorpName:  "corp-monologue",
+		DB:       db.DB,
+		CorpID:   "corp-monologue",
+		CorpName: "corp-monologue",
 		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
 			filepath.ToSlash(filepath.Join(t.TempDir(), "ladym.db")) + `"}}}`,
 	})

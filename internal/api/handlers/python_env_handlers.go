@@ -44,10 +44,10 @@ import (
 // --- uv binary DTOs (DSN_32 §12.2.1) ---
 
 type uvBinaryStatusDTO struct {
-	Source       string                   `json:"source"`
-	Path         string                   `json:"path"`
-	Version      string                   `json:"version"`
-	ExplicitPath string                   `json:"explicit_path"`
+	Source       string                      `json:"source"`
+	Path         string                      `json:"path"`
+	Version      string                      `json:"version"`
+	ExplicitPath string                      `json:"explicit_path"`
 	SystemUv     *uvbridge.SystemUvDetection `json:"system_uv"`
 }
 

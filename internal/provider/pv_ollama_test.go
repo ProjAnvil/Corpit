@@ -96,7 +96,7 @@ func TestOllamaProvider_QueryStream_HappyPath(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Nil(t, json.NewDecoder(r.Body).Decode(&body))
 		w.Header().Set("Content-Type", "application/x-ndjson")
-		w.Write([]byte("\n")) // blank line skipped
+		w.Write([]byte("\n"))                  // blank line skipped
 		w.Write([]byte("{\"not\":\"json\"\n")) // malformed line skipped
 		w.Write([]byte("{\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n"))
 		w.Write([]byte("{\"message\":{\"role\":\"assistant\",\"content\":\"lo\"},\"done\":true}\n"))

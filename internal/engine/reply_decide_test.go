@@ -184,9 +184,9 @@ func setupDecideAutoChat(t *testing.T, providerName string, prov provider.AIProv
 	// A real (hermetic, LadyM-backed) memory manager so the decide-context
 	// enrichment path in AutoChatScheduler.buildReplyDecideContext runs.
 	ladymEng, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
-		DB:        db.DB,
-		CorpID:    corp.ID,
-		CorpName:  corp.Name,
+		DB:       db.DB,
+		CorpID:   corp.ID,
+		CorpName: corp.Name,
 		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
 			filepath.ToSlash(filepath.Join(t.TempDir(), "ladym.db")) + `"}}}`,
 	})
@@ -555,10 +555,10 @@ func TestAutoChat_Consider_DirectAPI_MonologuePassContent(t *testing.T) {
 // used to prove invokeAgentWithMsgID's deferred recover works.
 type panicMockProvider struct{}
 
-func (p *panicMockProvider) Name() string                 { return "panic-mock" }
-func (p *panicMockProvider) Ping(context.Context) error   { return nil }
-func (p *panicMockProvider) SupportsTools() bool          { return false }
-func (p *panicMockProvider) Close() error                 { return nil }
+func (p *panicMockProvider) Name() string               { return "panic-mock" }
+func (p *panicMockProvider) Ping(context.Context) error { return nil }
+func (p *panicMockProvider) SupportsTools() bool        { return false }
+func (p *panicMockProvider) Close() error               { return nil }
 func (p *panicMockProvider) QuerySync(_ context.Context, _ string, _ *provider.QueryOptions) ([]provider.ProviderMessage, error) {
 	panic("panicMockProvider exploded")
 }

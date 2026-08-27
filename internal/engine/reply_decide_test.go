@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -180,9 +181,18 @@ func setupDecideAutoChat(t *testing.T, providerName string, prov provider.AIProv
 	coordCfg.BatchWindow = 50 * time.Millisecond
 	coordinator := engine.NewSpeakingCoordinator(coordCfg, chatMgr)
 
-	// A real (hermetic, FTS5-backed) memory manager so the decide-context
+	// A real (hermetic, LadyM-backed) memory manager so the decide-context
 	// enrichment path in AutoChatScheduler.buildReplyDecideContext runs.
-	memMgr := memory.NewManager(db.DB)
+	ladymEng, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
+		DB:        db.DB,
+		CorpID:    corp.ID,
+		CorpName:  corp.Name,
+		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
+			filepath.ToSlash(filepath.Join(t.TempDir(), "ladym.db")) + `"}}}`,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ladymEng.Close() })
+	memMgr := memory.NewManagerWithEngine(ladymEng, db.DB)
 
 	ctx := context.Background()
 	room, err := chatMgr.CreateRoom(ctx, "test-group", "decide split tests", "system")

@@ -116,7 +116,21 @@ func (s *memorySelectorImpl) Select(ctx context.Context, req MemorySelectRequest
 		semantic = hits
 	}
 
-	merged := mergeAndDedepMemories(episodic, semantic)
+	// Room path: shared room-scoped memories (decisions/conclusions the room
+	// collectively recorded), recalled when the conversation happens inside a
+	// room (PROD memory roadmap task A P1). Skipped when RoomID is empty.
+	var roomShared []memory.SearchResult
+	if req.RoomID != "" {
+		hits, err := s.memMgr.Search(ctx, req.RoomID, memory.ScopeRoom, req.Query, memoryPerTurnLimit)
+		if err != nil {
+			s.logger.Warn("room memory search failed; skipping room path",
+				"error", err, "room_id", req.RoomID)
+		} else {
+			roomShared = hits
+		}
+	}
+
+	merged := mergeAndDedepMemories(episodic, semantic, roomShared)
 	if len(merged) == 0 {
 		return nil, nil
 	}
@@ -131,35 +145,30 @@ func (s *memorySelectorImpl) Select(ctx context.Context, req MemorySelectRequest
 	return fillWithinBudget(merged, tokenBudget, s.estimator), nil
 }
 
-// mergeAndDedepMemories combines episodic and semantic hit slices,
-// removing duplicates by ID. Episodic hits take precedence (first
-// occurrence wins) so a memory that appears in both paths is kept from
-// the episodic slice. Hits with an empty ID are always retained (they
+// mergeAndDedepMemories combines the per-path hit slices, removing duplicates
+// by ID. Earlier paths take precedence (first occurrence wins) in episodic →
+// semantic → room-shared order, so a memory surfaced by two paths is kept
+// from the earlier slice. Hits with an empty ID are always retained (they
 // are treated as unique).
-func mergeAndDedepMemories(episodic, semantic []memory.SearchResult) []memory.SearchResult {
-	seen := make(map[string]struct{})
-	out := make([]memory.SearchResult, 0, len(episodic)+len(semantic))
-	for _, h := range episodic {
-		if h.ID == "" {
-			out = append(out, h)
-			continue
-		}
-		if _, dup := seen[h.ID]; dup {
-			continue
-		}
-		seen[h.ID] = struct{}{}
-		out = append(out, h)
+func mergeAndDedepMemories(paths ...[]memory.SearchResult) []memory.SearchResult {
+	total := 0
+	for _, p := range paths {
+		total += len(p)
 	}
-	for _, h := range semantic {
-		if h.ID == "" {
+	seen := make(map[string]struct{}, total)
+	out := make([]memory.SearchResult, 0, total)
+	for _, path := range paths {
+		for _, h := range path {
+			if h.ID == "" {
+				out = append(out, h)
+				continue
+			}
+			if _, dup := seen[h.ID]; dup {
+				continue
+			}
+			seen[h.ID] = struct{}{}
 			out = append(out, h)
-			continue
 		}
-		if _, dup := seen[h.ID]; dup {
-			continue
-		}
-		seen[h.ID] = struct{}{}
-		out = append(out, h)
 	}
 	return out
 }

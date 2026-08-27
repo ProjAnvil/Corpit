@@ -14,15 +14,17 @@ import (
 
 // mockProvider implements provider.AIProvider for tests.
 type mockProvider struct {
-	response string
-	err      error
+	response   string
+	err        error
+	lastPrompt string
 }
 
 func (m *mockProvider) Name() string { return "mock" }
 func (m *mockProvider) Ping(ctx context.Context) error {
 	return nil
 }
-func (m *mockProvider) QuerySync(_ context.Context, _ string, _ *provider.QueryOptions) ([]provider.ProviderMessage, error) {
+func (m *mockProvider) QuerySync(_ context.Context, prompt string, _ *provider.QueryOptions) ([]provider.ProviderMessage, error) {
+	m.lastPrompt = prompt
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -43,7 +45,7 @@ func setupDistillTest(t *testing.T) *memory.Manager {
 	require.NoError(t, err)
 	require.NoError(t, storage.Migrate(db.DB))
 	t.Cleanup(func() { db.Close() })
-	return memory.NewManager(db.DB)
+	return newTestManager(t, db, "corp-distill")
 }
 
 func TestDistill_ExtractsFacts(t *testing.T) {
@@ -76,6 +78,30 @@ func TestDistill_NoEpisodicMemories(t *testing.T) {
 	result, err := d.Distill(ctx, "agent-1", 10)
 	require.NoError(t, err)
 	assert.Equal(t, 0, result.ExtractedCount)
+}
+
+// TestDistill_InputSelectsByCategoryNotQuery pins the Distiller input fix: the
+// episodic input set is selected by the category column, not by a semantic
+// search query. Under the legacy "category:episodic" search-query selection,
+// a non-episodic memory whose content merely contains those words would leak
+// into the distillation prompt while real episodic memories could be missed.
+func TestDistill_InputSelectsByCategoryNotQuery(t *testing.T) {
+	mgr := setupDistillTest(t)
+	ctx := context.Background()
+
+	// Real episodic memory whose content shares no vocabulary with the old query.
+	_, err := mgr.Store(ctx, "agent-cat", memory.ScopeAgent, "episodic", "pair programmed on the parser bug", 0.5, nil)
+	require.NoError(t, err)
+	// Decoy: semantic fact whose content echoes the legacy query string.
+	_, err = mgr.Store(ctx, "agent-cat", memory.ScopeAgent, "fact", "the category episodic label is metadata", 0.5, nil)
+	require.NoError(t, err)
+
+	mock := &mockProvider{response: `[]`}
+	d := memory.NewDistiller(mgr, mock)
+	_, err = d.Distill(ctx, "agent-cat", 10)
+	require.NoError(t, err)
+	assert.Contains(t, mock.lastPrompt, "pair programmed on the parser bug")
+	assert.NotContains(t, mock.lastPrompt, "the category episodic label is metadata")
 }
 
 func TestDistill_NilProvider(t *testing.T) {

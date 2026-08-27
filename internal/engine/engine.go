@@ -276,41 +276,6 @@ func (e *Engine) Init(ctx context.Context) error {
 	return e.SeedDefaultCorp(ctx)
 }
 
-// createAgentFromConfig is a helper to create an agent record from a config.AgentConfig.
-// Retained for backward compatibility with HireAndBoot and org operations.
-func (e *Engine) createAgentFromConfig(ctx context.Context, corpID, deptID, deptName string, cfg *config.AgentConfig) error {
-	profileJSON, _ := json.Marshal(cfg)
-
-	agentRec := &repository.Agent{
-		CorpID:   corpID,
-		DeptID:   deptID,
-		Name:     cfg.Name,
-		Role:     cfg.Role,
-		Level:    cfg.Level,
-		Provider: cfg.Provider,
-		Model:    cfg.Model,
-		Config:   string(profileJSON),
-		Status:   "idle",
-	}
-
-	if err := e.OrgManager.CreateAgent(ctx, agentRec); err != nil {
-		return err
-	}
-
-	ws, err := e.WorkspaceManager.CreateWorkspace(
-		e.corpName, cfg.Name, cfg.Role, deptName, cfg.Provider, cfg.Model,
-	)
-	if err != nil {
-		return fmt.Errorf("create workspace: %w", err)
-	}
-
-	agentRec.WorkspaceDir = ws.Path
-	e.OrgManager.UpdateAgentStatus(ctx, agentRec.ID, "idle")
-
-	e.logger.Info("agent created", "name", cfg.Name, "role", cfg.Role, "id", agentRec.ID)
-	return nil
-}
-
 // Start boots up the engine: loads agents from DB, creates runtimes.
 func (e *Engine) Start(ctx context.Context) error {
 	// Load corp from DB
@@ -333,21 +298,14 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.corpName = corp.Name
 	e.corpMission = corp.Mission
 
-	// DSN_28 §4.2: rebuild the MemoryEngine from the corp's persisted config.
-	// NewEngine left a default FTS5-backed MemoryManager in place; if the corp
-	// carries a non-empty Config we now swap it for the configured engine via
-	// ReloadMemoryEngine — the same method used by the runtime PATCH path so
-	// the swap is serialized with concurrent Store/Search under the Manager's
-	// write lock.
-	if corp.Config != "" {
-		if err := e.ReloadMemoryEngine(ctx, corp.ID); err != nil {
-			// ReloadMemoryEngine degrades to FTS5 on any config problem
-			// (NewMemoryEngineWithDeps never errors), so an error here means
-			// the corp lookup itself failed — log and continue with the
-			// default FTS5 Manager from NewEngine.
-			e.logger.Warn("failed to reload memory engine; continuing with default FTS5",
-				"corp_id", corp.ID, "error", err)
-		}
+	// DSN_38: LadyM is the sole memory engine. Rebuild it from the corp's
+	// persisted config on every boot — an empty config means LadyM defaults
+	// (hashing embedding, llm=none). Construction is fail-fast: a broken
+	// LadyM setup (unopenable DB, unreachable embedding provider, legacy
+	// engine type in old configs) aborts corp startup with an actionable
+	// error instead of silently degrading to keyword search.
+	if err := e.ReloadMemoryEngine(ctx, corp.ID); err != nil {
+		return fmt.Errorf("init LadyM memory engine: %w", err)
 	}
 
 	// Setup provider interaction log file under corp logs dir
@@ -971,6 +929,9 @@ func (e *Engine) Stop() error {
 // StartConversation creates and starts a room scheduler for the given room.
 func (e *Engine) StartConversation(ctx context.Context, roomID string, cfg RoomConversationConfig) *RoomScheduler {
 	sched := NewRoomScheduler(roomID, cfg, e.ChatRoomManager, e.AgentRegistry, e.EventBus)
+	// Memory hook (PROD memory roadmap task A P1): episodic writes on the
+	// human-conversation main path, attributed with chat:/speaker: tags.
+	sched.SetMemoryManager(e.MemoryManager)
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
@@ -1323,6 +1284,9 @@ func (e *Engine) restartScheduler(ctx context.Context, roomID string) {
 // StartEventDrivenConversation creates and starts an event-driven scheduler for a room.
 func (e *Engine) StartEventDrivenConversation(ctx context.Context, roomID string, cfg EventDrivenConfig) *EventDrivenScheduler {
 	sched := NewEventDrivenScheduler(roomID, cfg, e.ChatRoomManager, e.TaskManager, e.AgentRegistry, e.EventBus)
+	// Memory hook (PROD memory roadmap task A P1): episodic writes with
+	// chat:/speaker: attribution on every conversational surface.
+	sched.SetMemoryManager(e.MemoryManager)
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
@@ -1393,8 +1357,9 @@ func (e *Engine) SetCorpID(id string) {
 	e.corpID = id
 }
 
-// ReloadMemoryEngine rebuilds the MemoryEngine from the corp's persisted config
-// and atomically swaps it into the MemoryManager via Manager.ReplaceEngine.
+// ReloadMemoryEngine rebuilds the LadyM MemoryEngine from the corp's persisted
+// config and atomically swaps it into the MemoryManager via
+// Manager.ReplaceEngine.
 //
 // This is the single entry point for both startup-time wiring (StartWithCorpID)
 // and runtime hot-swap (PATCH /corps/:id/memory-engine). The swap is serialized
@@ -1402,16 +1367,17 @@ func (e *Engine) SetCorpID(id string) {
 // data race can occur even when agents are actively using memory while the
 // engine is replaced.
 //
-// NewMemoryEngineWithDeps never returns an error (it degrades to FTS5 on any
-// config problem), so the only error paths are corp-lookup failures or a nil
-// MemoryManager (which would indicate a construction-order bug).
+// DSN_38 fail-fast: NewMemoryEngineWithDeps returns an error on any LadyM
+// construction failure (bad config, unreachable embedding provider, removed
+// legacy engine type). The old engine keeps running in that case — the swap
+// only happens after the new engine was built successfully.
 func (e *Engine) ReloadMemoryEngine(ctx context.Context, corpID string) error {
 	corp, err := e.CorpManager.GetCorp(ctx, corpID)
 	if err != nil {
 		return fmt.Errorf("get corp %s for memory reload: %w", corpID, err)
 	}
 
-	newEngine := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
+	newEngine, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
 		DB:         e.DB,
 		CorpID:     corp.ID,
 		CorpName:   corp.Name,
@@ -1420,6 +1386,9 @@ func (e *Engine) ReloadMemoryEngine(ctx context.Context, corpID string) error {
 			return e.resolveProviderCredentials(ctx, providerType, "")
 		},
 	})
+	if err != nil {
+		return fmt.Errorf("build memory engine: %w", err)
+	}
 
 	if e.MemoryManager == nil {
 		// Defensive: NewEngine always creates a Manager, so this only triggers
@@ -1632,6 +1601,7 @@ func (e *Engine) StartAutoConversation(ctx context.Context, roomID string, cfg A
 		BufferSize:    10,
 	}
 	coordinator := NewSpeakingCoordinator(coordCfg, e.ChatRoomManager)
+	coordinator.SetMemoryManager(e.MemoryManager) // task A P1 episodic hook
 	coordinator.Start(ctx)
 
 	sched := NewAutoChatScheduler(
@@ -1922,12 +1892,15 @@ func (e *Engine) startOrchestration(ctx context.Context, roomID string) error {
 			BufferSize:    10,
 		}
 		deps.Coordinator = NewSpeakingCoordinator(coordCfg, e.ChatRoomManager)
+		deps.Coordinator.SetMemoryManager(e.MemoryManager) // task A P1 episodic hook
 	}
 
 	sched, err := NewOrchestrationScheduler(deps)
 	if err != nil {
 		return fmt.Errorf("build orchestration scheduler: %w", err)
 	}
+	// Memory hook (PROD memory roadmap task A P1).
+	sched.SetMemoryManager(e.MemoryManager)
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}

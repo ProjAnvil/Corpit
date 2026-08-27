@@ -68,7 +68,7 @@ func resolveDecideSenderName(ctx context.Context, chatMgr *ChatRoomManager, send
 	if ag, err := chatMgr.agentRepo.GetByID(ctx, senderID); err == nil {
 		return ag.Name
 	}
-	if senderID == "human" {
+	if IsHumanSender(senderID) {
 		return "Human (CEO/Observer)"
 	}
 	return senderID

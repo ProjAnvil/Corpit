@@ -628,8 +628,8 @@ export function getAgentMetrics(): Promise<{ agents: Record<string, AgentMetric>
 /**
  * updateCorpMemoryEngine PATCHes a new memory_engine config to the corp and
  * triggers a runtime engine reload. Returns the active engine type so the
- * caller can prompt the user to reindex historical memories when switching
- * to chromem/hybrid.
+ * caller can prompt the user to reindex historical memories after switching
+ * the LadyM embedding provider.
  */
 export function updateCorpMemoryEngine(
   corpId: string,
@@ -644,8 +644,8 @@ export function updateCorpMemoryEngine(
 /**
  * getCorpMemoryEngine reads the corp's persisted memory_engine configuration
  * for form repopulation. The response always carries a concrete `type`
- * (legacy corps return `{"type":"fts5"}`), so callers can bind directly to
- * the engine radio without special-casing "no config".
+ * (corps without a persisted segment return `{"type":"ladym"}`), so callers
+ * can bind directly without special-casing "no config".
  */
 export function getCorpMemoryEngine(corpId: string): Promise<MemoryEngineConfig> {
   return request<MemoryEngineConfig>(

@@ -57,12 +57,13 @@ func (s *Server) registerMemoryTools() {
 
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_search_memory",
-		Description: "Search your own memories by keyword",
+		Description: "Search your own memories by keyword. Optionally pass room_id to search the room's shared memories instead of your own.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"query": map[string]any{"type": "string", "description": "Search query"},
-				"limit": map[string]any{"type": "number", "description": "Max results (default 10)"},
+				"query":   map[string]any{"type": "string", "description": "Search query"},
+				"limit":   map[string]any{"type": "number", "description": "Max results (default 10)"},
+				"room_id": map[string]any{"type": "string", "description": "Optional: search this room's shared memories (scope=room) instead of your own"},
 			},
 			"required": []string{"query"},
 		},
@@ -78,13 +79,19 @@ func (s *Server) registerMemoryTools() {
 		if limit > 50 {
 			limit = 50
 		}
+		roomID, _ := args["room_id"].(string)
 
 		if s.engine.MemoryManager == nil {
 			return nil, fmt.Errorf("memory manager not available")
 		}
 
-		// Always scope to the calling agent
-		results, err := s.engine.MemoryManager.Search(ctx, sess.AgentID, memory.ScopeAgent, query, limit)
+		// Default scope is the calling agent; room_id switches to the room's
+		// shared memory pool (visible to every room member).
+		ownerID, scope := sess.AgentID, memory.ScopeAgent
+		if roomID != "" {
+			ownerID, scope = roomID, memory.ScopeRoom
+		}
+		results, err := s.engine.MemoryManager.Search(ctx, ownerID, scope, query, limit)
 		if err != nil {
 			return nil, err
 		}

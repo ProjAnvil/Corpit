@@ -31,12 +31,12 @@ func NewCorpManager(db *sql.DB) *CorpManager {
 	}
 }
 
-// CreateCorp creates a new corp with the default FTS5 memory engine.
+// CreateCorp creates a new corp with the default LadyM memory engine options
+// (no persisted engine segment — the factory applies LadyM defaults).
 //
 // This signature is preserved for backward compatibility: existing callers
 // (tests, CLI seeds, ImportCorp) keep working without modification. The method
-// is now a thin delegate to CreateCorpWithEngine with a nil engine config,
-// which selects the default FTS5 behaviour.
+// is now a thin delegate to CreateCorpWithEngine with a nil engine config.
 func (cm *CorpManager) CreateCorp(ctx context.Context, name, mission string) (*repository.Corp, error) {
 	return cm.CreateCorpWithEngine(ctx, name, mission, nil)
 }
@@ -45,10 +45,10 @@ func (cm *CorpManager) CreateCorp(ctx context.Context, name, mission string) (*r
 // engine configuration into Corp.Config.
 //
 // When engineConfig is nil the corp is created with an empty Config string,
-// which the engine factory later interprets as "default FTS5" — this matches
-// the legacy CreateCorp behaviour byte-for-byte. When engineConfig is non-nil
-// it is JSON-encoded under the "memory_engine" key (the canonical shape
-// consumed by memory.NewMemoryEngine) and stored in Corp.Config.
+// which the engine factory later interprets as "LadyM with defaults". When
+// engineConfig is non-nil it is JSON-encoded under the "memory_engine" key
+// (the canonical shape consumed by memory.NewMemoryEngineWithDeps) and stored
+// in Corp.Config.
 func (cm *CorpManager) CreateCorpWithEngine(ctx context.Context, name, mission string, engineConfig *memory.EngineConfig) (*repository.Corp, error) {
 	configJSON := ""
 	if engineConfig != nil {
@@ -94,9 +94,9 @@ func (cm *CorpManager) CreateCorpRecord(ctx context.Context, corp *repository.Co
 //
 // Returns a non-nil *memory.EngineConfig always — when the corp has no
 // memory_engine segment (legacy corps, empty Config), the returned config
-// has Type="fts5" so callers can hand it directly to clients that expect a
-// concrete engine type. This mirrors the factory's degrade-to-FTS5 policy:
-// the caller never has to special-case "no config".
+// has Type="ladym" so callers can hand it directly to clients that expect a
+// concrete engine type. This keeps the API response shape stable; the factory
+// itself accepts an empty type as LadyM-with-defaults.
 //
 // Mirrors UpdateCorpMemoryEngine so the API layer has a symmetric read/write
 // pair on the same JSON shape.
@@ -110,7 +110,7 @@ func (cm *CorpManager) GetCorpMemoryEngine(ctx context.Context, corpID string) (
 	if !ok || cfg.Type == "" {
 		// No persisted config — return the canonical default so the API
 		// response is always a concrete engine type.
-		return &memory.EngineConfig{Type: string(memory.EngineTypeFTS5)}, nil
+		return &memory.EngineConfig{Type: string(memory.EngineTypeLadyM)}, nil
 	}
 	return &cfg, nil
 }
@@ -121,8 +121,9 @@ func (cm *CorpManager) GetCorpMemoryEngine(ctx context.Context, corpID string) (
 // up the new config.
 //
 // The engineConfig is JSON-encoded under the "memory_engine" key (the same
-// canonical shape consumed by memory.NewMemoryEngine). When engineConfig is
-// nil the corp's Config is cleared (reverting to default FTS5).
+// canonical shape consumed by memory.NewMemoryEngineWithDeps). When
+// engineConfig is nil the corp's Config is cleared (reverting to LadyM
+// defaults).
 func (cm *CorpManager) UpdateCorpMemoryEngine(ctx context.Context, corpID string, engineConfig *memory.EngineConfig) error {
 	corp, err := cm.repo.GetByID(ctx, corpID)
 	if err != nil {

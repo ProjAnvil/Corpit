@@ -39,7 +39,7 @@ func TestEngine_ReloadMemoryEngine_SwapUnderConcurrency(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Create a corp with FTS5 config.
+	// Create a corp (LadyM defaults — hashing embedding, no config needed).
 	corp, err := eng.CorpManager.CreateCorp(ctx, "race-corp", "race test")
 	require.NoError(t, err)
 
@@ -112,20 +112,20 @@ func TestEngine_ReloadMemoryEngine_PersistsAndRebuilds(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
 
-	// Verify initial engine is FTS5.
+	// Verify initial engine is LadyM and working.
 	_, err = eng.MemoryManager.Store(ctx, "agent", memory.ScopeAgent,
-		"fact", "initial fts5 memory", 0.8, nil)
+		"fact", "initial ladym memory", 0.8, nil)
 	require.NoError(t, err)
-	hits, err := eng.MemoryManager.Search(ctx, "agent", memory.ScopeAgent, "fts5", 5)
+	hits, err := eng.MemoryManager.Search(ctx, "agent", memory.ScopeAgent, "initial", 5)
 	require.NoError(t, err)
 	require.NotEmpty(t, hits)
 
-	// Update config to FTS5 explicitly (simulates PATCH).
-	fts5Cfg := &memory.EngineConfig{
-		Type:           string(memory.EngineTypeFTS5),
-		ChromemOptions: &memory.ChromemOptions{},
+	// Update config to explicit LadyM options (simulates PATCH).
+	ladymCfg := &memory.EngineConfig{
+		Type:         string(memory.EngineTypeLadyM),
+		LadyMOptions: &memory.LadyMOptions{},
 	}
-	require.NoError(t, eng.CorpManager.UpdateCorpMemoryEngine(ctx, corp.ID, fts5Cfg))
+	require.NoError(t, eng.CorpManager.UpdateCorpMemoryEngine(ctx, corp.ID, ladymCfg))
 
 	// Reload the engine.
 	require.NoError(t, eng.ReloadMemoryEngine(ctx, corp.ID))
@@ -140,21 +140,22 @@ func TestEngine_ReloadMemoryEngine_PersistsAndRebuilds(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(updated.Config), &persisted))
 	require.NotNil(t, persisted.MemoryEngine)
-	assert.Equal(t, "fts5", persisted.MemoryEngine.Type)
+	assert.Equal(t, string(memory.EngineTypeLadyM), persisted.MemoryEngine.Type)
 
 	// Store + Search should still work after reload.
 	_, err = eng.MemoryManager.Store(ctx, "agent", memory.ScopeAgent,
-		"fact", "post-reload memory", 0.7, nil)
+		"fact", "post-reload memory gamma", 0.7, nil)
 	require.NoError(t, err)
 
-	hits, err = eng.MemoryManager.Search(ctx, "agent", memory.ScopeAgent, "post-reload", 5)
+	hits, err = eng.MemoryManager.Search(ctx, "agent", memory.ScopeAgent, "gamma", 5)
 	require.NoError(t, err)
 	require.NotEmpty(t, hits)
 }
 
-// TestEngine_StartReindex_FTS5ReturnsError verifies that reindex on a non-
-// Reindexer engine (FTS5) completes the job with a failed status.
-func TestEngine_StartReindex_FTS5ReturnsError(t *testing.T) {
+// TestEngine_StartReindex_FailFastOnNilEngine verifies that reindex on a
+// Manager without an engine (nil placeholder — engine not attached) completes
+// the job with a failed status.
+func TestEngine_StartReindex_FailFastOnNilEngine(t *testing.T) {
 	t.Setenv("CORPIT_HOME", t.TempDir())
 
 	db, err := storage.OpenMemory()
@@ -167,11 +168,8 @@ func TestEngine_StartReindex_FTS5ReturnsError(t *testing.T) {
 
 	ctx := context.Background()
 
-	corp, err := eng.CorpManager.CreateCorp(ctx, "reidx-corp", "reindex test")
-	require.NoError(t, err)
-	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
-
-	// Start reindex (FTS5 does not support reindex).
+	// No StartWithCorpID — the Manager keeps its nil placeholder engine, which
+	// does not implement Reindexer.
 	status := eng.StartReindex(ctx, "", "")
 	assert.Equal(t, "running", status.Status)
 
@@ -202,9 +200,10 @@ func TestEngine_StartReindex_DuplicateReturnsExisting(t *testing.T) {
 	eng := NewEngine(cfg, db.DB, db.DB)
 
 	// Manually inject a slow engine that blocks on Reindex to keep the job
-	// in "running" state for the duration of the test.
+	// in "running" state for the duration of the test. The embedded
+	// MemoryEngine interface is nil — only Reindex is ever called on it.
 	slow := &slowReindexEngine{
-		MemoryEngine: memory.NewFTS5Engine(db.DB),
+		MemoryEngine: nil,
 		block:        make(chan struct{}),
 	}
 	eng.MemoryManager = memory.NewManagerWithEngine(slow, db.DB)

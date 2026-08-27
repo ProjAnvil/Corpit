@@ -6,7 +6,6 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/storage"
-	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,7 +26,7 @@ func TestSearcher(t *testing.T) {
 
 		// Seed memories with different categories and content so both the
 		// FTS5 path and the filtered-list path have data to work with.
-		mgr := memory.NewManager(sdb.DB)
+		mgr := newTestManager(t, sdb, "corp-searcher")
 		_, err = mgr.Store(ctx, "agent-1", memory.ScopeAgent, "fact", "Go compiles to machine code", 0.9, nil)
 		require.NoError(t, err)
 		_, err = mgr.Store(ctx, "agent-1", memory.ScopeAgent, "fact", "Rust guarantees memory safety", 0.8, nil)
@@ -125,7 +124,7 @@ func TestSearcher(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, storage.Migrate(sdb.DB))
 
-		mgr := memory.NewManager(sdb.DB)
+		mgr := newTestManager(t, sdb, "corp-searcher")
 		ctx := context.Background()
 		_, err = mgr.Store(ctx, "agent-1", memory.ScopeAgent, "fact", "persisted before close", 0.7, nil)
 		require.NoError(t, err)
@@ -148,7 +147,7 @@ func TestSearcher(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, storage.Migrate(sdb.DB))
 
-		mgr := memory.NewManager(sdb.DB)
+		mgr := newTestManager(t, sdb, "corp-searcher")
 		ctx := context.Background()
 		_, err = mgr.Store(ctx, "agent-1", memory.ScopeAgent, "fact", "persisted before close", 0.7, nil)
 		require.NoError(t, err)
@@ -164,70 +163,4 @@ func TestSearcher(t *testing.T) {
 		require.Error(t, err, "filteredList must surface the repo error")
 		assert.Contains(t, err.Error(), "filtered list")
 	})
-}
-
-// TestChromemEngine_SearchHierarchical exercises the one-line delegation from
-// ChromemEngine.SearchHierarchical to the underlying FTS5Engine. The chromem
-// engine does not implement cross-scope vector search (see godoc), so the
-// delegation must preserve the legacy keyword-search behaviour.
-func TestChromemEngine_SearchHierarchical(t *testing.T) {
-	t.Setenv("CORPIT_HOME", t.TempDir())
-	sdb, err := storage.OpenMemory()
-	require.NoError(t, err)
-	require.NoError(t, storage.Migrate(sdb.DB))
-	defer sdb.Close()
-
-	embedder := newFakeEmbedder([]string{"alpha", "beta"})
-	engine, err := memory.NewChromemEngine(sdb.DB, "corp-h", "TestCorpH",
-		memory.ChromemOptions{}, embedder)
-	require.NoError(t, err)
-	defer engine.Close()
-
-	ctx := context.Background()
-	_, err = engine.Store(ctx, memoryTestMemory("agent-h", "alpha note"))
-	require.NoError(t, err)
-
-	results, err := engine.SearchHierarchical(ctx, "agent-h", "", "", "alpha", 10)
-	require.NoError(t, err)
-	assert.NotEmpty(t, results, "chromem SearchHierarchical must delegate to FTS5 keyword path")
-}
-
-// TestHybridEngine_SearchHierarchical exercises the one-line delegation from
-// HybridEngine.SearchHierarchical to the underlying FTS5Engine.
-func TestHybridEngine_SearchHierarchical(t *testing.T) {
-	t.Setenv("CORPIT_HOME", t.TempDir())
-	sdb, err := storage.OpenMemory()
-	require.NoError(t, err)
-	require.NoError(t, storage.Migrate(sdb.DB))
-	defer sdb.Close()
-
-	embedder := newFakeEmbedder([]string{"alpha", "beta"})
-	chromemEngine, err := memory.NewChromemEngine(sdb.DB, "corp-hh", "TestCorpHH",
-		memory.ChromemOptions{}, embedder)
-	require.NoError(t, err)
-	defer chromemEngine.Close()
-
-	fts5 := memory.NewFTS5Engine(sdb.DB)
-	hybrid, err := memory.NewHybridEngine(fts5, chromemEngine, memory.HybridOptions{})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	_, err = hybrid.Store(ctx, memoryTestMemory("agent-hh", "alpha note"))
-	require.NoError(t, err)
-
-	results, err := hybrid.SearchHierarchical(ctx, "agent-hh", "", "", "alpha", 10)
-	require.NoError(t, err)
-	assert.NotEmpty(t, results, "hybrid SearchHierarchical must delegate to FTS5 keyword path")
-}
-
-// memoryTestMemory is a small helper that builds a *repository.Memory with
-// sensible defaults for the engine SearchHierarchical tests.
-func memoryTestMemory(ownerID, content string) *repository.Memory {
-	return &repository.Memory{
-		OwnerID:    ownerID,
-		Scope:      memory.ScopeAgent,
-		Category:   "fact",
-		Content:    content,
-		Importance: 0.7,
-	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
+	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -30,10 +31,16 @@ type SpeakingCoordinator struct {
 	recentSpeakers *circularBuffer
 	loopDetector   *LoopDetector
 	chatMgr        *ChatRoomManager
+	memMgr         *memory.Manager // optional episodic-write hook (task A P1)
 	logger         *slog.Logger
 	mu             sync.Mutex
 	cancel         context.CancelFunc
 	done           chan struct{}
+}
+
+// SetMemoryManager wires the episodic-write hook (see memMgr).
+func (sc *SpeakingCoordinator) SetMemoryManager(m *memory.Manager) {
+	sc.memMgr = m
 }
 
 // SpeakingCoordinatorConfig holds configuration for the SpeakingCoordinator.
@@ -190,6 +197,7 @@ func (sc *SpeakingCoordinator) processGroup(ctx context.Context, _ string, reqs 
 			sc.logger.Error("failed to send coordinated message", "agent", req.AgentID, "error", err)
 			continue
 		}
+		recordEpisodicReply(ctx, sc.memMgr, sc.chatMgr, sc.logger, req.RoomID, req.AgentID, req.Content)
 		sc.recentSpeakers.Push(req.AgentID)
 	}
 }

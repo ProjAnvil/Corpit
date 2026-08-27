@@ -114,7 +114,7 @@ func TestManager_SyncToFile(t *testing.T) {
 		sdb, err := storage.OpenMemory()
 		require.NoError(t, err)
 		require.NoError(t, storage.Migrate(sdb.DB))
-		mgr := memory.NewManager(sdb.DB)
+		mgr := newTestManager(t, sdb, "corp-sync")
 
 		ctx := context.Background()
 		_, err = mgr.Store(ctx, "agent-1", memory.ScopeAgent, "fact", "persisted before close", 0.8, nil)
@@ -232,7 +232,7 @@ func TestManager_SearchHierarchical(t *testing.T) {
 		require.NoError(t, err)
 
 		// Default limit (0 → 10) should return results from both scopes.
-		results, err := mgr.SearchHierarchical(ctx, "agent-1", "dept-1", "", "alpha", 0)
+		results, err := mgr.SearchHierarchical(ctx, "agent-1", "", "dept-1", "", "alpha", 0)
 		require.NoError(t, err)
 		assert.NotEmpty(t, results, "hierarchical search must return results across scopes")
 	})
@@ -244,7 +244,7 @@ func TestManager_SearchHierarchical(t *testing.T) {
 		_, err := mgr.Store(ctx, "agent-1", memory.ScopeAgent, "fact", "agent fact", 0.5, nil)
 		require.NoError(t, err)
 
-		results, err := mgr.SearchHierarchical(ctx, "agent-1", "", "", "", 5)
+		results, err := mgr.SearchHierarchical(ctx, "agent-1", "", "", "", "", 5)
 		require.NoError(t, err)
 		// Manager wrapper guarantees non-nil slice.
 		assert.NotNil(t, results)
@@ -256,7 +256,7 @@ func TestManager_SearchHierarchical(t *testing.T) {
 
 		// Search for a non-matching owner — the engine returns an empty
 		// slice, and Manager.SearchHierarchical must keep it non-nil.
-		results, err := mgr.SearchHierarchical(ctx, "absent-agent", "", "", "anything", 5)
+		results, err := mgr.SearchHierarchical(ctx, "absent-agent", "", "", "", "anything", 5)
 		require.NoError(t, err)
 		assert.NotNil(t, results, "Manager must never return a nil slice")
 		assert.Empty(t, results)

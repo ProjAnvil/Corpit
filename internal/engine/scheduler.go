@@ -10,6 +10,7 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
+	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -58,6 +59,11 @@ type RoomScheduler struct {
 	startMu           sync.Mutex
 	paused            bool
 	done              chan struct{}
+	// loopStarted is set under s.mu when Start first assigns cancel. It
+	// lets Stop distinguish "constructed but never started" (done will
+	// never close → must not wait) from "loop exited naturally" (done is
+	// already closed → wait returns immediately).
+	loopStarted       bool
 	logger            *slog.Logger
 	corpLogger        *slog.Logger    // corp-level scheduler file log
 	consecutivePasses int             // resets to 0 when an agent actually speaks
@@ -82,6 +88,19 @@ type RoomScheduler struct {
 	// single-threaded so no locking is required to consume them.
 	contextAssembler *ctxasm.ContextAssemblerImpl
 	sceneSpec        ctxasm.SceneSpec
+
+	// memMgr is the optional memory hook (PROD memory roadmap task A P1).
+	// When non-nil, every successful agent reply records a first-person
+	// episodic memory attributed with chat:/speaker: tags — closing the gap
+	// where the human-conversation main path (RoomScheduler) wrote no memory
+	// at all while AutoChatScheduler did. Wired by Engine.StartConversation;
+	// nil keeps the no-memory legacy behaviour.
+	memMgr *memory.Manager
+}
+
+// SetMemoryManager wires the memory hook for episodic writes (see memMgr).
+func (s *RoomScheduler) SetMemoryManager(m *memory.Manager) {
+	s.memMgr = m
 }
 
 // RoomConversationConfig holds per-room scheduler settings.
@@ -233,6 +252,7 @@ func (s *RoomScheduler) Start(ctx context.Context) {
 		s.done = make(chan struct{}) // fresh done for the new loop
 	}
 	ctx, s.cancel = context.WithCancel(ctx)
+	s.loopStarted = true
 	s.mu.Unlock()
 	go s.loop(ctx)
 }
@@ -241,16 +261,26 @@ func (s *RoomScheduler) Start(ctx context.Context) {
 //
 // Stop is concurrency-safe and idempotent: only the first call cancels the
 // loop context; concurrent or repeated calls see cancel==nil and return once
-// s.done is closed (immediately if the loop has already exited).
+// s.done is closed (immediately if the loop has already exited). Calling Stop
+// before Start returns immediately instead of blocking forever on s.done,
+// which only the loop goroutine closes.
 //
-// The mutex is held only while reading and clearing s.cancel. The blocking
-// <-s.done wait happens outside the lock so the loop goroutine (which needs
-// s.mu for paused/turnCount/mutedAgents) is never blocked by Stop.
+// Stop serializes with Start via startMu so a concurrent Start/Stop pair has
+// a well-defined order: whichever wins startMu runs to completion first. The
+// blocking <-s.done wait happens outside s.mu so the loop goroutine (which
+// needs s.mu for paused/turnCount/mutedAgents) is never blocked by Stop.
 func (s *RoomScheduler) Stop() {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+
 	s.mu.Lock()
 	cancel := s.cancel
+	started := s.loopStarted
 	s.cancel = nil
 	s.mu.Unlock()
+	if !started {
+		return
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -591,6 +621,7 @@ func (s *RoomScheduler) invokeAgentWithPass(ctx context.Context, agentID string)
 		if err != nil {
 			return false, fmt.Errorf("post response: %w", err)
 		}
+		s.recordEpisodicMemory(ctx, agentID, response)
 	}
 
 	if passed {
@@ -610,6 +641,13 @@ func (s *RoomScheduler) invokeAgentWithPass(ctx context.Context, agentID string)
 func IsPassResponse(response string) bool {
 	trimmed := strings.TrimSpace(response)
 	return trimmed == PassSignal || trimmed == "[PASS]." || strings.HasPrefix(trimmed, PassSignal)
+}
+
+// recordEpisodicMemory stores a first-person episodic memory for the agent's
+// reply via the shared scheduler write hook (see recordEpisodicReply in
+// memory_hook.go).
+func (s *RoomScheduler) recordEpisodicMemory(ctx context.Context, agentID, reply string) {
+	recordEpisodicReply(ctx, s.memMgr, s.chatMgr, s.logger, s.roomID, agentID, reply)
 }
 
 // stripPassToken removes the [PASS] prefix/token from a response, returning any
@@ -673,7 +711,7 @@ func (s *RoomScheduler) buildContextPrompt(ctx context.Context, agentID string) 
 			senderName := msg.SenderID
 			if ag, err := s.chatMgr.agentRepo.GetByID(ctx, msg.SenderID); err == nil {
 				senderName = ag.Name
-			} else if msg.SenderID == "human" {
+			} else if IsHumanSender(msg.SenderID) {
 				senderName = "Human (CEO/Observer)"
 			}
 			sb.WriteString(fmt.Sprintf("[%s] %s\n", senderName, msg.Content))
@@ -718,8 +756,8 @@ func (s *PriorityRoundRobin) NextSpeaker(
 	}
 
 	if len(candidates) == 0 {
-		// If the sender is "human", let any agent respond
-		if lastMsg.SenderID == "human" {
+		// If the sender is human, let any agent respond
+		if IsHumanSender(lastMsg.SenderID) {
 			for _, m := range members {
 				if m.AgentID != "system" {
 					candidates = append(candidates, m.AgentID)
@@ -745,7 +783,7 @@ func (s *PriorityRoundRobin) NextSpeaker(
 	}
 
 	// Priority 2: Hierarchy — if a superior speaks, subordinates respond
-	if lastMsg.SenderID != "human" && lastMsg.SenderID != "system" {
+	if !IsHumanSender(lastMsg.SenderID) && lastMsg.SenderID != "system" {
 		senderRT, senderOK := registry.Get(lastMsg.SenderID)
 		if senderOK {
 			for _, c := range candidates {

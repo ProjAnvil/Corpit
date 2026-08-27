@@ -9,6 +9,7 @@ import (
 	"time"
 
 	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
+	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
@@ -72,6 +73,16 @@ type OrchestrationScheduler struct {
 	//   - RoomType: "" (derived per-call from room.IsDirect())
 	contextAssembler *ctxasm.ContextAssemblerImpl
 	sceneSpec        ctxasm.SceneSpec
+
+	// memMgr is the optional episodic-write hook (PROD memory roadmap task A
+	// P1); wired by Engine.startOrchestration. nil keeps the legacy
+	// no-memory behaviour.
+	memMgr *memory.Manager
+}
+
+// SetMemoryManager wires the episodic-write hook (see memMgr).
+func (s *OrchestrationScheduler) SetMemoryManager(m *memory.Manager) {
+	s.memMgr = m
 }
 
 // OrchestrationSchedulerDeps groups the dependencies required to build an OrchestrationScheduler.
@@ -364,6 +375,8 @@ func (s *OrchestrationScheduler) centralLoop(ctx context.Context) {
 		} else if reply != "" {
 			if _, err := s.chatMgr.SendMessage(ctx, s.roomID, agentID, reply, repository.MessageTypeText); err != nil {
 				s.logger.Warn("send message failed in central loop", "agent", agentID, "error", err)
+			} else {
+				recordEpisodicReply(ctx, s.memMgr, s.chatMgr, s.logger, s.roomID, agentID, reply)
 			}
 		}
 
@@ -800,14 +813,10 @@ func (s *OrchestrationScheduler) onMessageFanout(ctx context.Context, e Event) {
 			s.recordFanoutDecision(sel, "SILENCE", "agent error: "+err.Error(), myTurn)
 			continue
 		}
-		// Concurrent mode forbids [PASS]; treat a PASS as silence.
-		// GroupChat mode honors [PASS] as a legitimate silence.
+		// Both modes record a PASS as SILENCE: Concurrent mode forbids [PASS]
+		// outright, and GroupChat mode honors it as a legitimate silence.
 		if IsPassResponse(reply) {
-			action := "SILENCE"
-			if s.mode == ModeConcurrent {
-				action = "SILENCE"
-			}
-			s.recordFanoutDecision(sel, action, sel.Reason, myTurn)
+			s.recordFanoutDecision(sel, "SILENCE", sel.Reason, myTurn)
 			continue
 		}
 		if reply == "" {
@@ -903,6 +912,8 @@ func (s *OrchestrationScheduler) RetryAgent(ctx context.Context, agentID string,
 	if reply != "" {
 		if _, postErr := s.chatMgr.SendMessage(ctx, s.roomID, agentID, reply, repository.MessageTypeText); postErr != nil {
 			s.logger.Warn("send message failed in retry", "agent", agentID, "error", postErr)
+		} else {
+			recordEpisodicReply(ctx, s.memMgr, s.chatMgr, s.logger, s.roomID, agentID, reply)
 		}
 	}
 	return nil

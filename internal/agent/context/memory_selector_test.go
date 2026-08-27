@@ -340,3 +340,57 @@ func TestNilMemorySelector_ReturnsNil(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, hits)
 }
+
+// TestMemorySelector_Select_RoomIDAddsRoomSharedPath pins the room-dimension
+// retrieval (PROD memory roadmap task A P1): a request carrying RoomID adds a
+// third search call scoped to (roomID, ScopeRoom), and its hits participate in
+// merge/dedup. Without RoomID the room path is skipped entirely.
+func TestMemorySelector_Select_RoomIDAddsRoomSharedPath(t *testing.T) {
+	t.Parallel()
+
+	stub := &stubMemorySearcher{
+		results: map[string][]memory.SearchResult{
+			"hello": {
+				mkHit("s1", "semantic", "agent semantic hit", 0.5),
+			},
+			// The room path issues the SAME query under the room scope; the
+			// stub dispatches on query alone, so key a room-only answer by a
+			// query unique to the room request.
+			"room decision": {
+				mkHit("r1", "decision", "room shared decision", 0.8),
+			},
+		},
+	}
+
+	sel := NewMemorySelector(stub, perContentEstimator{})
+
+	// With RoomID: room-scoped search is issued.
+	hits, err := sel.Select(context.Background(), MemorySelectRequest{
+		AgentID: "agent-1",
+		RoomID:  "room-1",
+		Query:   "room decision",
+	}, 100)
+	require.NoError(t, err)
+	assert.Len(t, hits, 1)
+	assert.Equal(t, "r1", hits[0].ID)
+
+	found := false
+	for _, c := range stub.calls {
+		if c.ownerID == "room-1" && c.scope == memory.ScopeRoom {
+			found = true
+		}
+	}
+	assert.True(t, found, "expected a room-scoped search call, got %+v", stub.calls)
+
+	// Without RoomID: no room-scoped call is made.
+	stub.calls = nil
+	hits, err = sel.Select(context.Background(), MemorySelectRequest{
+		AgentID: "agent-1",
+		Query:   "room decision",
+	}, 100)
+	require.NoError(t, err)
+	assert.NotEmpty(t, hits)
+	for _, c := range stub.calls {
+		assert.NotEqual(t, memory.ScopeRoom, c.scope, "room path must be skipped without RoomID")
+	}
+}

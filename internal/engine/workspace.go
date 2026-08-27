@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -191,26 +190,3 @@ func topoSortSkills(skills []SkillFile) []SkillFile {
 	return result
 }
 
-func (wm *WorkspaceManager) writeDefaultSkill(skillsDir, skillName string) {
-	content := fmt.Sprintf(`---
-name: %s
-description: "%s skill"
-version: "1.0"
----
-# %s
-
-You have expertise in %s.
-`, skillName, skillName, skillName, skillName)
-
-	fp := filepath.Join(skillsDir, skillName+".md")
-	os.WriteFile(fp, []byte(content), 0o644)
-}
-
-var nonAlphaNum = regexp.MustCompile(`[^a-z0-9]+`)
-
-func slugify(s string) string {
-	s = strings.ToLower(s)
-	s = nonAlphaNum.ReplaceAllString(s, "-")
-	s = strings.Trim(s, "-")
-	return s
-}

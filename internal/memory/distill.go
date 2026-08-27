@@ -46,13 +46,24 @@ func (d *Distiller) Distill(ctx context.Context, agentID string, limit int) (*Di
 		return &DistillResult{AgentID: agentID}, nil
 	}
 
-	// 1. Read recent episodic memories
-	episodes, err := d.memMgr.Search(ctx, agentID, ScopeAgent, "category:episodic", limit)
+	// 1. Read recent episodic memories. Category membership is relational
+	// metadata — the LadyM recall path cannot filter on it (the legacy
+	// "category:episodic" search query was an FTS5-era filtering trick that
+	// became a plain semantic query under LadyM), so read the authoritative
+	// SQLite layer directly.
+	episodic, err := d.memMgr.ListByCategory(ctx, agentID, ScopeAgent, "episodic", limit)
 	if err != nil {
-		return nil, fmt.Errorf("search episodic: %w", err)
+		return nil, fmt.Errorf("list episodic: %w", err)
 	}
-	if len(episodes) == 0 {
+	if len(episodic) == 0 {
 		return &DistillResult{AgentID: agentID}, nil
+	}
+	episodes := make([]SearchResult, 0, len(episodic))
+	for _, mem := range episodic {
+		episodes = append(episodes, SearchResult{
+			ID: mem.ID, Category: mem.Category, Content: mem.Content,
+			Importance: mem.Importance, Tags: mem.Tags,
+		})
 	}
 
 	// 2. Build LLM prompt for distillation

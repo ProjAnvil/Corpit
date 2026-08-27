@@ -9,28 +9,42 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// unsetCorpHome pins the CORPIT_HOME env var to empty for the duration of a
+// test so path assertions exercise the default (~/.corpit) branch regardless
+// of what the surrounding test runner exported. Empty string is treated as
+// unset by HomeDir.
+func unsetCorpHome(t *testing.T) {
+	t.Helper()
+	t.Setenv("CORPIT_HOME", "")
+}
+
 func TestCorpsDir(t *testing.T) {
+	unsetCorpHome(t)
 	dir := CorpsDir()
 	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps")))
 }
 
 func TestCorpDir(t *testing.T) {
+	unsetCorpHome(t)
 	dir := CorpDir("My Startup")
 	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Startup")))
 }
 
 func TestAgentDir(t *testing.T) {
+	unsetCorpHome(t)
 	dir := AgentDir("My Startup", "Alice Chen")
 	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Startup", "agents", "Alice Chen")))
 }
 
 func TestCorpsDirIsUnderHomeDir(t *testing.T) {
+	unsetCorpHome(t)
 	home := HomeDir()
 	corps := CorpsDir()
 	assert.True(t, strings.HasPrefix(corps, home))
 }
 
 func TestCorpLogDir(t *testing.T) {
+	unsetCorpHome(t)
 	dir := CorpLogDir("My Startup")
 	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Startup", "logs")))
 }
@@ -43,16 +57,19 @@ func TestEnsureCorpLogDir(t *testing.T) {
 // --- Boundary case tests ---
 
 func TestCorpDBPath(t *testing.T) {
+	unsetCorpHome(t)
 	path := CorpDBPath("My Startup")
 	assert.True(t, strings.HasSuffix(path, filepath.Join(".corpit", "corps", "My Startup", "corp.db")))
 }
 
 func TestDefaultConfigPath(t *testing.T) {
+	unsetCorpHome(t)
 	path := DefaultConfigPath()
 	assert.True(t, strings.HasSuffix(path, filepath.Join(".corpit", "corp.yaml")))
 }
 
 func TestCorpDir_EmptyName(t *testing.T) {
+	unsetCorpHome(t)
 	dir := CorpDir("")
 	// Should return corps dir with empty segment
 	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps")))
@@ -79,6 +96,7 @@ func TestCorpDBPath_IsUnderCorpDir(t *testing.T) {
 // --- New directory structure tests ---
 
 func TestAgentsDir(t *testing.T) {
+	unsetCorpHome(t)
 	dir := AgentsDir("My Corp")
 	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Corp", "agents")))
 }
@@ -96,6 +114,7 @@ func TestAgentDir_IsUnderAgentsDir(t *testing.T) {
 }
 
 func TestCorpWorkspaceDir(t *testing.T) {
+	unsetCorpHome(t)
 	dir := CorpWorkspaceDir("My Corp")
 	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "My Corp", "workspace")))
 }
@@ -121,6 +140,7 @@ func TestEnsureCorpDirs(t *testing.T) {
 // --- DSN_32 uv Python bridge path tests ---
 
 func TestBinDir(t *testing.T) {
+	unsetCorpHome(t)
 	dir := BinDir()
 	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "bin")))
 	assert.True(t, strings.HasPrefix(dir, HomeDir()))
@@ -153,6 +173,7 @@ func TestPyscriptsDir(t *testing.T) {
 }
 
 func TestCorpUvEnvDir(t *testing.T) {
+	unsetCorpHome(t)
 	dir := CorpUvEnvDir("MyCorp")
 	assert.True(t, strings.HasSuffix(dir, filepath.Join(".corpit", "corps", "MyCorp", "uv-env")))
 	assert.True(t, strings.HasPrefix(dir, CorpDir("MyCorp")))

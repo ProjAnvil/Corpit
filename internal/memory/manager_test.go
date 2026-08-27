@@ -6,6 +6,7 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/storage"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -16,7 +17,7 @@ func setupMemoryTest(t *testing.T) *memory.Manager {
 	require.NoError(t, err)
 	require.NoError(t, storage.Migrate(db.DB))
 	t.Cleanup(func() { db.Close() })
-	return memory.NewManager(db.DB)
+	return newTestManager(t, db, "corp-manager-test")
 }
 
 func TestManager_StoreAndSearch(t *testing.T) {
@@ -56,11 +57,38 @@ func TestManager_Reflect(t *testing.T) {
 	_, err = mgr.Store(ctx, "agent-1", memory.ScopeAgent, "fact", "Go is compiled", 0.8, nil)
 	require.NoError(t, err)
 
-	// Use a search term FTS5 can match
+	// Topic recall routes through the LadyM engine (DSN_38: every recall path
+	// goes through LadyM); the FTS5 repo path is only the fallback.
 	text, err := mgr.Reflect(ctx, "agent-1", memory.ScopeAgent, "compiled")
 	require.NoError(t, err)
 	assert.NotEmpty(t, text)
 	assert.Contains(t, text, "Go is compiled")
+}
+
+// TestManager_Reflect_WithoutEngineFallsBackToList verifies Reflect still
+// serves callers when no engine is attached (NewManager placeholder): the
+// authoritative SQLite listing covers the empty-recall fallback.
+func TestManager_Reflect_WithoutEngineFallsBackToList(t *testing.T) {
+	db, err := storage.OpenMemory()
+	require.NoError(t, err)
+	require.NoError(t, storage.Migrate(db.DB))
+	t.Cleanup(func() { db.Close() })
+
+	mgr := memory.NewManagerWithEngine(nil, db.DB)
+	ctx := context.Background()
+	_, err = mgr.Store(ctx, "agent-ne", memory.ScopeAgent, "fact", "wont store without engine", 0.5, nil)
+	require.Error(t, err, "Store must fail without an engine")
+
+	// Seed through the repo layer directly (Store is engine-gated).
+	repo := repository.NewMemoryRepo(db.DB)
+	require.NoError(t, repo.Create(ctx, &repository.Memory{
+		OwnerID: "agent-ne", Scope: memory.ScopeAgent,
+		Category: "fact", Content: "engineless fallback memory", Importance: 0.5,
+	}))
+
+	text, err := mgr.Reflect(ctx, "agent-ne", memory.ScopeAgent, "fallback")
+	require.NoError(t, err)
+	assert.Contains(t, text, "engineless fallback memory")
 }
 
 func TestManager_Scopes(t *testing.T) {

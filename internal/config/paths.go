@@ -81,15 +81,15 @@ func CorpDBPath(corpName string) string {
 	return filepath.Join(CorpDir(corpName), "corp.db")
 }
 
-// ChromemDir returns the chromem-go vector index directory for a corp
-// (~/.corpit/corps/{corpName}/chromem). Used by ChromemEngine for persistent
-// vector storage. The directory is created lazily by the engine.
+// LadyMDBPath returns the LadyM memory-engine database path for a corp
+// (~/.corpit/corps/{corpName}/ladym.db). LadyM is Corpit's sole memory engine
+// (DSN_38); each corp gets one SQLite file, with corp-level isolation enforced
+// by LadyM's workspace (= corpID).
 //
 // Accepts corpName OR corpID — Engine.StartWithCorpID prefers corpName to keep
-// the on-disk layout human-readable, but either stable identifier works
-// because the directory is opaque to anyone but ChromemEngine.
-func ChromemDir(corpName string) string {
-	return filepath.Join(CorpDir(corpName), "chromem")
+// the on-disk layout human-readable, but either stable identifier works.
+func LadyMDBPath(corpName string) string {
+	return filepath.Join(CorpDir(corpName), "ladym.db")
 }
 
 // AgentMemoryDir returns the memory directory for an agent (~/.corpit/corps/{corpName}/agents/{agentName}/memory).

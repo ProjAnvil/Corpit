@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -1038,9 +1039,18 @@ func TestAutoChat_EpisodicCounters_ConcurrentAccess_NoRace(t *testing.T) {
 
 	// Existing tests pass nil for memManager, which skips the racy episodic
 	// block (postReplyMemoryUpdate line 637: `if s.memManager != nil`).
-	// Build a real Manager backed by the test's in-memory SQLite DB so the
-	// episodic memory store + episodicCounters write path is exercised.
-	memMgr := memory.NewManager(f.db.DB)
+	// Build a real Manager backed by LadyM (hermetic: hashing embedding +
+	// temp-dir SQLite) so the episodic memory store + episodicCounters write
+	// path is exercised.
+	ladymEng, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
+		DB:        f.db.DB,
+		CorpID:    "corp-autochat-race",
+		CorpName:  "corp-autochat-race",
+		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
+			filepath.ToSlash(filepath.Join(t.TempDir(), "ladym.db")) + `"}}}`,
+	})
+	require.NoError(t, err)
+	memMgr := memory.NewManagerWithEngine(ladymEng, f.db.DB)
 
 	cfg := engine.DefaultAutoChatConfig()
 	cfg.BatchWindow = 50 * time.Millisecond

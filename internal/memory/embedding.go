@@ -227,15 +227,3 @@ func (e *OllamaEmbedder) BaseURLForTest() string { return e.baseURL }
 // ModelForTest returns the configured Ollama model. Exported for test
 // assertions only; not part of the EmbeddingProvider interface.
 func (e *OllamaEmbedder) ModelForTest() string { return e.model }
-
-// asChromemEmbeddingFunc adapts an EmbeddingProvider to chromem-go's
-// EmbeddingFunc signature so ChromemEngine can register the same provider
-// with both chromem (collection creation) and its own Search/Reindex paths.
-func asChromemEmbeddingFunc(p EmbeddingProvider) chromem.EmbeddingFunc {
-	if p == nil {
-		return nil
-	}
-	return func(ctx context.Context, text string) ([]float32, error) {
-		return p.Embed(ctx, text)
-	}
-}

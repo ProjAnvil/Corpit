@@ -499,41 +499,39 @@ export interface DecisionListResponse extends PaginatedResponse<DecisionRecord> 
 // wired in 20260706-memory-engine-config-exposure.md.
 // ---------------------------------------------------------------------------
 
-/** MemoryEngineType selects the engine implementation. Empty defaults to "fts5". */
-export type MemoryEngineType = 'fts5' | 'chromem' | 'hybrid'
+/** MemoryEngineType selects the engine implementation. LadyM is the sole engine (DSN_38). */
+export type MemoryEngineType = 'ladym'
 
-/** EmbeddingProvider selects the embedding backend for chromem/hybrid engines. */
-export type EmbeddingProvider = 'openai' | 'ollama'
+/** EmbeddingProvider selects the embedding backend for the LadyM engine. */
+export type EmbeddingProvider = 'hashing' | 'openai' | 'ollama'
 
-/** DistanceFunc selects the vector distance function used by chromem-go. */
-export type DistanceFunc = 'cosine' | 'euclidean' | 'dot'
+/** LLMProvider selects the LLM backend for LadyM System-2 cognitive operations. */
+export type LadyMLLMProvider = 'none' | 'ollama' | 'openai'
 
 /**
- * ChromemOptions mirrors memory.ChromemOptions. All fields are optional and
- * fall back to factory defaults when omitted (empty = auto).
+ * LadyMOptions mirrors memory.LadyMOptions. All fields are optional and fall
+ * back to factory defaults when omitted (empty = auto).
  *
  * The apiKey is intentionally absent here — it is resolved at runtime from
  * the encrypted provider_configs table (DSN_25 KeyResolver).
  */
-export interface ChromemOptions {
-  /** chromem-go collection name. Empty = auto "memories_<dims>". */
-  collection_name?: string
-  /** vector distance function. Empty = "cosine". */
-  distance_func?: DistanceFunc
-  /** embedding backend. Empty = "ollama". */
-  embedding_provider?: EmbeddingProvider
+export interface LadyMOptions {
+  /** LadyM SQLite file location. Empty = ~/.corpit/corps/{corp}/ladym.db. */
+  db_path?: string
+  /** embedding backend. Empty/absent = "hashing" (offline, zero-config, CJK-aware). */
+  embedding?: EmbeddingProvider
   /** embedding model name. Empty = provider default. */
   embedding_model?: string
   /** embedding API base URL. Empty = provider default. */
   embedding_base_url?: string
-}
-
-/** HybridOptions mirrors memory.HybridOptions (RRF fusion weights). */
-export interface HybridOptions {
-  /** FTS5 result weight in RRF scoring. Default 0.3. */
-  fts5_weight?: number
-  /** Vector result weight in RRF scoring. Default 0.7. */
-  vector_weight?: number
+  /** LLM backend for consolidate/proceduralize/L5/L6. Empty = "none" (heuristic). */
+  llm_provider?: LadyMLLMProvider
+  /** LLM model name (when llm_provider is set). */
+  llm_model?: string
+  /** LLM API base URL (Ollama endpoint etc.). */
+  llm_base_url?: string
+  /** enable code-symbol indexing of the corp workspace (ships in DSN_38 P1). */
+  index_workspace?: boolean
 }
 
 /**
@@ -544,8 +542,7 @@ export interface HybridOptions {
  */
 export interface MemoryEngineConfig {
   type?: MemoryEngineType
-  chromem_options?: ChromemOptions
-  hybrid_options?: HybridOptions
+  ladym_options?: LadyMOptions
 }
 
 /** EmbeddingModelInfo is a single entry returned by POST /memory/probe-embedding-models. */
@@ -558,7 +555,8 @@ export interface EmbeddingModelInfo {
 
 /** ProbeEmbeddingModelsReq is the body of POST /memory/probe-embedding-models. */
 export interface ProbeEmbeddingModelsReq {
-  provider: EmbeddingProvider
+  /** hashing is a local deterministic embedder — nothing to probe remotely. */
+  provider: Exclude<EmbeddingProvider, 'hashing'>
   base_url: string
   api_key?: string
 }
@@ -573,7 +571,7 @@ export interface UpdateMemoryEngineResp {
   ok: boolean
   corp_id: string
   /** active engine type after reload — frontend uses this to prompt reindex */
-  engine_type: MemoryEngineType | 'fts5'
+  engine_type: MemoryEngineType | 'ladym'
 }
 
 /**

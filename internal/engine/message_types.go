@@ -162,3 +162,13 @@ func MessageTypeBoost(msgType repository.MessageType, agentRole string, isAssign
 		return 0.0
 	}
 }
+
+// IsHumanSender reports whether a message sender ID represents the human
+// operator. Two IDs are in circulation for the same concept: the canonical
+// "human" (engine-side records, strategy, prompt labelling) and the legacy
+// "user" still sent by the web client (web/src/stores/rooms.ts send()).
+// Both must be recognized or execution/review-phase routing silently drops
+// web-originated human messages.
+func IsHumanSender(senderID string) bool {
+	return senderID == "human" || senderID == "user"
+}

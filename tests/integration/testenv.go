@@ -253,7 +253,7 @@ func seedAgentAlice(t *testing.T, env *TestEnv, ctx context.Context) {
 	writeSkillFile(t, ws.Path, "testing.md", skillTesting)
 
 	// Seed memories
-	memMgr := memory.NewManager(env.CorpDB.DB)
+	memMgr := env.NewMemoryManager()
 	seedMemories(t, ctx, memMgr, agentRec.ID, aliceMemories())
 }
 
@@ -291,7 +291,7 @@ func seedAgentBob(t *testing.T, env *TestEnv, ctx context.Context) {
 	// Bob only has the testing skill
 	writeSkillFile(t, ws.Path, "testing.md", skillTesting)
 
-	memMgr := memory.NewManager(env.CorpDB.DB)
+	memMgr := env.NewMemoryManager()
 	seedMemories(t, ctx, memMgr, agentRec.ID, bobMemories())
 }
 
@@ -432,9 +432,21 @@ func (env *TestEnv) GetAgentWorkspacePath(agentName string) string {
 	return filepath.Join(env.RootDir, "corps", env.CorpName, "agents", agentName)
 }
 
-// NewMemoryManager creates a new memory manager using the corp DB.
+// NewMemoryManager creates a LadyM-backed memory manager using the corp DB.
+// The engine's SQLite file lands under the env's temp CORPIT_HOME
+// (rootDir/corps/{corp}/ladym.db) — hermetic by construction.
 func (env *TestEnv) NewMemoryManager() *memory.Manager {
-	return memory.NewManager(env.CorpDB.DB)
+	ladymEngine, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
+		DB:       env.CorpDB.DB,
+		CorpID:   env.CorpID,
+		CorpName: env.CorpName,
+	})
+	if err != nil {
+		// Fail-fast is the DSN_38 contract; a broken engine must not be
+		// silently papered over in integration tests either.
+		panic(fmt.Sprintf("integration env: build LadyM engine: %v", err))
+	}
+	return memory.NewManagerWithEngine(ladymEngine, env.CorpDB.DB)
 }
 
 // descriptive error for test diagnostics

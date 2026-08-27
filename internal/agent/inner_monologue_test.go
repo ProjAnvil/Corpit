@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -164,7 +165,18 @@ func TestRetrieveMemories(t *testing.T) {
 	require.NoError(t, storage.Migrate(db.DB))
 	t.Cleanup(func() { db.Close() })
 
-	memMgr := memory.NewManager(db.DB)
+	// LadyM-backed manager (DSN_38): hermetic — hashing embedding + temp-dir
+	// SQLite file.
+	ladymEng, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
+		DB:        db.DB,
+		CorpID:    "corp-monologue",
+		CorpName:  "corp-monologue",
+		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
+			filepath.ToSlash(filepath.Join(t.TempDir(), "ladym.db")) + `"}}}`,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ladymEng.Close() })
+	memMgr := memory.NewManagerWithEngine(ladymEng, db.DB)
 
 	// Store some test memories
 	ctx := context.Background()

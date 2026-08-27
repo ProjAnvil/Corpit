@@ -20,18 +20,35 @@ const (
 	ScopeCorp       = "corp"
 )
 
+// Attribution tag prefixes for cross-chat memory (PROD memory roadmap task A).
+// They ride the existing Memory.Tags channel — no DDL change — and are encoded
+// into LadyM tags by buildLadyMTags automatically, so recall can filter or
+// weight on them client-side.
+const (
+	// TagPrefixChat marks which chat room an episodic memory was formed in:
+	// TagPrefixChat + roomID. Lets an agent distinguish "learned this in room
+	// A" from "learned this in room B" while both live in its agent-scoped
+	// memory pool.
+	TagPrefixChat = "chat:"
+	// TagPrefixSpeaker marks who said the triggering message:
+	// TagPrefixSpeaker + senderID. Humans carry the "human" placeholder until
+	// a real user-identity model lands (P2); the tag is a free string so the
+	// upgrade needs no migration.
+	TagPrefixSpeaker = "speaker:"
+)
+
 // Manager manages all memory operations across scopes.
 //
 // It holds two collaborators:
 //
-//   - engine: a MemoryEngine Strategy (FTS5 by default, swappable per corp via
-//     NewManagerWithEngine). The engine handles the search-semantics methods
-//     Store / Search / SearchHierarchical / Delete.
+//   - engine: a MemoryEngine Strategy (LadyM — the sole engine, DSN_38;
+//     swappable per corp via NewManagerWithEngine / ReplaceEngine). The
+//     engine handles the search-semantics methods Store / Search /
+//     SearchHierarchical / Delete.
 //   - repo: a *repository.MemoryRepo bound to the authoritative SQLite layer.
 //     It serves the auxiliary, engine-agnostic methods ListByOwner / Reflect /
-//     SyncToFile, which always read directly from SQLite per DSN_28 §6.1
-//     (SQLite is the authoritative metadata layer; vector engines are
-//     search-side indexes only).
+//     SyncToFile, which always read directly from SQLite (SQLite is the
+//     authoritative metadata layer; LadyM owns recall quality).
 //
 // Both collaborators share the same *sql.DB handle. This split keeps the
 // MemoryEngine interface narrow (search semantics only) while preserving the
@@ -43,22 +60,29 @@ type Manager struct {
 	mu     sync.RWMutex
 }
 
-// NewManager creates a new memory manager backed by the default FTS5 engine.
-// This signature is preserved for backward compatibility — existing callers
-// (tests, Engine.NewEngine) keep working with no changes.
+// NewManager creates a memory manager whose engine is not yet initialized.
+//
+// The returned Manager REJECTS Store/Search/Delete/SearchHierarchical with an
+// error until an engine is attached via NewManagerWithEngine or
+// ReplaceEngine. This is intentional (DSN_38 fail-fast): with LadyM as the
+// sole engine there is no safe built-in default — Engine.StartWithCorpID
+// builds the corp's LadyMEngine and swaps it in immediately after boot.
+//
+// Engine-agnostic methods (ListByOwner / Reflect / SyncToFile) work without
+// an engine because they read the authoritative SQLite layer directly.
 func NewManager(db *sql.DB) *Manager {
 	return &Manager{
-		engine: NewFTS5Engine(db),
+		engine: nil,
 		repo:   repository.NewMemoryRepo(db),
 		db:     db,
 	}
 }
 
 // NewManagerWithEngine creates a memory manager backed by the given engine.
-// The engine is typically obtained from NewMemoryEngine(corpID, corp.Config).
-// The Manager takes ownership of the engine for the purposes of Close (the
-// caller should not close it independently), but does NOT take ownership of db
-// (the db handle is shared with the Engine layer and closed separately).
+// The engine is typically obtained from NewMemoryEngineWithDeps. The Manager
+// takes ownership of the engine for the purposes of Close (the caller should
+// not close it independently), but does NOT take ownership of db (the db
+// handle is shared with the Engine layer and closed separately).
 func NewManagerWithEngine(engine MemoryEngine, db *sql.DB) *Manager {
 	return &Manager{
 		engine: engine,
@@ -72,10 +96,18 @@ type StoreResult struct {
 	ID string `json:"id"`
 }
 
+// errEngineNotReady is returned by engine-backed methods when no engine has
+// been attached yet (see NewManager).
+var errEngineNotReady = fmt.Errorf("memory engine not initialized: corp has not started (DSN_38 — LadyM is attached by Engine.StartWithCorpID)")
+
 // Store persists a new memory entry via the configured engine.
 func (m *Manager) Store(ctx context.Context, ownerID, scope, category, content string, importance float64, tags []string) (*StoreResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.engine == nil {
+		return nil, fmt.Errorf("store memory: %w", errEngineNotReady)
+	}
 
 	mem := &repository.Memory{
 		Scope:      scope,
@@ -101,10 +133,14 @@ type SearchResult struct {
 	Tags       []string `json:"tags"`
 }
 
-// Search performs full-text search on memories within a given scope.
+// Search performs recall within a given scope via the configured engine.
 func (m *Manager) Search(ctx context.Context, ownerID, scope, query string, limit int) ([]SearchResult, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+
+	if m.engine == nil {
+		return nil, fmt.Errorf("search memories: %w", errEngineNotReady)
+	}
 
 	if limit <= 0 {
 		limit = 10
@@ -140,6 +176,9 @@ func (m *Manager) Search(ctx context.Context, ownerID, scope, query string, limi
 func (m *Manager) Delete(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.engine == nil {
+		return fmt.Errorf("delete memory: %w", errEngineNotReady)
+	}
 	if err := m.engine.Delete(ctx, id); err != nil {
 		return fmt.Errorf("delete memory: %w", err)
 	}
@@ -158,44 +197,73 @@ func (m *Manager) ListByOwner(ctx context.Context, ownerID, scope string, limit 
 	return m.repo.ListByOwner(ctx, ownerID, scope, limit)
 }
 
+// ListByCategory returns the most recent memories for an owner/scope filtered
+// to one category (created_at DESC). Like ListByOwner it reads the
+// authoritative SQLite layer: category membership is relational metadata the
+// recall engine cannot filter on.
+func (m *Manager) ListByCategory(ctx context.Context, ownerID, scope, category string, limit int) ([]*repository.Memory, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.repo.ListByCategory(ctx, ownerID, scope, category, limit)
+}
+
 // Reflect summarizes memories for a given owner on a topic.
 //
-// Reflection always reads from the authoritative SQLite layer (the LLM that
-// would summarise a result set operates on plain text and does not benefit
-// from a vector index), so this method continues to use repo.Search /
-// repo.ListByOwner directly.
+// Per DSN_38 §3.3 decision 1 every recall path routes through the engine
+// (LadyM) — reflection is semantic recall over a topic, so a non-empty topic
+// goes through engine.Search; only an empty topic (list semantics) or an
+// engine failure falls back to the authoritative SQLite layer via
+// repo.ListByOwner.
 func (m *Manager) Reflect(ctx context.Context, ownerID, scope, topic string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	memories, err := m.repo.Search(ctx, topic, ownerID, scope, 20)
-	if err != nil {
-		memories, _ = m.repo.ListByOwner(ctx, ownerID, scope, 20)
+	var results []SearchResult
+	if topic != "" && m.engine != nil {
+		hits, err := m.engine.Search(ctx, ownerID, scope, topic, 20)
+		if err == nil {
+			results = hits
+		}
+	}
+	if len(results) == 0 {
+		memories, _ := m.repo.ListByOwner(ctx, ownerID, scope, 20)
+		results = make([]SearchResult, 0, len(memories))
+		for _, mem := range memories {
+			results = append(results, SearchResult{
+				ID: mem.ID, Category: mem.Category, Content: mem.Content,
+				Importance: mem.Importance, Tags: mem.Tags,
+			})
+		}
 	}
 
-	if len(memories) == 0 {
+	if len(results) == 0 {
 		return "No memories found on this topic.", nil
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Reflection on '%s' (%d memories):\n\n", topic, len(memories)))
-	for i, mem := range memories {
+	sb.WriteString(fmt.Sprintf("Reflection on '%s' (%d memories):\n\n", topic, len(results)))
+	for i, mem := range results {
 		sb.WriteString(fmt.Sprintf("%d. [%s] (importance: %.1f) %s\n", i+1, mem.Category, mem.Importance, mem.Content))
 	}
 	return sb.String(), nil
 }
 
 // SearchHierarchical searches memories across multiple scope levels
-// (agent → room → department → corp), merging results and deduplicating by ID.
-func (m *Manager) SearchHierarchical(ctx context.Context, agentID, deptID, corpID, query string, limit int) ([]SearchResult, error) {
+// (agent → room → department → corp), merging results and deduplicating by
+// ID. roomID is optional: when empty the room level is skipped.
+func (m *Manager) SearchHierarchical(ctx context.Context, agentID, roomID, deptID, corpID, query string, limit int) ([]SearchResult, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+
+	if m.engine == nil {
+		return nil, fmt.Errorf("search hierarchical: %w", errEngineNotReady)
+	}
 
 	if limit <= 0 {
 		limit = 10
 	}
 
-	results, err := m.engine.SearchHierarchical(ctx, agentID, deptID, corpID, query, limit)
+	results, err := m.engine.SearchHierarchical(ctx, agentID, roomID, deptID, corpID, query, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search hierarchical: %w", err)
 	}
@@ -248,8 +316,6 @@ func (m *Manager) SyncToFile(ctx context.Context, ownerID, scope, memDir string)
 // The old engine's Close error is logged but does NOT prevent the swap — by
 // the time Close runs the new engine is already in the engine field, so
 // returning an error would mislead the caller into thinking the swap failed.
-// For both FTS5Engine and ChromemEngine Close is a no-op today, so this path
-// is purely defensive.
 //
 // This method is the runtime-safe path used by Engine.ReloadMemoryEngine.
 // The startup-time path in StartWithCorpID may replace the entire
@@ -271,20 +337,15 @@ func (m *Manager) ReplaceEngine(newEngine MemoryEngine) error {
 	return nil
 }
 
-// Reindex rebuilds the auxiliary search index from the authoritative SQLite
-// data. It delegates to the current engine's Reindex method when the engine
-// implements the Reindexer interface (ChromemEngine and HybridEngine do;
-// FTS5Engine does not).
+// Reindex rebuilds the LadyM index from the authoritative SQLite data. It
+// delegates to the current engine's Reindex method (LadyMEngine implements
+// Reindexer).
 //
 // The Manager's read lock is released before the potentially long-running
 // Reindex call so concurrent Store operations are not blocked. This is safe
-// because:
-//
-//   - SQLite and chromem-go are individually thread-safe.
-//   - If ReplaceEngine swaps the engine while Reindex is running, Reindex
-//     continues on the old engine. ChromemEngine.Close is a no-op, so the old
-//     engine's collection remains valid. Documents added to the old collection
-//     are harmless; the new engine would need its own Reindex.
+// because SQLite and LadyM's store are individually thread-safe; if
+// ReplaceEngine swaps the engine while Reindex is running, Reindex continues
+// on the old engine whose store remains valid.
 //
 // Returns an error when the current engine does not implement Reindexer.
 func (m *Manager) Reindex(ctx context.Context, ownerID, scope string) (int, error) {

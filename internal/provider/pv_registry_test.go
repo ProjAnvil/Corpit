@@ -1,0 +1,94 @@
+package provider
+
+import (
+	"context"
+	"testing"
+
+	"github.com/ProjAnvil/Corpit/internal/storage"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// pvOpenTestDB opens an in-memory sqlite DB with migrations applied.
+func pvOpenTestDB(t *testing.T) *repository.ProviderConfigRepo {
+	t.Helper()
+	db, err := storage.OpenMemory()
+	require.NoError(t, err)
+	require.NoError(t, storage.Migrate(db.DB))
+	t.Cleanup(func() { db.Close() })
+	return repository.NewProviderConfigRepo(db.DB)
+}
+
+func TestRegistry_ListRegistered_BuiltIns(t *testing.T) {
+	r := NewRegistry(nil)
+	names := r.ListRegistered()
+	assert.ElementsMatch(t, []string{
+		"claude", "claude-api", "openai", "gemini", "ollama", "langchain",
+	}, names)
+}
+
+func TestRegistry_ListRegistered_Custom(t *testing.T) {
+	r := NewRegistry(nil)
+	r.Register("pv-custom", func(_ []ToolDefinition, _ *QueryOptions) (AIProvider, error) {
+		return nil, assert.AnError
+	})
+	assert.True(t, r.Has("pv-custom"))
+	assert.Contains(t, r.ListRegistered(), "pv-custom")
+}
+
+func TestRegistry_ConfigLifecycle_WithRepo(t *testing.T) {
+	repo := pvOpenTestDB(t)
+	r := NewRegistry(repo)
+	ctx := context.Background()
+
+	cfg := &repository.ProviderConfig{Name: "pv-openai", Type: "openai", Config: "{}", Enabled: true}
+	require.NoError(t, r.SaveConfig(ctx, cfg))
+	assert.NotEmpty(t, cfg.ID)
+
+	got, err := r.GetConfig(ctx, "pv-openai")
+	require.NoError(t, err)
+	assert.Equal(t, "openai", got.Type)
+	assert.True(t, got.Enabled)
+
+	all, err := r.ListConfigs(ctx)
+	require.NoError(t, err)
+	assert.Len(t, all, 1)
+
+	got.Config = `{"model":"gpt-4o"}`
+	require.NoError(t, r.UpdateConfig(ctx, got))
+	updated, err := r.GetConfig(ctx, "pv-openai")
+	require.NoError(t, err)
+	assert.Equal(t, `{"model":"gpt-4o"}`, updated.Config)
+
+	require.NoError(t, r.DeleteConfig(ctx, got.ID))
+	empty, err := r.ListConfigs(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+}
+
+func TestRegistry_ConfigMethods_NilRepo_Error(t *testing.T) {
+	r := NewRegistry(nil)
+	ctx := context.Background()
+
+	err := r.SaveConfig(ctx, &repository.ProviderConfig{})
+	assert.ErrorContains(t, err, "not configured")
+
+	_, err = r.GetConfig(ctx, "x")
+	assert.ErrorContains(t, err, "not configured")
+
+	_, err = r.ListConfigs(ctx)
+	assert.ErrorContains(t, err, "not configured")
+
+	err = r.UpdateConfig(ctx, &repository.ProviderConfig{})
+	assert.ErrorContains(t, err, "not configured")
+
+	err = r.DeleteConfig(ctx, "id")
+	assert.ErrorContains(t, err, "not configured")
+}
+
+func TestRegistry_Create_Unknown(t *testing.T) {
+	r := NewRegistry(nil)
+	_, err := r.Create("pv-nope", nil, nil)
+	assert.ErrorContains(t, err, "unknown provider")
+}

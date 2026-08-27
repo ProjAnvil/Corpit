@@ -2,6 +2,7 @@ package memory_test
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -12,24 +13,40 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// newSwapLadyMEngine builds a LadyM engine sharing one SQLite file across
+// swaps (WAL allows the brief overlap while the manager lock serializes
+// access). Used by the swap tests.
+func newSwapLadyMEngine(t *testing.T, sdb *storage.DB, path string) memory.MemoryEngine {
+	t.Helper()
+	engine, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
+		DB:        sdb.DB,
+		CorpID:    "corp-swap",
+		CorpName:  "corp-swap",
+		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
+			filepath.ToSlash(path) + `"}}}`,
+	})
+	require.NoError(t, err)
+	return engine
+}
+
 // TestManager_ReplaceEngine_SwapUnderConcurrency is the headline race-safety
-// test for the 20260706 todo Backend 3 highest-risk item. It runs concurrent
-// Store/Search operations while repeatedly swapping the engine via
-// ReplaceEngine, verifying that:
+// test: it runs concurrent Store/Search/Delete operations while repeatedly
+// swapping the engine via ReplaceEngine, verifying that:
 //
 //  1. No panic or data race occurs (run with -race).
 //  2. Every Store/Search call completes without error — the swap never
 //     leaves the Manager in a state where operations fail.
 //
-// The test uses FTS5Engine instances (which are cheap and need no embedder)
-// so it can run in CI without network access.
+// LadyM engines share one SQLite file (WAL mode) so the swap path exercises
+// real engine teardown/construction, offline via the hashing embedder.
 func TestManager_ReplaceEngine_SwapUnderConcurrency(t *testing.T) {
 	sdb, err := storage.OpenMemory()
 	require.NoError(t, err)
 	require.NoError(t, storage.Migrate(sdb.DB))
 	defer sdb.Close()
 
-	mgr := memory.NewManager(sdb.DB)
+	dbPath := filepath.Join(t.TempDir(), "swap-ladym.db")
+	mgr := memory.NewManagerWithEngine(newSwapLadyMEngine(t, sdb, dbPath), sdb.DB)
 	ctx := context.Background()
 
 	// Pre-seed some memories so Search has data to find.
@@ -44,7 +61,7 @@ func TestManager_ReplaceEngine_SwapUnderConcurrency(t *testing.T) {
 	// Swapper: repeatedly replaces the engine.
 	g.Go(func() error {
 		for range 20 {
-			newEngine := memory.NewFTS5Engine(sdb.DB)
+			newEngine := newSwapLadyMEngine(t, sdb, dbPath)
 			if err := mgr.ReplaceEngine(newEngine); err != nil {
 				return err
 			}
@@ -101,47 +118,53 @@ func TestManager_ReplaceEngine_ClosesOldEngine(t *testing.T) {
 	require.NoError(t, storage.Migrate(sdb.DB))
 	defer sdb.Close()
 
+	dbPath := filepath.Join(t.TempDir(), "close-ladym.db")
 	fake := &closeTrackingEngine{
-		MemoryEngine: memory.NewFTS5Engine(sdb.DB),
+		MemoryEngine: newSwapLadyMEngine(t, sdb, dbPath),
 	}
 	mgr := memory.NewManagerWithEngine(fake, sdb.DB)
 
 	require.False(t, fake.closed.Load(), "old engine should not be closed before swap")
 
-	newEngine := memory.NewFTS5Engine(sdb.DB)
+	newEngine := newSwapLadyMEngine(t, sdb, dbPath)
 	require.NoError(t, mgr.ReplaceEngine(newEngine))
 
 	assert.True(t, fake.closed.Load(), "old engine should be closed after swap")
 
 	// The new engine should be active.
 	ctx := context.Background()
-	_, err = mgr.Store(ctx, "agent-close", memory.ScopeAgent, "fact", "test", 0.5, nil)
+	_, err = mgr.Store(ctx, "agent-close", memory.ScopeAgent, "fact", "test content zeta", 0.5, nil)
 	require.NoError(t, err)
 }
 
-// TestManager_ReplaceEngine_NilOldEngine verifies that ReplaceEngine handles
-// the case where the Manager was constructed with a nil engine (defensive).
-func TestManager_ReplaceEngine_NilOldEngine(t *testing.T) {
+// TestManager_ReplaceEngine_FromNilEngine verifies the boot path: NewManager
+// starts with a nil engine (DSN_38 placeholder semantics) and the first
+// ReplaceEngine attaches the real one without touching the nil old engine.
+func TestManager_ReplaceEngine_FromNilEngine(t *testing.T) {
 	sdb, err := storage.OpenMemory()
 	require.NoError(t, err)
 	require.NoError(t, storage.Migrate(sdb.DB))
 	defer sdb.Close()
 
-	// Construct a Manager and then swap — the initial engine is FTS5 (not
-	// nil), but the test validates the swap path itself.
 	mgr := memory.NewManager(sdb.DB)
-	newEngine := memory.NewFTS5Engine(sdb.DB)
+
+	// Engine-backed operations are rejected before the engine is attached.
+	_, err = mgr.Store(context.Background(), "agent-nil", memory.ScopeAgent, "fact", "too early", 0.5, nil)
+	require.Error(t, err, "Store must fail before an engine is attached")
+	assert.Contains(t, err.Error(), "not initialized")
+
+	newEngine := newSwapLadyMEngine(t, sdb, filepath.Join(t.TempDir(), "nil-ladym.db"))
 	require.NoError(t, mgr.ReplaceEngine(newEngine))
 
 	// Verify the new engine is in use.
 	ctx := context.Background()
-	_, err = mgr.Store(ctx, "agent-nil", memory.ScopeAgent, "fact", "nil test", 0.5, nil)
+	_, err = mgr.Store(ctx, "agent-nil", memory.ScopeAgent, "fact", "nil test theta", 0.5, nil)
 	require.NoError(t, err)
 }
 
 // TestManager_Reindex_NotSupported verifies that Manager.Reindex returns a
-// clear error when the current engine does not implement Reindexer (e.g.
-// FTS5Engine).
+// clear error when the current engine does not implement Reindexer (nil
+// placeholder engine).
 func TestManager_Reindex_NotSupported(t *testing.T) {
 	sdb, err := storage.OpenMemory()
 	require.NoError(t, err)
@@ -156,25 +179,17 @@ func TestManager_Reindex_NotSupported(t *testing.T) {
 	assert.Contains(t, err.Error(), "does not support reindex")
 }
 
-// TestManager_Reindex_DelegatesToChromemEngine verifies that Manager.Reindex
-// delegates to ChromemEngine.Reindex when the engine supports it.
-func TestManager_Reindex_DelegatesToChromemEngine(t *testing.T) {
-	t.Setenv("CORPIT_HOME", t.TempDir())
+// TestManager_Reindex_DelegatesToLadyMEngine verifies that Manager.Reindex
+// delegates to LadyMEngine.Reindex.
+func TestManager_Reindex_DelegatesToLadyMEngine(t *testing.T) {
 	sdb, err := storage.OpenMemory()
 	require.NoError(t, err)
 	require.NoError(t, storage.Migrate(sdb.DB))
 	defer sdb.Close()
 
-	embedder := newFakeEmbedder([]string{"alpha", "beta"})
-	engine, err := memory.NewChromemEngine(sdb.DB, "corp-reidx", "ReindexCorp",
-		memory.ChromemOptions{CollectionName: "test_reindex"}, embedder)
-	require.NoError(t, err)
-	defer engine.Close()
-
-	mgr := memory.NewManagerWithEngine(engine, sdb.DB)
+	mgr := newTestManager(t, sdb, "corp-mgr-reidx")
 	ctx := context.Background()
 
-	// Store a memory via the manager (writes to SQLite + chromem-go).
 	_, err = mgr.Store(ctx, "agent-reidx", memory.ScopeAgent, "fact",
 		"alpha beta content", 0.8, nil)
 	require.NoError(t, err)

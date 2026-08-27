@@ -114,9 +114,17 @@ func TestConfigStruct_NoFunctionalFields(t *testing.T) {
 }
 
 func TestHomeDir(t *testing.T) {
+	t.Setenv("CORPIT_HOME", "")
 	home := HomeDir()
 	assert.NotEmpty(t, home)
 	assert.Contains(t, home, ".corpit")
+}
+
+func TestHomeDir_EnvOverride(t *testing.T) {
+	want := t.TempDir()
+	t.Setenv("CORPIT_HOME", want)
+	assert.Equal(t, want, HomeDir())
+	assert.True(t, strings.HasSuffix(DefaultConfigPath(), "corp.yaml"))
 }
 
 func TestDefaultDBPath(t *testing.T) {

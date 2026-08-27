@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/ProjAnvil/Corpit/internal/engine"
@@ -33,10 +34,21 @@ func setupCrossRoomTest(t *testing.T) (*engine.Engine, *memory.Manager, func()) 
 	eng.SetCorpInfo(corp.Name, corp.Mission)
 	eng.InitManagers()
 
-	memMgr := memory.NewManager(corpDB.DB)
+	// LadyM-backed manager (DSN_38): hermetic hashing embedding + temp-dir
+	// SQLite file.
+	ladymEng, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
+		DB:        corpDB.DB,
+		CorpID:    corp.ID,
+		CorpName:  corp.Name,
+		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
+			filepath.ToSlash(filepath.Join(t.TempDir(), "ladym.db")) + `"}}}`,
+	})
+	require.NoError(t, err)
+	memMgr := memory.NewManagerWithEngine(ladymEng, corpDB.DB)
 
 	cleanup := func() {
 		eng.Stop()
+		_ = ladymEng.Close()
 		corpDB.Close()
 		globalDB.Close()
 	}

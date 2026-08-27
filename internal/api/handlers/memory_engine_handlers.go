@@ -25,9 +25,10 @@ type updateMemoryEngineReq struct {
 // memory during the swap will complete their operation on the old engine and
 // see the new engine on the next call.
 //
-// After a successful reload, if the new engine is chromem or hybrid and the
-// corp has existing memories, the caller should issue a reindex request to
-// populate the vector index.
+// DSN_38 fail-fast: a LadyM construction failure (bad config, unreachable
+// embedding provider) returns 500 with the underlying error — the persisted
+// config IS updated but the old engine keeps running; the operator can fix
+// the config and retry.
 func (h *Handler) UpdateCorpMemoryEngine(c fiber.Ctx) error {
 	corpID := c.Params("id")
 	if corpID == "" {
@@ -53,7 +54,7 @@ func (h *Handler) UpdateCorpMemoryEngine(c fiber.Ctx) error {
 
 	// Report the active engine type so the frontend can decide whether to
 	// prompt for reindex.
-	engineType := "fts5"
+	engineType := "ladym"
 	if req.MemoryEngine != nil && req.MemoryEngine.Type != "" {
 		engineType = req.MemoryEngine.Type
 	}
@@ -73,7 +74,7 @@ func (h *Handler) UpdateCorpMemoryEngine(c fiber.Ctx) error {
 // in the same JSON shape consumed by PATCH /corps/:id/memory-engine, so the
 // frontend can populate the form on page open without a separate DTO.
 //
-// Legacy corps (no memory_engine segment) receive `{"type":"fts5"}` so the
+// Corps without a memory_engine segment receive `{"type":"ladym"}` so the
 // response always carries a concrete engine type — the frontend does not have
 // to special-case "no config".
 func (h *Handler) GetCorpMemoryEngine(c fiber.Ctx) error {

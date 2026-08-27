@@ -10,6 +10,7 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
+	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
@@ -62,6 +63,16 @@ type EventDrivenScheduler struct {
 	// Scene.Phase from the room's current phase before each Assemble call.
 	contextAssembler *ctxasm.ContextAssemblerImpl
 	sceneSpec        ctxasm.SceneSpec
+
+	// memMgr is the optional episodic-write hook (PROD memory roadmap task A
+	// P1); wired by Engine.StartEventDrivenConversation. nil keeps the
+	// legacy no-memory behaviour.
+	memMgr *memory.Manager
+}
+
+// SetMemoryManager wires the episodic-write hook (see memMgr).
+func (s *EventDrivenScheduler) SetMemoryManager(m *memory.Manager) {
+	s.memMgr = m
 }
 
 // EventDrivenConfig holds configuration for the event-driven scheduler.
@@ -336,6 +347,8 @@ func (s *EventDrivenScheduler) onAgentWorkDone(evt Event) {
 	_, err := s.chatMgr.SendMessage(ctx, s.roomID, agentID, report, repository.MessageTypeText)
 	if err != nil {
 		s.logger.Error("failed to post work report", "agent", agentID, "error", err)
+	} else {
+		recordEpisodicReply(ctx, s.memMgr, s.chatMgr, s.logger, s.roomID, agentID, report)
 	}
 
 	s.mu.Lock()
@@ -449,7 +462,7 @@ func (s *EventDrivenScheduler) handleExecutionMessage(ctx context.Context, msg *
 	}
 
 	// Only respond to @mentions or user messages during execution
-	if msg.SenderID == "user" {
+	if IsHumanSender(msg.SenderID) {
 		// Human message: invoke the most relevant agent
 		members, err := s.chatMgr.ListMembers(ctx, s.roomID)
 		if err != nil || len(members) == 0 {
@@ -490,7 +503,7 @@ func (s *EventDrivenScheduler) handleReviewMessage(ctx context.Context, msg *rep
 	}
 
 	// In review, similar to execution: respond to @mentions and user input
-	if msg.SenderID == "user" {
+	if IsHumanSender(msg.SenderID) {
 		members, err := s.chatMgr.ListMembers(ctx, s.roomID)
 		if err != nil || len(members) == 0 {
 			return
@@ -748,6 +761,7 @@ func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID
 		if err != nil {
 			return fmt.Errorf("post response: %w", err)
 		}
+		recordEpisodicReply(ctx, s.memMgr, s.chatMgr, s.logger, s.roomID, agentID, response)
 	}
 
 	// Streaming path: publish stream.end so the frontend swaps the streaming
@@ -962,7 +976,7 @@ func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID s
 			senderName := msg.SenderID
 			if ag, err := s.chatMgr.agentRepo.GetByID(ctx, msg.SenderID); err == nil {
 				senderName = ag.Name
-			} else if msg.SenderID == "human" {
+			} else if IsHumanSender(msg.SenderID) {
 				senderName = "Human (CEO/Observer)"
 			}
 			sb.WriteString(fmt.Sprintf("[%s] %s\n", senderName, msg.Content))

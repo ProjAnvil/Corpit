@@ -181,7 +181,7 @@ func (s *ActivityWeightedStrategy) NextSpeaker(
 	defer s.mu.Unlock()
 
 	// Record last speaker.
-	if lastMsg.SenderID != "human" && lastMsg.SenderID != "system" {
+	if !IsHumanSender(lastMsg.SenderID) && lastMsg.SenderID != "system" {
 		s.lastSpoke[lastMsg.SenderID] = time.Now()
 	}
 
@@ -214,7 +214,7 @@ func nonSenderCandidates(members []*repository.RoomMember, lastMsg *repository.M
 			out = append(out, m.AgentID)
 		}
 	}
-	if len(out) == 0 && lastMsg.SenderID == "human" {
+	if len(out) == 0 && IsHumanSender(lastMsg.SenderID) {
 		for _, m := range members {
 			if m.AgentID != "system" {
 				out = append(out, m.AgentID)

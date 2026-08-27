@@ -80,6 +80,23 @@ func (r *MemoryRepo) ListByOwner(ctx context.Context, ownerID, scope string, lim
 	return scanMemories(rows)
 }
 
+// ListByCategory returns up to limit most recent memories for an owner/scope
+// filtered to one category. Category membership is relational metadata — not a
+// semantic property a recall engine can filter on — so callers that need "the
+// episodic memories of an agent" (e.g. the Distiller input selection) read it
+// here rather than through a search query.
+func (r *MemoryRepo) ListByCategory(ctx context.Context, ownerID, scope, category string, limit int) ([]*Memory, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, scope, owner_id, category, content, importance, COALESCE(tags,'[]'), created_at, accessed_at, expires_at
+		 FROM memories WHERE owner_id = ? AND scope = ? AND category = ? ORDER BY created_at DESC, id LIMIT ?`,
+		ownerID, scope, category, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list memories by category: %w", err)
+	}
+	defer rows.Close()
+	return scanMemories(rows)
+}
+
 // ListAllPaged returns up to limit memories starting at offset, ordered by id
 // for stable pagination. It applies no owner/scope filter, so callers can page
 // through the entire memories table regardless of how owner_id/scope columns
@@ -130,6 +147,10 @@ func (r *MemoryRepo) Search(ctx context.Context, query, ownerID, scope string, l
 	if utf8.RuneCountInString(query) < 3 {
 		return r.searchLike(ctx, query, ownerID, scope, limit)
 	}
+	match := ftsMatchExpr(query)
+	if match == "" {
+		return r.searchLike(ctx, query, ownerID, scope, limit)
+	}
 
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT m.id, m.scope, m.owner_id, m.category, m.content, m.importance, COALESCE(m.tags,'[]'), m.created_at, m.accessed_at, m.expires_at
@@ -138,7 +159,7 @@ func (r *MemoryRepo) Search(ctx context.Context, query, ownerID, scope string, l
 		 WHERE memories_fts MATCH ? AND m.owner_id = ? AND m.scope = ?
 		 ORDER BY m.importance DESC, rank
 		 LIMIT ?`,
-		query, ownerID, scope, limit)
+		match, ownerID, scope, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search memories: %w", err)
 	}

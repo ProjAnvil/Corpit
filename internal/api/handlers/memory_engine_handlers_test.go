@@ -65,12 +65,12 @@ func TestCreateCorp_WithMemoryEngine(t *testing.T) {
 	ctx := context.Background()
 
 	body := `{
-		"name": "chromem-corp",
-		"mission": "test chromem",
+		"name": "ladym-corp",
+		"mission": "test ladym",
 		"memory_engine": {
-			"type": "fts5",
-			"chromem_options": {
-				"embedding_provider": "ollama",
+			"type": "ladym",
+			"ladym_options": {
+				"embedding": "ollama",
 				"embedding_model": "nomic-embed-text",
 				"embedding_base_url": "http://localhost:11434"
 			}
@@ -88,7 +88,7 @@ func TestCreateCorp_WithMemoryEngine(t *testing.T) {
 		Name string `json:"name"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
-	assert.Equal(t, "chromem-corp", result.Name)
+	assert.Equal(t, "ladym-corp", result.Name)
 	assert.NotEmpty(t, result.ID)
 
 	// Verify the config was persisted.
@@ -99,8 +99,8 @@ func TestCreateCorp_WithMemoryEngine(t *testing.T) {
 	assert.Contains(t, corp.Config, "http://localhost:11434")
 }
 
-// TestCreateCorp_NoMemoryEngine verifies backward compatibility: creating a
-// corp without memory_engine works (same as before).
+// TestCreateCorp_NoMemoryEngine verifies that creating a corp without
+// memory_engine works (defaults to LadyM with no persisted segment).
 func TestCreateCorp_NoMemoryEngine(t *testing.T) {
 	env := setupMemoryEnv(t)
 	ctx := context.Background()
@@ -132,7 +132,7 @@ func TestUpdateCorpMemoryEngine_PatchAndReload(t *testing.T) {
 
 	body := `{
 		"memory_engine": {
-			"type": "fts5"
+			"type": "ladym"
 		}
 	}`
 
@@ -150,13 +150,32 @@ func TestUpdateCorpMemoryEngine_PatchAndReload(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
 	assert.True(t, result.OK)
 	assert.Equal(t, corpID, result.CorpID)
-	assert.Equal(t, "fts5", result.EngineType)
+	assert.Equal(t, "ladym", result.EngineType)
 
 	// Verify the config was persisted in the DB.
 	corp, err := env.eng.CorpManager.GetCorp(ctx, corpID)
 	require.NoError(t, err)
 	assert.Contains(t, corp.Config, "memory_engine")
-	assert.Contains(t, corp.Config, "fts5")
+	assert.Contains(t, corp.Config, "ladym")
+}
+
+// TestUpdateCorpMemoryEngine_RemovedEngineTypeFailsFast verifies the DSN_38
+// fail-fast ruling at the API surface: PATCHing a removed engine type returns
+// 500 with an actionable message (no silent degradation).
+func TestUpdateCorpMemoryEngine_RemovedEngineTypeFailsFast(t *testing.T) {
+	env := setupMemoryEnv(t)
+	corpID := env.corpID
+
+	body := `{"memory_engine": {"type": "chromem"}}`
+
+	req, _ := http.NewRequest("PATCH", "/api/v1/corps/"+corpID+"/memory-engine", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := env.app.Test(req)
+	require.NoError(t, err)
+	assert.Equal(t, fiber.StatusInternalServerError, resp.StatusCode)
+
+	respBody, _ := io.ReadAll(resp.Body)
+	assert.Contains(t, string(respBody), "no longer exists")
 }
 
 // TestUpdateCorpMemoryEngine_EmptyBody verifies validation.
@@ -172,7 +191,8 @@ func TestUpdateCorpMemoryEngine_EmptyBody(t *testing.T) {
 }
 
 // TestReindexCorpMemory_ReturnsJobStatus verifies that the reindex endpoint
-// returns a job status immediately (async).
+// returns a job status immediately (async). LadyM implements Reindexer, so
+// the job typically completes successfully.
 func TestReindexCorpMemory_ReturnsJobStatus(t *testing.T) {
 	env := setupMemoryEnv(t)
 	corpID := env.corpID
@@ -186,7 +206,6 @@ func TestReindexCorpMemory_ReturnsJobStatus(t *testing.T) {
 
 	var status engine.ReindexJobStatus
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&status))
-	// Status should be running or already completed/failed (FTS5 fails fast).
 	assert.Contains(t, []string{"running", "completed", "failed"}, status.Status)
 }
 
@@ -240,11 +259,11 @@ func TestProbeEmbeddingModels_BadGatewayOnUnreachable(t *testing.T) {
 	assert.Contains(t, string(respBody), "ollama probe")
 }
 
-// TestGetCorpMemoryEngine_DefaultFTS5 verifies that a corp with no persisted
-// memory_engine configuration (the legacy / default case) returns a concrete
-// `{"type":"fts5"}` response rather than an empty object — the frontend relies
-// on this so it never has to special-case "no config".
-func TestGetCorpMemoryEngine_DefaultFTS5(t *testing.T) {
+// TestGetCorpMemoryEngine_DefaultLadyM verifies that a corp with no persisted
+// memory_engine configuration (the default case) returns a concrete
+// `{"type":"ladym"}` response rather than an empty object — the frontend
+// relies on this so it never has to special-case "no config".
+func TestGetCorpMemoryEngine_DefaultLadyM(t *testing.T) {
 	env := setupMemoryEnv(t)
 	corpID := env.corpID
 
@@ -256,27 +275,26 @@ func TestGetCorpMemoryEngine_DefaultFTS5(t *testing.T) {
 
 	var cfg memory.EngineConfig
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&cfg))
-	assert.Equal(t, string(memory.EngineTypeFTS5), cfg.Type)
-	assert.Nil(t, cfg.ChromemOptions, "default FTS5 response should not carry chromem_options")
-	assert.Nil(t, cfg.HybridOptions, "default FTS5 response should not carry hybrid_options")
+	assert.Equal(t, string(memory.EngineTypeLadyM), cfg.Type)
+	assert.Nil(t, cfg.LadyMOptions, "default response should not carry ladym_options")
 }
 
-// TestGetCorpMemoryEngine_AfterPatchReturnsChromem verifies that the GET
-// endpoint round-trips a chromem configuration written via PATCH, preserving
-// the chromem_options sub-fields the frontend needs to repopulate the form
+// TestGetCorpMemoryEngine_AfterPatchReturnsLadyMOptions verifies that the GET
+// endpoint round-trips a LadyM configuration written via PATCH, preserving
+// the ladym_options sub-fields the frontend needs to repopulate the form
 // (provider/model/base_url).
-func TestGetCorpMemoryEngine_AfterPatchReturnsChromem(t *testing.T) {
+func TestGetCorpMemoryEngine_AfterPatchReturnsLadyMOptions(t *testing.T) {
 	env := setupMemoryEnv(t)
 	corpID := env.corpID
 
-	// First PATCH a chromem config in.
+	// First PATCH a LadyM config in. Ollama embedding keeps the reload
+	// offline-safe (no key needed) — probing localhost:11434 would fail on
+	// an offline CI box, so use the offline hashing provider instead.
 	patchBody := `{
 		"memory_engine": {
-			"type": "chromem",
-			"chromem_options": {
-				"embedding_provider": "ollama",
-				"embedding_model": "nomic-embed-text",
-				"embedding_base_url": "http://localhost:11434"
+			"type": "ladym",
+			"ladym_options": {
+				"embedding": "hashing"
 			}
 		}
 	}`
@@ -294,43 +312,9 @@ func TestGetCorpMemoryEngine_AfterPatchReturnsChromem(t *testing.T) {
 
 	var cfg memory.EngineConfig
 	require.NoError(t, json.NewDecoder(getResp.Body).Decode(&cfg))
-	assert.Equal(t, "chromem", cfg.Type)
-	require.NotNil(t, cfg.ChromemOptions, "chromem_options must be populated")
-	assert.Equal(t, "ollama", cfg.ChromemOptions.EmbeddingProvider)
-	assert.Equal(t, "nomic-embed-text", cfg.ChromemOptions.EmbeddingModel)
-	assert.Equal(t, "http://localhost:11434", cfg.ChromemOptions.EmbeddingBaseURL)
-}
-
-// TestGetCorpMemoryEngine_HybridPreservesWeights verifies the GET endpoint
-// returns the hybrid_options sub-fields (used by the frontend to repopulate
-// the fts5_weight / vector_weight sliders).
-func TestGetCorpMemoryEngine_HybridPreservesWeights(t *testing.T) {
-	env := setupMemoryEnv(t)
-	corpID := env.corpID
-
-	patchBody := `{
-		"memory_engine": {
-			"type": "hybrid",
-			"hybrid_options": {"fts5_weight": 0.25, "vector_weight": 0.75}
-		}
-	}`
-	patchReq, _ := http.NewRequest("PATCH", "/api/v1/corps/"+corpID+"/memory-engine", strings.NewReader(patchBody))
-	patchReq.Header.Set("Content-Type", "application/json")
-	patchResp, err := env.app.Test(patchReq)
-	require.NoError(t, err)
-	require.Equal(t, fiber.StatusOK, patchResp.StatusCode)
-
-	getReq, _ := http.NewRequest("GET", "/api/v1/corps/"+corpID+"/memory-engine", nil)
-	getResp, err := env.app.Test(getReq)
-	require.NoError(t, err)
-	assert.Equal(t, fiber.StatusOK, getResp.StatusCode)
-
-	var cfg memory.EngineConfig
-	require.NoError(t, json.NewDecoder(getResp.Body).Decode(&cfg))
-	assert.Equal(t, "hybrid", cfg.Type)
-	require.NotNil(t, cfg.HybridOptions)
-	assert.InDelta(t, 0.25, cfg.HybridOptions.FTS5Weight, 1e-9)
-	assert.InDelta(t, 0.75, cfg.HybridOptions.VectorWeight, 1e-9)
+	assert.Equal(t, string(memory.EngineTypeLadyM), cfg.Type)
+	require.NotNil(t, cfg.LadyMOptions, "ladym_options must be populated")
+	assert.Equal(t, "hashing", cfg.LadyMOptions.Embedding)
 }
 
 // Compile-time assertion to keep memory import used.

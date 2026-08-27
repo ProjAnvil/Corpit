@@ -180,12 +180,16 @@ func (r *MessageRepo) SearchByKeyword(ctx context.Context, roomID, keyword strin
 	if limit <= 0 {
 		limit = 50
 	}
+	match := ftsMatchExpr(keyword)
+	if match == "" {
+		return nil, nil
+	}
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT m.id, m.room_id, m.sender_id, m.type, m.content, m.metadata, m.reply_to, m.created_at
 		 FROM messages m
 		 JOIN messages_fts fts ON fts.rowid = m.rowid
 		 WHERE m.room_id = ? AND messages_fts MATCH ?
-		 ORDER BY m.created_at DESC LIMIT ?`, roomID, keyword, limit)
+		 ORDER BY m.created_at DESC LIMIT ?`, roomID, match, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search messages: %w", err)
 	}
@@ -198,12 +202,16 @@ func (r *MessageRepo) SearchAllByKeyword(ctx context.Context, keyword string, li
 	if limit <= 0 {
 		limit = 50
 	}
+	match := ftsMatchExpr(keyword)
+	if match == "" {
+		return nil, nil
+	}
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT m.id, m.room_id, m.sender_id, m.type, m.content, m.metadata, m.reply_to, m.created_at
 		 FROM messages m
 		 JOIN messages_fts fts ON fts.rowid = m.rowid
 		 WHERE messages_fts MATCH ?
-		 ORDER BY m.created_at DESC LIMIT ?`, keyword, limit)
+		 ORDER BY m.created_at DESC LIMIT ?`, match, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search all messages: %w", err)
 	}

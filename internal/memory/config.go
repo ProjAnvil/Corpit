@@ -1,17 +1,16 @@
 package memory
 
-// EngineType identifies which MemoryEngine implementation a corp uses.
+// EngineType identifies the MemoryEngine implementation a corp uses.
+//
+// DSN_38 v2/v3 rulings: LadyM is Corpit's de facto standard and ONLY memory
+// engine. The former fts5/chromem/hybrid engines were removed outright — no
+// backward compatibility, no data migration (the project is in development).
 type EngineType string
 
 const (
-	// EngineTypeFTS5 is the default SQLite FTS5 keyword-search engine.
-	EngineTypeFTS5 EngineType = "fts5"
-	// EngineTypeChromem is the chromem-go vector semantic-search engine.
-	// Implemented in Phase 2.
-	EngineTypeChromem EngineType = "chromem"
-	// EngineTypeHybrid combines FTS5 and chromem via Reciprocal Rank Fusion.
-	// Implemented in Phase 3.
-	EngineTypeHybrid EngineType = "hybrid"
+	// EngineTypeLadyM is the LadyM brain-inspired multi-tier memory engine —
+	// the sole engine and the default for every corp.
+	EngineTypeLadyM EngineType = "ladym"
 )
 
 // EngineConfig defines the memory engine configuration persisted in
@@ -21,64 +20,67 @@ const (
 //
 //	{
 //	  "memory_engine": {
-//	    "type": "fts5" | "chromem" | "hybrid",
-//	    "chromem_options": { ... },   // optional
-//	    "hybrid_options":  { ... }    // optional
+//	    "type": "ladym",
+//	    "ladym_options": { ... }   // optional
 //	  }
 //	}
+//
+// Type is effectively redundant (there is only one engine) but is kept so the
+// persisted shape stays self-describing and legacy configs carrying a removed
+// type can be rejected with an actionable message instead of silently
+// reinterpreting chromem/hybrid options that no longer exist.
 type EngineConfig struct {
-	// Type selects the engine implementation. Empty defaults to "fts5".
+	// Type selects the engine implementation. Empty and "ladym" are
+	// equivalent. Any other value is a configuration error (fail-fast).
 	Type string `json:"type,omitempty"`
 
-	// ChromemOptions configures the chromem-go engine. Only consulted when
-	// Type is "chromem" or "hybrid".
-	ChromemOptions *ChromemOptions `json:"chromem_options,omitempty"`
-
-	// HybridOptions configures the hybrid engine's RRF weights. Only
-	// consulted when Type is "hybrid".
-	HybridOptions *HybridOptions `json:"hybrid_options,omitempty"`
+	// LadyMOptions configures the LadyM engine. When nil the factory applies
+	// LadyM defaults: hashing embedding (offline, deterministic) and
+	// llm.provider="none" (heuristic consolidation).
+	LadyMOptions *LadyMOptions `json:"ladym_options,omitempty"`
 }
 
-// ChromemOptions holds chromem-go specific configuration.
-type ChromemOptions struct {
-	// CollectionName is the chromem-go collection name. Defaults to
-	// "memories" when left empty.
-	CollectionName string `json:"collection_name,omitempty"`
+// LadyMOptions holds LadyM-specific configuration (DSN_38 §3.2).
+//
+// Only the model-facing parameters live here. The API key is NEVER stored in
+// this struct — it is resolved at runtime from the encrypted provider_configs
+// table via the factory's KeyResolver, same governance as the retired
+// ChromemOptions.
+type LadyMOptions struct {
+	// DBPath overrides the LadyM SQLite file location. When empty the factory
+	// falls back to config.LadyMDBPath(corpName).
+	DBPath string `json:"db_path,omitempty"`
 
-	// DistanceFunc selects the vector distance function. One of "cosine"
-	// (default), "euclidean", or "dot".
-	DistanceFunc string `json:"distance_func,omitempty"`
+	// Embedding selects the embedding backend. One of "hashing" (default,
+	// zero-config, offline, deterministic), "openai", or "ollama".
+	Embedding string `json:"embedding,omitempty"`
 
-	// EmbeddingProvider selects the embedding backend. One of "openai"
-	// (default) or "ollama".
-	EmbeddingProvider string `json:"embedding_provider,omitempty"`
-
-	// EmbeddingModel overrides the embedding model name. When empty, the
-	// factory falls back to the provider's built-in default
-	// (text-embedding-3-small for OpenAI, nomic-embed-text for Ollama).
-	//
-	// Changing the model on an existing corp creates a new chromem-go
-	// collection dimension incompatibility — the caller should also trigger
-	// a reindex so historical memories are re-embedded with the new model.
+	// EmbeddingModel overrides the embedding model name. When empty the
+	// provider default applies (text-embedding-3-small for OpenAI,
+	// nomic-embed-text for Ollama).
 	EmbeddingModel string `json:"embedding_model,omitempty"`
 
-	// EmbeddingBaseURL overrides the embedding API base URL. When empty, the
-	// factory falls back to the KeyResolver-provided baseURL (for OpenAI)
-	// or the Ollama default (http://localhost:11434).
-	//
-	// Only the model and baseURL are stored here — the apiKey is never put
-	// into ChromemOptions; it is resolved at runtime from the encrypted
-	// provider_configs table via KeyResolver.
+	// EmbeddingBaseURL overrides the embedding API base URL. When empty the
+	// KeyResolver-provided baseURL applies (Ollama default
+	// http://localhost:11434).
 	EmbeddingBaseURL string `json:"embedding_base_url,omitempty"`
-}
 
-// HybridOptions configures the HybridEngine Reciprocal Rank Fusion weights.
-type HybridOptions struct {
-	// FTS5Weight is the FTS5 result weight in RRF scoring. Defaults to 0.3
-	// when both FTS5Weight and VectorWeight are zero.
-	FTS5Weight float64 `json:"fts5_weight,omitempty"`
+	// LLMProvider selects the LLM backend LadyM uses for System-2 cognitive
+	// operations (consolidate / proceduralize / L5 / L6). One of "none"
+	// (default — heuristic mode, fully offline) or "ollama" (local, no key).
+	// OpenAI/Anthropic routing arrives with ModelRouting reuse in P1; asking
+	// for it now fails fast with an actionable message.
+	LLMProvider string `json:"llm_provider,omitempty"`
 
-	// VectorWeight is the vector result weight in RRF scoring. Defaults to
-	// 0.7 when both FTS5Weight and VectorWeight are zero.
-	VectorWeight float64 `json:"vector_weight,omitempty"`
+	// LLMModel overrides the LLM model name used when LLMProvider is set.
+	LLMModel string `json:"llm_model,omitempty"`
+
+	// LLMBaseURL overrides the LLM API base URL (Ollama endpoint etc.).
+	LLMBaseURL string `json:"llm_base_url,omitempty"`
+
+	// IndexWorkspace enables LadyM code-symbol indexing of the corp workspace
+	// (eng.IndexCode) — the unique capability no previous engine had. Default
+	// false; wiring ships in P1, so a true value currently logs a warning and
+	// is otherwise ignored (fail-fast would block corps on an unbuilt path).
+	IndexWorkspace bool `json:"index_workspace,omitempty"`
 }

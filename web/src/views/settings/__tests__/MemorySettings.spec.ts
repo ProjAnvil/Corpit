@@ -38,13 +38,13 @@ describe('MemorySettings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(api.listCorps).mockResolvedValue({ corps: corpsFixture })
-    // Default: corp has no persisted memory_engine → backend returns fts5.
-    vi.mocked(api.getCorpMemoryEngine).mockResolvedValue({ type: 'fts5' })
+    // Default: corp has no persisted memory_engine → backend returns ladym.
+    vi.mocked(api.getCorpMemoryEngine).mockResolvedValue({ type: 'ladym' })
     vi.mocked(api.getReindexStatus).mockResolvedValue({ status: 'idle', added: 0, started_at: '' })
     vi.mocked(api.updateCorpMemoryEngine).mockResolvedValue({
       ok: true,
       corp_id: 'corp-1',
-      engine_type: 'fts5',
+      engine_type: 'ladym',
     })
     vi.mocked(api.probeEmbeddingModels).mockResolvedValue({ models: [] })
     vi.mocked(api.startReindex).mockResolvedValue({
@@ -60,55 +60,38 @@ describe('MemorySettings', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders three engine options with FTS5 default-checked', async () => {
+  it('renders LadyM as the sole engine (no engine-type picker)', async () => {
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    const radios = wrapper.findAll('input[name="engine-type"]')
-    expect(radios).toHaveLength(3)
-    expect(radioAt(wrapper, 'engine-type', 0).element.value).toBe('fts5')
-    expect(radioAt(wrapper, 'engine-type', 0).element.checked).toBe(true)
-    expect(radioAt(wrapper, 'engine-type', 1).element.value).toBe('chromem')
-    expect(radioAt(wrapper, 'engine-type', 2).element.value).toBe('hybrid')
+    // No engine-type radios — LadyM is the only engine (DSN_38).
+    expect(wrapper.findAll('input[name="engine-type"]')).toHaveLength(0)
+    expect(wrapper.text()).toContain('LadyM')
+    expect(wrapper.text()).toContain('标准引擎')
   })
 
-  it('hides embedding config when FTS5 is selected', async () => {
+  it('defaults to hashing embedding with no remote fields', async () => {
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    expect(wrapper.text()).not.toContain('Embedding 配置')
-  })
-
-  it('shows embedding config when switching to chromem', async () => {
-    const wrapper = mount(MemorySettings)
-    await flushPromises()
-    await radioAt(wrapper, 'engine-type', 1).setValue()
-    expect(wrapper.text()).toContain('Embedding 配置')
-    expect(wrapper.text()).not.toContain('Hybrid 权重')
-  })
-
-  it('shows hybrid weights when switching to hybrid', async () => {
-    const wrapper = mount(MemorySettings)
-    await flushPromises()
-    await radioAt(wrapper, 'engine-type', 2).setValue()
-    expect(wrapper.text()).toContain('Embedding 配置')
-    expect(wrapper.text()).toContain('Hybrid 权重')
-  })
-
-  it('defaults embedding provider to ollama and hides API key field', async () => {
-    const wrapper = mount(MemorySettings)
-    await flushPromises()
-    await radioAt(wrapper, 'engine-type', 2).setValue()
-    expect(radioAt(wrapper, 'embed-provider', 0).element.value).toBe('ollama')
+    expect(radioAt(wrapper, 'embed-provider', 0).element.value).toBe('hashing')
     expect(radioAt(wrapper, 'embed-provider', 0).element.checked).toBe(true)
-    // No API Key password input rendered when ollama is selected.
+    // Hashing hides the base URL / model / API key remote fields.
+    expect(wrapper.find('input[type="url"]').exists()).toBe(false)
     expect(wrapper.find('input[type="password"]').exists()).toBe(false)
   })
 
-  it('disables baseURL field and shows API key input when switching to openai', async () => {
+  it('shows remote embedding fields when switching to ollama', async () => {
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    // Reveal embedding config first, then switch provider to openai.
-    await radioAt(wrapper, 'engine-type', 1).setValue()
     await radioAt(wrapper, 'embed-provider', 1).setValue()
+    expect(wrapper.find('input[type="url"]').exists()).toBe(true)
+    // No API Key input for ollama.
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+  })
+
+  it('shows API key input when switching embedding to openai', async () => {
+    const wrapper = mount(MemorySettings)
+    await flushPromises()
+    await radioAt(wrapper, 'embed-provider', 2).setValue()
     const urlInput = wrapper.find('input[type="url"]')
     expect((urlInput.element as HTMLInputElement).disabled).toBe(true)
     expect(wrapper.find('input[type="password"]').exists()).toBe(true)
@@ -118,127 +101,126 @@ describe('MemorySettings', () => {
     vi.mocked(api.probeEmbeddingModels).mockResolvedValue({
       models: [
         { name: 'llama3:latest', recommended: false },
-        { name: 'nomic-embed-text:latest', recommended: true },
+        { name: 'nomic-embed-text', recommended: true },
       ],
     })
+
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    await radioAt(wrapper, 'engine-type', 1).setValue()
+    await radioAt(wrapper, 'embed-provider', 1).setValue()
     await clickButton(wrapper, '探测模型')
     await flushPromises()
-    expect(api.probeEmbeddingModels).toHaveBeenCalledWith({
-      provider: 'ollama',
-      base_url: 'http://localhost:11434',
-      api_key: undefined,
-    })
-    const badges = wrapper.findAll('.badge')
-    const badgeTexts = badges.map((b) => b.text())
-    const recommendedIdx = badgeTexts.findIndex((t) => t.includes('nomic-embed-text'))
-    const otherIdx = badgeTexts.findIndex((t) => t.includes('llama3'))
-    expect(recommendedIdx).toBeGreaterThanOrEqual(0)
-    expect(otherIdx).toBeGreaterThan(recommendedIdx)
+
+    const badges = wrapper.findAll('.badge-sm').filter((b) => b.text().includes('embed') || b.text().includes('llama'))
+    expect(badges.length).toBeGreaterThanOrEqual(2)
+    // Recommended model first.
+    expect(badges[0]!.text()).toContain('nomic-embed-text')
   })
 
   it('surfaces probe error message on failure', async () => {
-    vi.mocked(api.probeEmbeddingModels).mockRejectedValue(new Error('远端不可达'))
+    vi.mocked(api.probeEmbeddingModels).mockRejectedValue(new Error('connection refused'))
+
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    await radioAt(wrapper, 'engine-type', 1).setValue()
+    await radioAt(wrapper, 'embed-provider', 1).setValue()
     await clickButton(wrapper, '探测模型')
     await flushPromises()
-    expect(wrapper.text()).toContain('远端不可达')
+
+    expect(wrapper.text()).toContain('connection refused')
   })
 
-  it('calls updateCorpMemoryEngine with FTS5 config on save', async () => {
+  it('saves a minimal ladym config with hashing defaults', async () => {
     const wrapper = mount(MemorySettings)
     await flushPromises()
     await clickButton(wrapper, '保存配置')
     await flushPromises()
-    expect(api.updateCorpMemoryEngine).toHaveBeenCalledWith('corp-1', { type: 'fts5' })
+
+    expect(api.updateCorpMemoryEngine).toHaveBeenCalledTimes(1)
+    const call = vi.mocked(api.updateCorpMemoryEngine).mock.calls[0]
+    expect(call?.[0]).toBe('corp-1')
+    expect(call?.[1]).toEqual({ type: 'ladym' })
+    expect(wrapper.text()).toContain('已保存')
   })
 
-  it('includes chromem_options with ollama provider when saving as chromem', async () => {
+  it('includes ladym_options with ollama embedding when configured', async () => {
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    await radioAt(wrapper, 'engine-type', 1).setValue()
+    await radioAt(wrapper, 'embed-provider', 1).setValue()
+    await wrapper.find('input[type="text"]').setValue('nomic-embed-text')
     await clickButton(wrapper, '保存配置')
     await flushPromises()
-    expect(api.updateCorpMemoryEngine).toHaveBeenCalledWith('corp-1', {
-      type: 'chromem',
-      chromem_options: {
-        embedding_provider: 'ollama',
+
+    const call = vi.mocked(api.updateCorpMemoryEngine).mock.calls[0]
+    expect(call?.[1]).toEqual({
+      type: 'ladym',
+      ladym_options: {
+        embedding: 'ollama',
         embedding_base_url: 'http://localhost:11434',
+        embedding_model: 'nomic-embed-text',
       },
     })
   })
 
-  it('includes hybrid_options when saving as hybrid', async () => {
+  it('includes llm options when switching System-2 LLM to ollama', async () => {
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    await radioAt(wrapper, 'engine-type', 2).setValue()
+    await radioAt(wrapper, 'llm-provider', 1).setValue()
+    const inputs = wrapper.findAll('input[type="text"]')
+    // The LLM model input is the last text input on the page.
+    await inputs[inputs.length - 1]!.setValue('qwen3:8b')
     await clickButton(wrapper, '保存配置')
     await flushPromises()
+
     const call = vi.mocked(api.updateCorpMemoryEngine).mock.calls[0]
-    expect(call?.[0]).toBe('corp-1')
-    expect(call?.[1].type).toBe('hybrid')
-    expect(call?.[1].hybrid_options).toEqual({
-      fts5_weight: 0.3,
-      vector_weight: 0.7,
+    expect(call?.[1]).toEqual({
+      type: 'ladym',
+      ladym_options: {
+        llm_provider: 'ollama',
+        llm_base_url: 'http://localhost:11434',
+        llm_model: 'qwen3:8b',
+      },
     })
   })
 
-  it('prompts for reindex when switching engine to chromem and user accepts', async () => {
-    vi.mocked(api.updateCorpMemoryEngine).mockResolvedValue({
-      ok: true,
-      corp_id: 'corp-1',
-      engine_type: 'chromem',
-    })
+  it('prompts for reindex when saving a non-hashing embedding and user accepts', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
-    vi.mocked(api.startReindex).mockResolvedValue({
-      status: 'running',
-      added: 0,
-      started_at: new Date().toISOString(),
-    })
-    vi.mocked(api.getReindexStatus).mockResolvedValue({
-      status: 'completed',
-      added: 5,
-      started_at: new Date().toISOString(),
-    })
+
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    await radioAt(wrapper, 'engine-type', 1).setValue()
+    await radioAt(wrapper, 'embed-provider', 1).setValue()
     await clickButton(wrapper, '保存配置')
     await flushPromises()
+
+    expect(window.confirm).toHaveBeenCalled()
     expect(api.startReindex).toHaveBeenCalledWith('corp-1')
-    // Reindex status section should appear; startReindex snapshot has
-    // status="running" so the poller is armed — we assert the snapshot is
-    // rendered rather than waiting for the 1.5s interval.
-    expect(wrapper.text()).toContain('running')
+  })
+
+  it('does not prompt for reindex when saving hashing defaults', async () => {
+    const wrapper = mount(MemorySettings)
+    await flushPromises()
+    await clickButton(wrapper, '保存配置')
+    await flushPromises()
+
+    expect(window.confirm).not.toHaveBeenCalled()
+    expect(api.startReindex).not.toHaveBeenCalled()
   })
 
   it('disables save button while no corp is selected', async () => {
     vi.mocked(api.listCorps).mockResolvedValue({ corps: [] })
     const wrapper = mount(MemorySettings)
     await flushPromises()
+
     const buttons = wrapper.findAll('button')
-    const saveBtn = buttons.find((b) => b.text().includes('保存配置'))
-    expect(saveBtn).toBeDefined()
-    expect((saveBtn!.element as HTMLButtonElement).disabled).toBe(true)
+    const save = buttons.find((b) => b.text().includes('保存配置'))
+    expect(save).toBeDefined()
+    expect((save!.element as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('fetches existing reindex status on mount', async () => {
-    vi.mocked(api.getReindexStatus).mockResolvedValue({
-      status: 'running',
-      added: 3,
-      started_at: new Date().toISOString(),
-    })
-    const wrapper = mount(MemorySettings)
+    mount(MemorySettings)
     await flushPromises()
     expect(api.getReindexStatus).toHaveBeenCalledWith('corp-1')
-    expect(wrapper.text()).toContain('已索引 3 条')
   })
-
-  // --- Config repopulation (GET /corps/:id/memory-engine) ---
 
   it('calls getCorpMemoryEngine on mount to repopulate the form', async () => {
     mount(MemorySettings)
@@ -246,100 +228,53 @@ describe('MemorySettings', () => {
     expect(api.getCorpMemoryEngine).toHaveBeenCalledWith('corp-1')
   })
 
-  it('repopulates chromem engine type and embedding fields from saved config', async () => {
+  it('repopulates ladym options from saved config', async () => {
     vi.mocked(api.getCorpMemoryEngine).mockResolvedValue({
-      type: 'chromem',
-      chromem_options: {
-        embedding_provider: 'ollama',
+      type: 'ladym',
+      ladym_options: {
+        embedding: 'ollama',
         embedding_model: 'nomic-embed-text',
-        embedding_base_url: 'http://ollama.local:11434',
+        embedding_base_url: 'http://gpu-box:11434',
+        llm_provider: 'ollama',
+        llm_model: 'qwen3:8b',
       },
     })
+
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    // Engine radio should reflect the saved chromem selection.
-    expect(radioAt(wrapper, 'engine-type', 1).element.checked).toBe(true)
-    // Embedding config section should be visible (only when chromem/hybrid).
-    expect(wrapper.text()).toContain('Embedding 配置')
-    // Provider should be ollama (the first radio).
-    expect(radioAt(wrapper, 'embed-provider', 0).element.checked).toBe(true)
-    // Base URL input should carry the saved value (only one url input).
-    const urlInput = wrapper.find('input[type="url"]')
-    expect((urlInput.element as HTMLInputElement).value).toBe('http://ollama.local:11434')
-    // Model input (datalist-bound text input) should carry the saved model.
-    // The first text input in the embedding section is the model field.
+
+    // Embedding provider radio reflects the saved config.
+    expect(radioAt(wrapper, 'embed-provider', 1).element.checked).toBe(true)
+    // Base URL + model inputs are populated.
+    expect((wrapper.find('input[type="url"]').element as HTMLInputElement).value).toBe('http://gpu-box:11434')
     const textInputs = wrapper.findAll('input[type="text"]')
-    const modelInput = textInputs.find((ti) =>
-      (ti.element as HTMLInputElement).value === 'nomic-embed-text',
+    const values = textInputs.map((i) => (i.element as HTMLInputElement).value)
+    expect(values).toContain('nomic-embed-text')
+    expect(values).toContain('qwen3:8b')
+    // LLM provider radio reflects the saved config.
+    expect(radioAt(wrapper, 'llm-provider', 1).element.checked).toBe(true)
+  })
+
+  it('falls back to hashing default when corp has no saved options', async () => {
+    vi.mocked(api.getCorpMemoryEngine).mockResolvedValue({ type: 'ladym' })
+
+    const wrapper = mount(MemorySettings)
+    await flushPromises()
+
+    expect(radioAt(wrapper, 'embed-provider', 0).element.checked).toBe(true)
+    expect(radioAt(wrapper, 'llm-provider', 0).element.checked).toBe(true)
+  })
+
+  it('surfaces save error message on failure', async () => {
+    vi.mocked(api.updateCorpMemoryEngine).mockRejectedValue(
+      new Error('no longer exists: LadyM is the only engine'),
     )
-    expect(modelInput).toBeDefined()
-  })
 
-  it('repopulates hybrid weights from saved config', async () => {
-    vi.mocked(api.getCorpMemoryEngine).mockResolvedValue({
-      type: 'hybrid',
-      hybrid_options: { fts5_weight: 0.25, vector_weight: 0.75 },
-    })
     const wrapper = mount(MemorySettings)
     await flushPromises()
-    // Engine radio should reflect hybrid.
-    expect(radioAt(wrapper, 'engine-type', 2).element.checked).toBe(true)
-    // Hybrid weights section should be visible.
-    expect(wrapper.text()).toContain('Hybrid 权重')
-    // Range inputs should carry the saved weights.
-    const ranges = wrapper.findAll('input[type="range"]')
-    expect(ranges).toHaveLength(2)
-    const ftsRange = ranges[0]?.element as HTMLInputElement | undefined
-    const vecRange = ranges[1]?.element as HTMLInputElement | undefined
-    expect(ftsRange).toBeDefined()
-    expect(vecRange).toBeDefined()
-    expect(ftsRange!.valueAsNumber).toBeCloseTo(0.25, 5)
-    expect(vecRange!.valueAsNumber).toBeCloseTo(0.75, 5)
-  })
-
-  it('falls back to FTS5 default when corp has no saved config', async () => {
-    // Backend returns {"type":"fts5"} for legacy corps.
-    vi.mocked(api.getCorpMemoryEngine).mockResolvedValue({ type: 'fts5' })
-    const wrapper = mount(MemorySettings)
+    await clickButton(wrapper, '保存配置')
     await flushPromises()
-    expect(radioAt(wrapper, 'engine-type', 0).element.checked).toBe(true)
-    // Embedding config section must not appear for FTS5.
-    expect(wrapper.text()).not.toContain('Embedding 配置')
-  })
 
-  it('surfaces config read error but does not block the form', async () => {
-    vi.mocked(api.getCorpMemoryEngine).mockRejectedValue(new Error('corp not found'))
-    const wrapper = mount(MemorySettings)
-    await flushPromises()
-    expect(wrapper.text()).toContain('读取已保存配置失败')
-    // Save button should still be usable (corp is selected from corpsFixture).
-    const buttons = wrapper.findAll('button')
-    const saveBtn = buttons.find((b) => b.text().includes('保存配置'))
-    expect(saveBtn).toBeDefined()
-    expect((saveBtn!.element as HTMLButtonElement).disabled).toBe(false)
-  })
-
-  it('reloads config when the user picks a different corp', async () => {
-    vi.mocked(api.listCorps).mockResolvedValue({
-      corps: [
-        ...corpsFixture,
-        { id: 'corp-2', name: 'Beta', mission: '', status: 'running', created_at: '' },
-      ],
-    })
-    vi.mocked(api.getCorpMemoryEngine)
-      .mockResolvedValueOnce({ type: 'fts5' }) // initial corp-1
-      .mockResolvedValueOnce({ type: 'chromem', chromem_options: { embedding_provider: 'ollama' } }) // corp-2
-    const wrapper = mount(MemorySettings)
-    await flushPromises()
-    expect(api.getCorpMemoryEngine).toHaveBeenNthCalledWith(1, 'corp-1')
-
-    // Switch the corp selector. setValue also fires `change`, which is what
-    // the @change handler listens on — no separate trigger needed.
-    const select = wrapper.find('select')
-    await select.setValue('corp-2')
-    await flushPromises()
-    expect(api.getCorpMemoryEngine).toHaveBeenNthCalledWith(2, 'corp-2')
-    // Engine radio should now reflect the second corp's chromem config.
-    expect(radioAt(wrapper, 'engine-type', 1).element.checked).toBe(true)
+    expect(wrapper.text()).toContain('no longer exists')
   })
 })

@@ -134,7 +134,7 @@ func (im *InnerMonologue) buildPrompt(input *MonologueInput) string {
 	}
 
 	// Sender info
-	sb.WriteString(fmt.Sprintf("\n=== 发送者画像 ===\n"))
+	sb.WriteString("\n=== 发送者画像 ===\n")
 	sb.WriteString(fmt.Sprintf("姓名: %s, 角色: %s\n", input.SenderName, input.SenderRole))
 	sb.WriteString(fmt.Sprintf("与你的关系强度: %.2f\n", input.GraphScore))
 
@@ -161,7 +161,7 @@ func (im *InnerMonologue) buildPrompt(input *MonologueInput) string {
 		input.Message.Content))
 
 	// Self-identity
-	sb.WriteString(fmt.Sprintf("\n=== 你的身份 ===\n"))
+	sb.WriteString("\n=== 你的身份 ===\n")
 	sb.WriteString(fmt.Sprintf("你是 %s, %s", input.Agent.Name, input.Agent.Role))
 	if input.Agent.Personality.Persona != "" {
 		sb.WriteString(fmt.Sprintf(", 人设: %s", input.Agent.Personality.Persona))
@@ -235,11 +235,8 @@ func parseMonologueResult(text string) (*MonologueResult, error) {
 	}
 	if len(contentParts) > 0 {
 		merged.Content = strings.Join(contentParts, "\n\n")
-		// If we have REPLY content, the action should be REPLY
-		// even if the last block was SILENCE (edge case: partial correction)
-		if merged.Action == "SILENCE" && len(contentParts) > 0 {
-			merged.Action = last.Action // respect final decision
-		}
+		// The last block's action wins even when earlier blocks contain
+		// REPLY content: a trailing SILENCE is the model correcting itself.
 	}
 	return merged, nil
 }

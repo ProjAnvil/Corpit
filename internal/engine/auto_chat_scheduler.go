@@ -880,10 +880,14 @@ func (s *AutoChatScheduler) postReplyMemoryUpdate(ctx context.Context, agentID s
 		_ = s.socialGraph.RecordInteraction(ctx, agentID, msg.SenderID, "REPLIED_TO")
 	}
 
-	// Store episodic memory
+	// Store episodic memory with cross-chat attribution (PROD task A P1):
+	// chat/speaker tags ride the Tags channel into both the authoritative row
+	// and LadyM's tag set, so recall can distinguish which conversation and
+	// which speaker the episode came from.
 	if s.memManager != nil {
 		content := fmt.Sprintf("%s said: %s\nI replied: %s", msg.SenderID, msg.Content, reply)
-		_, _ = s.memManager.Store(ctx, agentID, memory.ScopeAgent, "episodic", content, 0.6, nil)
+		tags := []string{memory.TagPrefixChat + msg.RoomID, memory.TagPrefixSpeaker + msg.SenderID}
+		_, _ = s.memManager.Store(ctx, agentID, memory.ScopeAgent, "episodic", content, 0.6, tags)
 
 		// Trigger distillation every 20 episodic memories.
 		// Counter increment is mutex-guarded (see incEpisodicCounter); the
@@ -1321,7 +1325,7 @@ func (s *AutoChatScheduler) getSenderInfo(ctx context.Context, senderID string) 
 	if rt, ok := s.registry.Get(senderID); ok {
 		return rt.Profile.Name, rt.Profile.Role
 	}
-	if senderID == "human" || senderID == "system" {
+	if IsHumanSender(senderID) || senderID == "system" {
 		return senderID, senderID
 	}
 	return senderID, "unknown"

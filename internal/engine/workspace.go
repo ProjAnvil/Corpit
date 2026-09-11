@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ProjAnvil/Corpit/internal/config"
 )
 
 // WorkspaceManager manages agent workspace directories.
@@ -124,6 +126,86 @@ func (wm *WorkspaceManager) GetCorpWorkspacePath(corpName string) string {
 // EnsureCorpWorkspace creates the shared workspace directory for a corp.
 func (wm *WorkspaceManager) EnsureCorpWorkspace(corpName string) error {
 	return os.MkdirAll(wm.GetCorpWorkspacePath(corpName), 0o755)
+}
+
+// ResolveWorkingDir resolves the working directory (CWD) for an agent under
+// workspace_scope rules: agentScope overrides corpScope; "" and "corp" mean
+// the corp-wide shared workspace (the pre-scope behaviour). Any other value
+// must be a relative subpath of the corp workspace ("src" →
+// {corp}/workspace/src) and is validated by resolveWithin — absolute paths,
+// ".." elements and symlink escapes are hard errors so a bad value fails the
+// agent boot instead of silently widening (or escaping) the sandbox. On
+// success the resolved directory is created.
+func (wm *WorkspaceManager) ResolveWorkingDir(corpName, corpScope, agentScope string) (string, error) {
+	corpRoot := wm.GetCorpWorkspacePath(corpName)
+	scope := strings.TrimSpace(agentScope)
+	if scope == "" {
+		scope = strings.TrimSpace(corpScope)
+	}
+	if scope == "" || scope == config.WorkspaceScopeCorp {
+		return corpRoot, nil
+	}
+	return resolveWithin(corpRoot, scope)
+}
+
+// resolveWithin returns sub resolved against root, guaranteeing the result
+// stays inside root even across symlinks, and creates it. It rejects
+// absolute subpaths, "~"-prefixed values and any ".." path element.
+func resolveWithin(root, sub string) (string, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve corp workspace root: %w", err)
+	}
+	// Both root and target must live in symlink-resolved space, otherwise a
+	// half-existing path (e.g. /var/... vs /private/var/... on macOS) makes
+	// the prefix check below compare apples to oranges.
+	realRoot, err := realPath(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve corp workspace root %s: %w", absRoot, err)
+	}
+
+	if filepath.IsAbs(sub) {
+		return "", fmt.Errorf("workspace_scope %q must be a relative path under the corp workspace", sub)
+	}
+	if strings.HasPrefix(sub, "~") {
+		return "", fmt.Errorf("workspace_scope %q must not start with \"~\"", sub)
+	}
+	for _, el := range strings.Split(filepath.ToSlash(sub), "/") {
+		if el == ".." {
+			return "", fmt.Errorf("workspace_scope %q must not contain \"..\"", sub)
+		}
+	}
+	target, err := realPath(filepath.Join(realRoot, sub))
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace_scope %q: %w", sub, err)
+	}
+	if target != realRoot && !strings.HasPrefix(target, realRoot+string(filepath.Separator)) {
+		return "", fmt.Errorf("workspace_scope %q escapes the corp workspace", sub)
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return "", fmt.Errorf("create working dir %s: %w", target, err)
+	}
+	return target, nil
+}
+
+// realPath resolves symlinks on the deepest existing ancestor of p and
+// re-attaches the not-yet-existing tail, so a path that doesn't exist yet
+// still gets a symlink-resolved prefix.
+func realPath(p string) (string, error) {
+	tail := ""
+	for {
+		if rp, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(rp, tail), nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return "", fmt.Errorf("no existing ancestor of %s can be resolved", p)
+		}
+		tail = filepath.Join(filepath.Base(p), tail)
+		p = parent
+	}
 }
 
 func parseSkillFile(path string) (SkillFile, error) {

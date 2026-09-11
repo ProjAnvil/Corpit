@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -187,6 +188,15 @@ type AgentConfig struct {
 	ToolMode             string            `json:"tool_mode"             yaml:"tool_mode"`
 	DisabledBuiltinTools []string          `json:"disabled_builtin_tools" yaml:"disabled_builtin_tools"`
 	PermissionMode       string            `json:"permission_mode"        yaml:"permission_mode"`
+	// WorkspaceScope narrows this agent's working directory (CWD) to a
+	// subpath of the corp workspace, e.g. "src" pins the agent to
+	// <corp>/workspace/src. The empty string and "corp" keep the default
+	// corp-wide shared workspace. An agent-level value overrides the
+	// corp-level default (CorpWorkspaceConfig.Scope). Resolution rejects
+	// absolute paths, ".." elements and symlink escapes (see
+	// WorkspaceManager.ResolveWorkingDir) — an invalid value fails agent
+	// boot rather than silently widening access.
+	WorkspaceScope string `json:"workspace_scope"     yaml:"workspace_scope"`
 	// Aliases are optional @mention aliases for this agent (DSN_31 §3.5.2).
 	// Each entry is matched case-insensitively and must be unique across
 	// the corp to fire. Omit for the default (no aliases).
@@ -196,6 +206,37 @@ type AgentConfig struct {
 type PersonalityConfig struct {
 	Persona     string `json:"persona"      yaml:"persona"`
 	Temperament string `json:"temperament"  yaml:"temperament"`
+}
+
+// WorkspaceScopeCorp is the workspace_scope value meaning "the whole corp
+// shared workspace" — the behaviour every Corpit version before
+// workspace_scope existed. Together with "" it forms the default.
+const WorkspaceScopeCorp = "corp"
+
+// CorpWorkspaceConfig is the corp-level workspace configuration persisted
+// in repository.Corp.Config under the "workspace" JSON key:
+//
+//	{
+//	  "memory_engine": { ... },
+//	  "workspace": { "scope": "src" }
+//	}
+//
+// Scope is the default working-directory scope for every agent in the corp;
+// an agent's own workspace_scope overrides it per agent.
+type CorpWorkspaceConfig struct {
+	Scope string `json:"scope,omitempty"`
+}
+
+// ParseCorpWorkspaceConfig extracts the corp-level workspace configuration
+// from a Corp.Config JSON blob. An absent, malformed or empty "workspace"
+// section yields the zero value (scope ""), which ResolveWorkingDir treats
+// as the corp-wide default.
+func ParseCorpWorkspaceConfig(corpConfigJSON string) CorpWorkspaceConfig {
+	var wrapper struct {
+		Workspace CorpWorkspaceConfig `json:"workspace"`
+	}
+	_ = json.Unmarshal([]byte(corpConfigJSON), &wrapper)
+	return wrapper.Workspace
 }
 
 // DefaultConfig returns a Config populated with sensible defaults.

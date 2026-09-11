@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -97,10 +98,19 @@ func NewSandboxManager(repo *repository.SandboxPolicyRepo, eventBus *EventBus) *
 	}
 }
 
+// Descriptions InitAgentPolicy stamps on its auto-created zones.
+// AlignSharedZone matches on these to replace only its own output —
+// user-granted zones (DSN_26 ask-and-remember, UI) are never touched.
+const (
+	autoAgentZoneDesc = "agent workspace (auto)"
+	autoCorpZoneDesc  = "corp workspace (auto)"
+)
+
 // InitAgentPolicy loads or creates the default sandbox policy for an agent.
 // Call this during bootAgent to ensure every agent has a sandbox policy.
-// corpWorkspaceDir is the shared corp workspace where agents create projects.
-func (sm *SandboxManager) InitAgentPolicy(ctx context.Context, agentID string, level agent.OrgLevel, workspaceDir, corpWorkspaceDir string) error {
+// sharedWorkspaceDir is the agent's working sandbox — the corp workspace, or
+// a narrowed subpath of it when workspace_scope is configured.
+func (sm *SandboxManager) InitAgentPolicy(ctx context.Context, agentID string, level agent.OrgLevel, workspaceDir, sharedWorkspaceDir string) error {
 	// Check if zones already exist
 	zones, err := sm.repo.ListZonesByAgentID(ctx, agentID)
 	if err != nil {
@@ -118,19 +128,19 @@ func (sm *SandboxManager) InitAgentPolicy(ctx context.Context, agentID string, l
 				ZonePath:    absWS,
 				Permissions: int(ZoneAll),
 				Recursive:   true,
-				Description: "agent workspace (auto)",
+				Description: autoAgentZoneDesc,
 			})
 		}
 
-		// Corp shared workspace (sandbox for projects)
-		if corpWorkspaceDir != "" {
-			absCWS, _ := filepath.Abs(corpWorkspaceDir)
+		// Shared working sandbox (corp workspace or its narrowed scope)
+		if sharedWorkspaceDir != "" {
+			absCWS, _ := filepath.Abs(sharedWorkspaceDir)
 			defaultZones = append(defaultZones, &repository.SandboxZone{
 				AgentID:     agentID,
 				ZonePath:    absCWS,
 				Permissions: int(ZoneAll),
 				Recursive:   true,
-				Description: "corp workspace (auto)",
+				Description: autoCorpZoneDesc,
 			})
 		}
 
@@ -154,6 +164,56 @@ func (sm *SandboxManager) InitAgentPolicy(ctx context.Context, agentID string, l
 	}
 
 	// Warm cache
+	sm.loadCache(ctx, agentID)
+	return nil
+}
+
+// AlignSharedZone reconciles an existing agent's auto-created corp-root zone
+// with a narrowed workspace_scope: when the agent's working dir is a subpath
+// of the corp workspace, the auto zone on the corp root is swapped for one on
+// the narrowed dir. This matters for agents booted before workspace_scope
+// existed (InitAgentPolicy only writes defaults when no zones exist — without
+// this swap a stale corp-root ZoneAll would silently undo the narrowing).
+// Only zones InitAgentPolicy itself created are replaced; zones the user
+// granted via the DSN_26 ask-and-remember loop or the UI are left untouched.
+// No-op when workingDir is the corp root (default scope).
+func (sm *SandboxManager) AlignSharedZone(ctx context.Context, agentID, corpRoot, workingDir string) error {
+	if workingDir == "" || corpRoot == "" {
+		return nil
+	}
+	absRoot, _ := filepath.Abs(corpRoot)
+	absWork, _ := filepath.Abs(workingDir)
+	if absWork == absRoot {
+		return nil
+	}
+
+	zones, err := sm.repo.ListZonesByAgentID(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	hasWorkZone := false
+	for _, z := range zones {
+		if z.ZonePath == absWork {
+			hasWorkZone = true
+			continue
+		}
+		if z.ZonePath == absRoot && z.Description == autoCorpZoneDesc {
+			if err := sm.repo.DeleteZone(ctx, z.ID); err != nil {
+				return fmt.Errorf("remove stale corp-root zone: %w", err)
+			}
+		}
+	}
+	if !hasWorkZone {
+		if err := sm.repo.CreateZone(ctx, &repository.SandboxZone{
+			AgentID:     agentID,
+			ZonePath:    absWork,
+			Permissions: int(ZoneAll),
+			Recursive:   true,
+			Description: autoCorpZoneDesc,
+		}); err != nil {
+			return fmt.Errorf("create scoped corp zone: %w", err)
+		}
+	}
 	sm.loadCache(ctx, agentID)
 	return nil
 }

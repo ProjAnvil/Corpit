@@ -756,11 +756,12 @@ func (h *Handler) SendMessage(c fiber.Ctx) error {
 // ---------------------------------------------------------------------------
 
 type createTaskReq struct {
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	CreatedBy   string `json:"created_by"`
-	Priority    int    `json:"priority"`
-	RoomID      string `json:"room_id"`
+	Title             string   `json:"title"`
+	Description       string   `json:"description"`
+	CreatedBy         string   `json:"created_by"`
+	Priority          int      `json:"priority"`
+	RoomID            string   `json:"room_id"`
+	ExpectedArtifacts []string `json:"expected_artifacts"`
 }
 
 // CreateTask creates a new task bound to a room context.
@@ -773,7 +774,7 @@ func (h *Handler) CreateTask(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "task requires a room context (room_id)")
 	}
 	ctx := c.Context()
-	t, err := h.eng.TaskManager.CreateTask(ctx, req.Title, req.Description, req.CreatedBy, req.Priority, req.RoomID)
+	t, err := h.eng.TaskManager.CreateTaskWithArtifacts(ctx, req.Title, req.Description, req.CreatedBy, req.Priority, req.RoomID, req.ExpectedArtifacts)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}

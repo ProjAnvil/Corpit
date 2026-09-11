@@ -166,6 +166,11 @@ type Engine struct {
 	corpID      string
 	corpName    string
 	corpMission string
+	// corpWorkspaceScope is the corp-level workspace_scope default parsed
+	// from Corp.Config ("workspace": {"scope": ...}); per-agent
+	// AgentConfig.WorkspaceScope overrides it. Empty = corp-wide shared
+	// workspace (pre-scope behaviour).
+	corpWorkspaceScope string
 	// status atomic.Value stores EngineStatus; concurrency-safe.
 	// 与 agent.Runtime.status 同模式（atomic.Value + string enum）。
 	// 零值未 Store 前 Load 会 panic，NewEngine 必须在 return 前 Store 一次。
@@ -297,6 +302,7 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.corpID = corp.ID
 	e.corpName = corp.Name
 	e.corpMission = corp.Mission
+	e.corpWorkspaceScope = config.ParseCorpWorkspaceConfig(corp.Config).Scope
 
 	// DSN_38: LadyM is the sole memory engine. Rebuild it from the corp's
 	// persisted config on every boot — an empty config means LadyM defaults
@@ -546,6 +552,20 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		builder.WithDynamicPersonality(offsets)
 	}
 
+	// Resolve the agent's working directory (sandbox CWD) under
+	// workspace_scope rules BEFORE the prompt is built — the workspace
+	// contract layer needs it. Agent-level AgentConfig.WorkspaceScope
+	// overrides the corp-level default (Corp.Config "workspace.scope"), and
+	// any value other than ""/"corp" narrows the CWD to a validated subpath
+	// of the corp workspace (e.g. "src" → {corp}/workspace/src). Resolution
+	// is escape-safe — absolute paths, ".." elements and symlink escapes
+	// return an error and fail the boot instead of silently widening.
+	workingDir, err := e.WorkspaceManager.ResolveWorkingDir(e.corpName, e.corpWorkspaceScope, agentCfg.WorkspaceScope)
+	if err != nil {
+		return fmt.Errorf("resolve workspace_scope: %w", err)
+	}
+	corpRoot := e.WorkspaceManager.GetCorpWorkspacePath(e.corpName)
+
 	// Resolve the agent's DSN_26 permission tier once and reuse it for both
 	// the system prompt (PROD P2-1) and the SandboxEnforcer below. Resolving
 	// here (rather than only in the sandbox branch) keeps a single source of
@@ -553,13 +573,33 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	permissionTier := config.ResolvePermissionMode(agentCfg.PermissionMode)
 	builder.WithPermissionTier(permissionTier)
 
+	// Workspace contract (harness ①): state filesystem boundaries in the
+	// system prompt so the agent cooperates with the sandbox instead of
+	// discovering it by collision. The hook layer enforces the same rules
+	// mechanically.
+	privateOutput := ""
+	if agentRec.WorkspaceDir != "" {
+		privateOutput = filepath.Join(agentRec.WorkspaceDir, "output")
+	}
+	builder.WithWorkspaceContract(agent.WorkspaceContract{
+		ScopeDir:   workingDir,
+		PrivateDir: privateOutput,
+		Narrowed:   workingDir != corpRoot,
+	})
+
 	systemPrompt := builder.Build()
 
 	// Initialize sandbox policy for this agent (creates defaults if missing)
 	if e.SandboxManager != nil {
-		corpWorkspaceDir := e.WorkspaceManager.GetCorpWorkspacePath(e.corpName)
-		if err := e.SandboxManager.InitAgentPolicy(ctx, agentRec.ID, agent.OrgLevel(agentRec.Level), agentRec.WorkspaceDir, corpWorkspaceDir); err != nil {
+		if err := e.SandboxManager.InitAgentPolicy(ctx, agentRec.ID, agent.OrgLevel(agentRec.Level), agentRec.WorkspaceDir, workingDir); err != nil {
 			e.logger.Warn("failed to init sandbox policy", "agent", agentRec.Name, "error", err)
+		}
+		// For agents whose zones predate workspace_scope, swap the
+		// auto-created corp-root zone for the narrowed dir so a stale
+		// corp-root ZoneAll cannot silently undo the narrowing. Zones the
+		// user granted (ask-and-remember, UI) are preserved.
+		if err := e.SandboxManager.AlignSharedZone(ctx, agentRec.ID, corpRoot, workingDir); err != nil {
+			e.logger.Warn("failed to align shared zone with workspace_scope", "agent", agentRec.Name, "error", err)
 		}
 	}
 
@@ -587,11 +627,8 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		maxTurns = 10
 	}
 
-	// Use corp workspace as the agent's working directory (sandbox)
-	workingDir := e.WorkspaceManager.GetCorpWorkspacePath(e.corpName)
-	if workingDir == "" {
-		workingDir = agentRec.WorkspaceDir
-	}
+	// workingDir was resolved above under workspace_scope rules (agent
+	// override > corp default > corp-wide shared workspace).
 
 	// Merge permission-derived disabled built-in tools with explicit config.
 	disabledBuiltins := e.computeDisabledBuiltins(agentRec.ID, agentCfg.DisabledBuiltinTools)
@@ -665,6 +702,24 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 			e.SandboxManager, agentRec.ID, workingDir, e.AuditLogger, readMode,
 			e.ToolApproval, agentRec.Name, permissionTier,
 		)
+	}
+
+	// Harness ②③ wiring (see harness.go): the Stop hook gates completion
+	// claims on expected task artifacts existing on disk; the PostToolUse
+	// hook audits where Write/Edit mutations land; the PreCompact hook
+	// re-injects boundary constraints so they survive compaction. These run
+	// regardless of EnableSandboxEnforcement — they are observation and
+	// acceptance, not sandbox enforcement.
+	agentID := agentRec.ID
+	scopeDir := workingDir
+	opts.StopValidator = func(ctx context.Context) string {
+		return e.ValidateTaskArtifacts(ctx, agentID, scopeDir)
+	}
+	opts.PostToolObserver = func(ctx context.Context, toolName string, toolInput map[string]any, _ any) {
+		e.ObserveToolLanding(ctx, agentID, toolName, toolInput, scopeDir)
+	}
+	opts.CompactContextProvider = func(_ context.Context) string {
+		return e.WorkspaceConstraintText(scopeDir, privateOutput)
 	}
 
 	// Resolve the concrete registry provider name + partner for this agent.

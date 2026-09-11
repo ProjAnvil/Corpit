@@ -30,6 +30,7 @@ var migrations = []Migration{
 	{Version: 14, SQL: ddlCorpV13},                   // skills registry (DSN_24/DSN_33)
 	{Version: 15, SQL: ddlMemoriesFTSTrigramRebuild}, // DSN_37: trigram tokenizer rebuild
 	{Version: 16, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
+	{Version: 17, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -55,6 +56,7 @@ var corpMigrations = []Migration{
 	{Version: 13, SQL: ddlCorpV13},                   // skills registry (DSN_24/DSN_33)
 	{Version: 14, SQL: ddlMemoriesFTSTrigramRebuild}, // DSN_37: trigram tokenizer rebuild
 	{Version: 15, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
+	{Version: 16, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -837,6 +839,14 @@ const ddlCorpV14 = `
 -- langchain partner used when agents boot without an explicit provider.
 ALTER TABLE scheduler_configs ADD COLUMN agent_backend TEXT NOT NULL DEFAULT 'claude_sdk';
 ALTER TABLE scheduler_configs ADD COLUMN langchain_partner TEXT NOT NULL DEFAULT 'anthropic';
+`
+
+// ddlCorpV15 adds expected_artifacts to tasks — the deliverable paths a
+// task must produce, checked by the Stop-hook artifact validator when the
+// agent claims completion (harness ②: 不信自述，信文件系统). Stored as a
+// JSON array of paths relative to the agent's working scope.
+const ddlCorpV15 = `
+ALTER TABLE tasks ADD COLUMN expected_artifacts TEXT NOT NULL DEFAULT '[]';
 `
 
 // ddlMemoriesFTSTrigramRebuild rebuilds the memories_fts virtual table with

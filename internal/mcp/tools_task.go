@@ -18,6 +18,11 @@ func (s *Server) registerTaskTools() {
 				"description": map[string]any{"type": "string", "description": "Task description"},
 				"priority":    map[string]any{"type": "number", "description": "Priority 1-5 (1=highest, default 3)"},
 				"room_id":     map[string]any{"type": "string", "description": "Optional room context. Defaults to the agent's current room."},
+				"expected_artifacts": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Deliverable file paths (relative to the working directory) the task must produce before completion is accepted. The system verifies these files exist when the assignee claims completion — missing files block the completion claim.",
+				},
 			},
 			"required": []string{"title"},
 		},
@@ -27,6 +32,14 @@ func (s *Server) registerTaskTools() {
 		priority := 3
 		if p, ok := args["priority"].(float64); ok && p > 0 {
 			priority = int(p)
+		}
+		var expectedArtifacts []string
+		if raw, ok := args["expected_artifacts"].([]any); ok {
+			for _, item := range raw {
+				if p, ok := item.(string); ok && p != "" {
+					expectedArtifacts = append(expectedArtifacts, p)
+				}
+			}
 		}
 
 		if s.engine.TaskManager == nil {
@@ -40,16 +53,20 @@ func (s *Server) registerTaskTools() {
 			return nil, fmt.Errorf("task requires a room context: %w", err)
 		}
 
-		task, err := s.engine.TaskManager.CreateTask(ctx, title, desc, sess.AgentID, priority, roomID)
+		task, err := s.engine.TaskManager.CreateTaskWithArtifacts(ctx, title, desc, sess.AgentID, priority, roomID, expectedArtifacts)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{
+		resp := map[string]any{
 			"task_id": task.ID,
 			"title":   title,
 			"room_id": task.RoomID,
 			"status":  string(task.Status),
-		}, nil
+		}
+		if len(task.ExpectedArtifacts) > 0 {
+			resp["expected_artifacts"] = task.ExpectedArtifacts
+		}
+		return resp, nil
 	})
 
 	s.tools.Register(ToolSchema{

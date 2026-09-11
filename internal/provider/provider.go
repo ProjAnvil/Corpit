@@ -78,7 +78,38 @@ type QueryOptions struct {
 	// implemented by the engine layer; the provider depends only on this
 	// abstraction (dependency inversion per DSN_9).
 	SandboxEnforcer ToolSandboxEnforcer
+
+	// StopValidator, when non-nil, is invoked on the CLI Stop hook — the
+	// moment the agent finishes its reply. Returning a non-empty reason
+	// blocks the stop and feeds the reason back to the agent so it
+	// continues working (harness ②: completion is accepted only when
+	// expected task artifacts actually exist on disk).
+	StopValidator StopValidatorFunc
+
+	// PostToolObserver, when non-nil, is invoked after each Write/Edit
+	// tool call completes. It is observation-only — return values are
+	// ignored and it can never block a tool call (harness ③: audit where
+	// file mutations actually land, in-scope or not).
+	PostToolObserver PostToolObserverFunc
+
+	// CompactContextProvider, when non-nil, supplies constraint text that
+	// is re-injected as additional context when the CLI compacts the
+	// conversation (harness ③: keep boundary rules alive across compaction
+	// instead of trusting them to survive summarization).
+	CompactContextProvider CompactContextProviderFunc
 }
+
+// StopValidatorFunc returns a non-empty block reason when the agent's stop
+// must be rejected (the reason is shown to the agent as why it must
+// continue), or "" to allow the stop.
+type StopValidatorFunc func(ctx context.Context) string
+
+// PostToolObserverFunc observes a completed tool call. Errors are ignored.
+type PostToolObserverFunc func(ctx context.Context, toolName string, toolInput map[string]any, toolResponse any)
+
+// CompactContextProviderFunc returns additional context injected into the
+// compaction prompt. Empty string means nothing to inject.
+type CompactContextProviderFunc func(ctx context.Context) string
 
 // ToolSandboxEnforcer evaluates a Claude built-in tool invocation against an
 // agent's sandbox policy.

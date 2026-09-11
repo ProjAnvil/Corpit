@@ -16,6 +16,24 @@ type PromptBuilder struct {
 	corpMission    string
 	toolPrefix     string // e.g. "mcp__corp__" — prepended to tool names in guidelines
 	permissionTier string // DSN_26 tier: "restricted" | "open" | "supervised"
+	workspace      *WorkspaceContract
+}
+
+// WorkspaceContract states the agent's filesystem boundaries as ground
+// truth in the system prompt (harness layer ①: the prompt half of
+// "prompt 指引 + hook 兜底"). The mechanical backstop is the PreToolUse
+// sandbox enforcer; this layer tells the agent where work belongs so it
+// cooperates instead of discovering the wall by collision.
+type WorkspaceContract struct {
+	// ScopeDir is the agent's working directory (CWD) — the corp
+	// workspace, or a narrowed subpath under workspace_scope.
+	ScopeDir string
+	// PrivateDir is the agent's personal scratch directory
+	// ({agent workspace}/output) for drafts and intermediates.
+	PrivateDir string
+	// Narrowed reports whether ScopeDir is stricter than the corp-wide
+	// shared workspace (workspace_scope configured).
+	Narrowed bool
 }
 
 // SkillContent holds parsed skill file content for injection.
@@ -92,6 +110,15 @@ func (b *PromptBuilder) WithPermissionTier(tier string) *PromptBuilder {
 	return b
 }
 
+// WithWorkspaceContract injects the agent's filesystem boundary contract
+// (working scope + private scratch dir). Nil fields are omitted; a nil
+// contract produces no layer.
+func (b *PromptBuilder) WithWorkspaceContract(c WorkspaceContract) *PromptBuilder {
+	cc := c
+	b.workspace = &cc
+	return b
+}
+
 // Build assembles the five-layer system prompt.
 func (b *PromptBuilder) Build() string {
 	var sb strings.Builder
@@ -125,6 +152,14 @@ func (b *PromptBuilder) Build() string {
 	// hallucinate permission requests.
 	if permLayer := b.buildPermissionLayer(); permLayer != "" {
 		sb.WriteString(permLayer)
+		sb.WriteString("\n\n")
+	}
+
+	// Layer 4.7: Workspace contract — filesystem boundaries as ground truth.
+	// The sandbox enforcer mechanically enforces these rules; this layer
+	// states them so the agent works with the boundary, not against it.
+	if wsLayer := b.buildWorkspaceLayer(); wsLayer != "" {
+		sb.WriteString(wsLayer)
 		sb.WriteString("\n\n")
 	}
 
@@ -254,6 +289,28 @@ func (b *PromptBuilder) buildPermissionLayer() string {
 	default:
 		return ""
 	}
+}
+
+// buildWorkspaceLayer renders the filesystem boundary contract. Written in
+// Chinese to match the permission layer's language and the target users.
+func (b *PromptBuilder) buildWorkspaceLayer() string {
+	if b.workspace == nil || b.workspace.ScopeDir == "" {
+		return ""
+	}
+	w := b.workspace
+	var sb strings.Builder
+	sb.WriteString("# 工作范围契约\n\n")
+	sb.WriteString(fmt.Sprintf("你的工作目录（CWD）是 **%s**。", w.ScopeDir))
+	if w.Narrowed {
+		sb.WriteString("该范围由系统按 workspace_scope 配置收紧——只在此目录内开展工作。")
+	}
+	sb.WriteString("\n\n")
+	sb.WriteString("1. **交付物**（任务成果、给同事看的文件）直接写在工作目录内，同事才能看到。\n")
+	if w.PrivateDir != "" {
+		sb.WriteString(fmt.Sprintf("2. **草稿与中间产物**写进你的私有目录 **%s**，不要弄脏共享区。\n", w.PrivateDir))
+	}
+	sb.WriteString("3. 工作目录之外的读写会被沙箱拦截或触发人工审批——不要尝试，也不要在回复中编造文件操作。\n")
+	return sb.String()
 }
 
 // tn returns the prefixed tool name for use in the guidelines prompt.

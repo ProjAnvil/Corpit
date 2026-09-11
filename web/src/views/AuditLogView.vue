@@ -2,7 +2,7 @@
 import { ref, onMounted, computed } from 'vue'
 import { listLogs, type AuditLogFilters } from '@/api/client'
 import type { AuditLog } from '@/types'
-import { FileText, Filter, RefreshCw, Clock, User, Zap } from 'lucide-vue-next'
+import { FileText, Filter, RefreshCw, Clock, User, Zap, ShieldAlert, CheckCircle2 } from 'lucide-vue-next'
 
 const logs = ref<AuditLog[]>([])
 const loading = ref(false)
@@ -34,12 +34,63 @@ function formatTime(ts: string) {
   return new Date(ts).toLocaleString('zh-CN')
 }
 
-function actionBadge(action: string) {
+interface LandingDetail { tool?: string; path?: string; in_scope?: boolean; scope?: string }
+interface ArtifactDetail { title?: string; missing?: string[]; artifacts?: string[] }
+
+function asRecord(detail: unknown): Record<string, unknown> {
+  return detail && typeof detail === 'object' ? (detail as Record<string, unknown>) : {}
+}
+
+// harness ③② 汇总：落点观察 / 范围外落点 / 验收拦截 / 验收通过
+const harnessSummary = computed(() => {
+  let landing = 0
+  let outOfScope = 0
+  let rejected = 0
+  let accepted = 0
+  for (const l of logs.value) {
+    if (l.action === 'tool.landing') {
+      landing++
+      if ((asRecord(l.detail) as LandingDetail).in_scope === false) outOfScope++
+    } else if (l.action === 'task.artifact_missing') {
+      rejected++
+    } else if (l.action === 'task.artifact_verified') {
+      accepted++
+    }
+  }
+  return { landing, outOfScope, rejected, accepted }
+})
+
+function actionBadge(log: AuditLog) {
+  const action = log.action
+  if (action === 'tool.landing') {
+    return (asRecord(log.detail) as LandingDetail).in_scope === false ? 'badge-error' : 'badge-info'
+  }
+  if (action === 'task.artifact_missing') return 'badge-error'
+  if (action === 'task.artifact_verified') return 'badge-success'
   if (action.startsWith('task.')) return 'badge-info'
   if (action.startsWith('agent.')) return 'badge-warning'
   if (action.startsWith('room.')) return 'badge-success'
   if (action.startsWith('permission.')) return 'badge-error'
   return 'badge-ghost'
+}
+
+// 友好渲染 harness 事件的 detail；其余保持 JSON
+function detailText(log: AuditLog) {
+  const d = asRecord(log.detail)
+  if (log.action === 'tool.landing') {
+    const ld = d as LandingDetail
+    const flag = ld.in_scope === false ? '⚠ 范围外' : '范围内'
+    return `[${ld.tool ?? '?'}] ${ld.path ?? ''} · ${flag}`
+  }
+  if (log.action === 'task.artifact_missing') {
+    const ad = d as ArtifactDetail
+    return `任务《${ad.title ?? '?'}》缺失交付物：${(ad.missing ?? []).join('、')}`
+  }
+  if (log.action === 'task.artifact_verified') {
+    const ad = d as ArtifactDetail
+    return `任务《${ad.title ?? '?'}》交付物齐全：${(ad.artifacts ?? []).join('、')}`
+  }
+  return JSON.stringify(log.detail)
 }
 
 const uniqueActions = computed(() => {
@@ -62,6 +113,26 @@ onMounted(fetchLogs)
       <button class="btn btn-ghost btn-sm" :class="{ 'loading': loading }" @click="fetchLogs">
         <RefreshCw class="w-4 h-4" />
       </button>
+    </div>
+
+    <!-- Harness summary（行为控制层概览） -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+      <div class="stat-like p-3 rounded-lg bg-base-200/50">
+        <div class="text-xs text-base-content/50">落点观察</div>
+        <div class="text-xl font-semibold">{{ harnessSummary.landing }}</div>
+      </div>
+      <div class="p-3 rounded-lg bg-error/10">
+        <div class="text-xs text-error/70">范围外落点</div>
+        <div class="text-xl font-semibold text-error">{{ harnessSummary.outOfScope }}</div>
+      </div>
+      <div class="p-3 rounded-lg bg-error/10">
+        <div class="text-xs text-error/70">验收拦截</div>
+        <div class="text-xl font-semibold text-error">{{ harnessSummary.rejected }}</div>
+      </div>
+      <div class="p-3 rounded-lg bg-success/10">
+        <div class="text-xs text-success/70">验收通过</div>
+        <div class="text-xl font-semibold text-success">{{ harnessSummary.accepted }}</div>
+      </div>
     </div>
 
     <!-- Filters -->
@@ -102,7 +173,9 @@ onMounted(fetchLogs)
       >
         <!-- Icon -->
         <div class="mt-0.5">
-          <Zap v-if="log.action.startsWith('task.')" class="w-4 h-4 text-info" />
+          <ShieldAlert v-if="log.action === 'tool.landing'" class="w-4 h-4" :class="(asRecord(log.detail) as LandingDetail).in_scope === false ? 'text-error' : 'text-info'" />
+          <CheckCircle2 v-else-if="log.action === 'task.artifact_verified'" class="w-4 h-4 text-success" />
+          <Zap v-else-if="log.action.startsWith('task.')" class="w-4 h-4 text-info" />
           <User v-else-if="log.action.startsWith('agent.')" class="w-4 h-4 text-warning" />
           <FileText v-else-if="log.action.startsWith('room.')" class="w-4 h-4 text-success" />
           <div v-else class="w-4 h-4 rounded-full bg-base-content/20" />
@@ -111,11 +184,11 @@ onMounted(fetchLogs)
         <!-- Content -->
         <div class="flex-1 min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="badge badge-sm" :class="actionBadge(log.action)">{{ log.action }}</span>
+            <span class="badge badge-sm" :class="actionBadge(log)">{{ log.action }}</span>
             <span v-if="log.agent_id" class="text-xs text-base-content/50">{{ log.agent_id }}</span>
           </div>
           <p class="text-sm text-base-content/70 mt-1 truncate">
-            {{ JSON.stringify(log.detail) }}
+            {{ detailText(log) }}
           </p>
         </div>
 

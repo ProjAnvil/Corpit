@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -58,6 +59,10 @@ type Task struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	CompletedAt *time.Time
+	// ExpectedArtifacts lists deliverable paths (relative to the assignee's
+	// working scope) that the Stop-hook artifact validator checks before
+	// accepting a completion claim. Empty means the task is not validated.
+	ExpectedArtifacts []string
 }
 
 // TaskRepo provides CRUD for tasks.
@@ -81,11 +86,12 @@ func (r *TaskRepo) Create(ctx context.Context, t *Task) error {
 	if t.Priority == 0 {
 		t.Priority = 3
 	}
+	artifactsJSON := marshalExpectedArtifacts(t.ExpectedArtifacts)
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO tasks (id, parent_id, corp_id, title, description, assigned_to, created_by, status, priority, room_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO tasks (id, parent_id, corp_id, title, description, assigned_to, created_by, status, priority, room_id, expected_artifacts)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, nullStr(t.ParentID), t.CorpID, t.Title, t.Description,
-		nullStr(t.AssignedTo), t.CreatedBy, string(t.Status), t.Priority, nullStr(t.RoomID))
+		nullStr(t.AssignedTo), t.CreatedBy, string(t.Status), t.Priority, nullStr(t.RoomID), artifactsJSON)
 	if err != nil {
 		return fmt.Errorf("insert task: %w", err)
 	}
@@ -225,6 +231,71 @@ func (r *TaskRepo) CountByAssignee(ctx context.Context, agentID string) (int, er
 		return 0, fmt.Errorf("count tasks by assignee: %w", err)
 	}
 	return count, nil
+}
+
+// ListActiveWithArtifacts returns an agent's open tasks that carry
+// expected_artifacts (status created/assigned/in_progress/in_review and a
+// non-empty artifact list). This is the query behind the Stop-hook
+// artifact validator — it deliberately skips completed/cancelled/blocked
+// tasks so a stale artifact list cannot block every future stop.
+func (r *TaskRepo) ListActiveWithArtifacts(ctx context.Context, agentID string) ([]*Task, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, parent_id, corp_id, title, COALESCE(description,''), assigned_to, created_by, status, priority, room_id, created_at, updated_at, completed_at, expected_artifacts
+		 FROM tasks
+		 WHERE assigned_to = ?
+		   AND status IN ('created','assigned','in_progress','in_review')
+		   AND expected_artifacts IS NOT NULL AND expected_artifacts != '[]' AND expected_artifacts != ''
+		 ORDER BY priority ASC, created_at ASC`,
+		agentID)
+	if err != nil {
+		return nil, fmt.Errorf("list tasks with artifacts: %w", err)
+	}
+	defer rows.Close()
+
+	var tasks []*Task
+	for rows.Next() {
+		t := &Task{}
+		var parentID, assignedTo, roomID, artifactsJSON sql.NullString
+		var completedAt sql.NullTime
+		var status string
+		if err := rows.Scan(&t.ID, &parentID, &t.CorpID, &t.Title, &t.Description,
+			&assignedTo, &t.CreatedBy, &status, &t.Priority, &roomID,
+			&t.CreatedAt, &t.UpdatedAt, &completedAt, &artifactsJSON); err != nil {
+			return nil, fmt.Errorf("scan task: %w", err)
+		}
+		t.ParentID = parentID.String
+		t.AssignedTo = assignedTo.String
+		t.RoomID = roomID.String
+		t.Status = TaskStatus(status)
+		if completedAt.Valid {
+			t.CompletedAt = &completedAt.Time
+		}
+		t.ExpectedArtifacts = unmarshalExpectedArtifacts(artifactsJSON.String)
+		tasks = append(tasks, t)
+	}
+	return tasks, rows.Err()
+}
+
+func marshalExpectedArtifacts(paths []string) string {
+	if len(paths) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(paths)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func unmarshalExpectedArtifacts(s string) []string {
+	if s == "" {
+		return nil
+	}
+	var paths []string
+	if err := json.Unmarshal([]byte(s), &paths); err != nil {
+		return nil
+	}
+	return paths
 }
 
 // Delete removes a task.

@@ -43,24 +43,34 @@ func NewTaskManager(
 // room_id before reaching here. The TaskManager never auto-creates a room for
 // a task — that decision belongs to the caller.
 func (tm *TaskManager) CreateTask(ctx context.Context, title, description, createdBy string, priority int, roomID string) (*repository.Task, error) {
+	return tm.CreateTaskWithArtifacts(ctx, title, description, createdBy, priority, roomID, nil)
+}
+
+// CreateTaskWithArtifacts creates a task whose completion is gated on the
+// expected artifacts existing under the assignee's working scope (checked
+// by the Stop-hook artifact validator — harness ②). Artifact paths are
+// relative to the working dir of the agent that will complete the task.
+func (tm *TaskManager) CreateTaskWithArtifacts(ctx context.Context, title, description, createdBy string, priority int, roomID string, expectedArtifacts []string) (*repository.Task, error) {
 	if priority == 0 {
 		priority = 3
 	}
 
 	task := &repository.Task{
-		CorpID:      tm.corpID,
-		Title:       title,
-		Description: description,
-		CreatedBy:   createdBy,
-		Status:      repository.TaskStatusCreated,
-		Priority:    priority,
-		RoomID:      roomID,
+		CorpID:            tm.corpID,
+		Title:             title,
+		Description:       description,
+		CreatedBy:         createdBy,
+		Status:            repository.TaskStatusCreated,
+		Priority:          priority,
+		RoomID:            roomID,
+		ExpectedArtifacts: expectedArtifacts,
 	}
 	if err := tm.taskRepo.Create(ctx, task); err != nil {
 		return nil, fmt.Errorf("create task: %w", err)
 	}
 
-	tm.logger.Info("task created", "id", task.ID, "title", title, "by", createdBy, "room", roomID)
+	tm.logger.Info("task created", "id", task.ID, "title", title, "by", createdBy, "room", roomID,
+		"expected_artifacts", len(expectedArtifacts))
 	tm.eventBus.Publish(Event{
 		Type:   EventTaskCreated,
 		CorpID: tm.corpID,

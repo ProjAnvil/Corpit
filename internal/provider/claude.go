@@ -212,54 +212,129 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 		}
 	}
 
-	// Wire up the PreToolUse sandbox hook (DSN_23, evolved by DSN_26 §6). This
-	// runs before the CLI's permission-mode step, so it blocks dangerous tools
-	// in EVERY mode — including open (BypassPermissions) and restricted
-	// (acceptEdits), which CanUseTool cannot cover (it only mounts under
-	// supervised). A deny reason turns into a permissionDecision "deny" that
-	// the model receives.
-	//
-	// DSN_26 §6.4: the CLI-side hook Timeout must exceed the Ask-loop timeout
-	// (5min) + a buffer, otherwise the CLI kills the hook mid-approval. We set
-	// it to 5min30s across all tiers (restricted/supervised also go through the
-	// Ask loop on out-of-bounds). Spike-2 verified the CLI honors this value.
-	if opts.SandboxEnforcer != nil {
-		enforcer := opts.SandboxEnforcer // capture
-		// hookAskTimeout is the CLI-side hard cap. It must be ≥ the Ask timeout
-		// (5min) + buffer. The internal ctx is shorter so translation overhead
-		// never bumps against the CLI wall.
-		const hookAskTimeout = 5*time.Minute + 30*time.Second
-		claudeOpts.Hooks = map[claude.HookEvent][]claude.HookMatcher{
-			claude.HookEventPreToolUse: {
-				{
-					Matcher: "Bash|Write|Edit|Read",
-					Hooks: []claude.HookCallback{func(input claude.HookInput, _ string, _ claude.HookContext) (claude.HookOutput, error) {
-						// The internal ctx is the Ask-loop budget (5min). The
-						// CLI-side Timeout (hookAskTimeout) is 30s longer so
-						// the hook can finish translating the decision.
-						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-						defer cancel()
-						reason, _ := enforcer.EvaluateTool(ctx, input.ToolName, input.ToolInput)
-						if reason == "" {
-							return claude.HookOutput{}, nil // allow; CLI continues to permission mode
-						}
-						return claude.HookOutput{
-							HookSpecificOutput: map[string]any{
-								"hookEventName":            "PreToolUse",
-								"permissionDecision":       "deny",
-								"permissionDecisionReason": "sandbox: " + reason,
-							},
-						}, nil
-					}},
-					Timeout: hookAskTimeout,
-				},
-			},
-		}
+	// Harness hook wiring. The PreToolUse sandbox hook is the mechanical
+	// backstop (DSN_23, evolved by DSN_26 §6) — it runs before the CLI's
+	// permission-mode step, so it blocks dangerous tools in EVERY mode.
+	// The Stop/PostToolUse/PreCompact hooks form the harness ②③ layer:
+	// Stop validates expected task artifacts before accepting a completion
+	// claim, PostToolUse audits file-mutation landing points, PreCompact
+	// re-injects boundary constraints so they survive compaction.
+	hooks := buildHarnessHooks(opts)
+	if len(hooks) > 0 {
+		claudeOpts.Hooks = hooks
 	}
 
 	return &ClaudeProvider{
 		opts: claudeOpts,
 	}, nil
+}
+
+// buildHarnessHooks assembles the CLI hook map from the QueryOptions
+// callbacks. Each hook is only registered when its callback is set, so
+// providers without engine wiring (tests, spikes) see no hooks at all.
+func buildHarnessHooks(opts *QueryOptions) map[claude.HookEvent][]claude.HookMatcher {
+	hooks := make(map[claude.HookEvent][]claude.HookMatcher)
+
+	// PreToolUse — sandbox enforcement (DSN_23/26). DSN_26 §6.4: the
+	// CLI-side hook Timeout must exceed the Ask-loop timeout (5min) + a
+	// buffer, otherwise the CLI kills the hook mid-approval. Spike-2
+	// verified the CLI honors this value.
+	if opts.SandboxEnforcer != nil {
+		enforcer := opts.SandboxEnforcer // capture
+		const hookAskTimeout = 5*time.Minute + 30*time.Second
+		hooks[claude.HookEventPreToolUse] = []claude.HookMatcher{{
+			Matcher: "Bash|Write|Edit|Read",
+			Hooks: []claude.HookCallback{func(input claude.HookInput, _ string, _ claude.HookContext) (claude.HookOutput, error) {
+				// The internal ctx is the Ask-loop budget (5min). The
+				// CLI-side Timeout (hookAskTimeout) is 30s longer so
+				// the hook can finish translating the decision.
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				defer cancel()
+				reason, _ := enforcer.EvaluateTool(ctx, input.ToolName, input.ToolInput)
+				if reason == "" {
+					return claude.HookOutput{}, nil // allow; CLI continues to permission mode
+				}
+				return claude.HookOutput{
+					HookSpecificOutput: map[string]any{
+						"hookEventName":            "PreToolUse",
+						"permissionDecision":       "deny",
+						"permissionDecisionReason": "sandbox: " + reason,
+					},
+				}, nil
+			}},
+			Timeout: hookAskTimeout,
+		}}
+	}
+
+	// PostToolUse — observe file mutations after they happen (harness ③).
+	// Observation only: never blocks, never feeds errors back to the model;
+	// observer failures are swallowed so auditing cannot break tool flow.
+	if opts.PostToolObserver != nil {
+		observer := opts.PostToolObserver // capture
+		hooks[claude.HookEventPostToolUse] = []claude.HookMatcher{{
+			Matcher: "Write|Edit",
+			Hooks: []claude.HookCallback{func(input claude.HookInput, _ string, _ claude.HookContext) (claude.HookOutput, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				observer(ctx, input.ToolName, input.ToolInput, input.ToolResponse)
+				return claude.HookOutput{SuppressOutput: true}, nil
+			}},
+		}}
+	}
+
+	// Stop — artifact acceptance gate (harness ②). A non-empty reason
+	// blocks the stop and is fed back to the agent as why it must continue.
+	// StopHookActive guards against infinite block loops: the CLI sets it
+	// when this stop already resulted from a Stop-hook block, so we never
+	// block twice in a row for the same validation failure.
+	if opts.StopValidator != nil {
+		validator := opts.StopValidator // capture
+		hooks[claude.HookEventStop] = []claude.HookMatcher{{
+			Hooks: []claude.HookCallback{func(input claude.HookInput, _ string, _ claude.HookContext) (claude.HookOutput, error) {
+				if input.StopHookActive {
+					return claude.HookOutput{}, nil // already continued once; allow this stop
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if reason := validator(ctx); reason != "" {
+					return claude.HookOutput{
+						Decision: "block",
+						Reason:   reason,
+					}, nil
+				}
+				return claude.HookOutput{}, nil
+			}},
+			Timeout: 45 * time.Second,
+		}}
+	}
+
+	// PreCompact — re-inject boundary constraints so the compaction summary
+	// keeps them alive (harness ③). additionalContext is appended to the
+	// compact prompt; if the CLI ignores it, the SystemMessage fallback is
+	// still emitted to the transcript.
+	if opts.CompactContextProvider != nil {
+		provider := opts.CompactContextProvider // capture
+		hooks[claude.HookEventPreCompact] = []claude.HookMatcher{{
+			Hooks: []claude.HookCallback{func(input claude.HookInput, _ string, _ claude.HookContext) (claude.HookOutput, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if extra := provider(ctx); extra != "" {
+					return claude.HookOutput{
+						HookSpecificOutput: map[string]any{
+							"hookEventName":     "PreCompact",
+							"additionalContext": extra,
+						},
+					}, nil
+				}
+				return claude.HookOutput{}, nil
+			}},
+		}}
+	}
+
+	if len(hooks) == 0 {
+		return nil
+	}
+	return hooks
 }
 
 func (p *ClaudeProvider) Name() string        { return "claude" }

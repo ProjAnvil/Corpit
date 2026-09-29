@@ -51,6 +51,9 @@ func TestEvalSuite(t *testing.T) {
 	// ── Build cases and run ──
 
 	cases := BuildCases(evalCfg)
+	// OPC workflow cases (τ-bench style kanban / workfolder / multi-agent
+	// delegation) share the same runner; script=nil = real-LLM mode.
+	cases = append(cases, BuildOPCCases(evalCfg, nil)...)
 	runner := NewRunner(evalCfg, env, cases)
 
 	ctx := context.Background()
@@ -72,4 +75,44 @@ func TestEvalSuite(t *testing.T) {
 	// The suite does not call t.Fatal/t.Error on eval failures — the report
 	// is the primary output.  Eval failures indicate model behaviour gaps,
 	// not code bugs.  Callers inspect the JSON/Markdown report for details.
+}
+
+// TestOPCEvalSuite runs ONLY the OPC workflow cases (τ-bench style kanban /
+// workfolder / multi-agent delegation) against a real provider.  Gated by
+// EVAL_OPC=true in addition to the global EVAL_ENABLED — use it for a
+// focused real-LLM pass without paying for the full v1 suite:
+//
+//	EVAL_OPC=true go test -tags=eval -run TestOPCEvalSuite tests/eval/ -v
+func TestOPCEvalSuite(t *testing.T) {
+	if evalCfg == nil || !evalCfg.Enabled {
+		t.Skip("eval not configured — set EVAL_ENABLED=true in .env to enable")
+	}
+	if os.Getenv("EVAL_OPC") != "true" {
+		t.Skip("OPC-focused suite not requested — set EVAL_OPC=true to enable")
+	}
+	if err := evalCfg.Validate(); err != nil {
+		t.Skipf("eval config invalid: %v", err)
+	}
+
+	prov, model, apiKey, _, _ := evalCfg.ResolveAgentProvider("")
+	t.Logf("OPC eval: provider=%s model=%s key=%s", prov, model, MaskAPIKey(apiKey))
+
+	env := SetupEvalEnv(t, evalCfg)
+	defer env.Cleanup()
+
+	// script=nil → real-LLM mode: the model itself decides whether/how to
+	// call the corpit_* tools; the τ-bench world-state metrics judge.
+	cases := BuildOPCCases(evalCfg, nil)
+	runner := NewRunner(evalCfg, env, cases)
+
+	report := runner.Run(context.Background())
+
+	t.Logf("OPC eval complete: %d/%d cases passed (%d failed)",
+		report.Summary.Passed, report.Summary.TotalCases, report.Summary.Failed)
+	for _, cr := range report.Cases {
+		t.Logf("  [%s] %s (threshold=%.0f%%)", cr.Result, cr.Name, cr.Threshold*100)
+		for _, mr := range cr.Metrics {
+			t.Logf("    %s: %s (%d/%d = %.0f%%)", mr.Result, mr.Name, mr.Passes, mr.Total, mr.PassRate*100)
+		}
+	}
 }

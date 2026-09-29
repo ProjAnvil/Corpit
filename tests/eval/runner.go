@@ -245,6 +245,12 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	var liveRoomsCreated []*repository.ChatRoom
 	var liveMembersJoined []JoinedMember
 
+	// liveTaskEvents captures task-lifecycle transitions (τ-bench world
+	// state observations) for the OPC tool-calling eval: created / updated /
+	// completed / assigned.  They drive both the TaskEvents trace field and
+	// the FinalTasks end-of-run snapshot.
+	var liveTaskEvents []TaskEventRecord
+
 	mentionSub := r.env.Engine.EventBus.Subscribe(engine.EventAgentMentioned, func(evt engine.Event) {
 		mu.Lock()
 		mentionEvents = append(mentionEvents, evt)
@@ -317,6 +323,50 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 		mu.Unlock()
 	})
 	defer r.env.Engine.EventBus.Unsubscribe(joinedSub)
+
+	// Subscribe to task lifecycle events so OPC workflow metrics can assert
+	// on world-state transitions and the FinalTasks end-of-run snapshot
+	// knows which tasks to re-fetch.  Payload shapes (task.go):
+	//   EventTaskCreated/…Assigned: Data is *repository.Task / map[string]string
+	//   EventTaskUpdated/Completed: Data is map[string]string{task_id,status,actor}
+	recordTaskEvent := func(evt engine.Event, rec TaskEventRecord) {
+		mu.Lock()
+		liveTaskEvents = append(liveTaskEvents, rec)
+		lastActivity = time.Now() // task mutation (agent tool call) → refresh settle signal
+		mu.Unlock()
+	}
+	taskCreatedSub := r.env.Engine.EventBus.Subscribe(engine.EventTaskCreated, func(evt engine.Event) {
+		rec := TaskEventRecord{Type: string(evt.Type), TaskID: evt.RoomID, At: time.Now()}
+		switch data := evt.Data.(type) {
+		case *repository.Task:
+			if data != nil {
+				rec.TaskID = data.ID
+				rec.Status = string(data.Status)
+				rec.Actor = data.CreatedBy
+			}
+		}
+		recordTaskEvent(evt, rec)
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(taskCreatedSub)
+
+	taskUpdatedSub := r.env.Engine.EventBus.Subscribe(engine.EventTaskUpdated, func(evt engine.Event) {
+		recordTaskEvent(evt, parseTaskMapEvent(evt, time.Now()))
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(taskUpdatedSub)
+
+	taskCompletedSub := r.env.Engine.EventBus.Subscribe(engine.EventTaskCompleted, func(evt engine.Event) {
+		recordTaskEvent(evt, parseTaskMapEvent(evt, time.Now()))
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(taskCompletedSub)
+
+	taskAssignedSub := r.env.Engine.EventBus.Subscribe(engine.EventTaskAssigned, func(evt engine.Event) {
+		rec := parseTaskMapEvent(evt, time.Now())
+		if rec.Actor == "" {
+			rec.Actor = evt.AgentID
+		}
+		recordTaskEvent(evt, rec)
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(taskAssignedSub)
 
 	// ── Apply feature overrides (DSN_36 Batch D) ──
 
@@ -394,7 +444,14 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	// metrics can evaluate without touching the DB.
 	trace.RoomsCreated = liveRoomsCreated
 	trace.MembersJoined = liveMembersJoined
+	trace.TaskEvents = liveTaskEvents
 	mu.Unlock()
+
+	// ── World-state snapshot (τ-bench: judge the end state) ──
+	// Collects (1) MCP tool calls from the audit trail, (2) final task
+	// state for every task touched during the run, (3) resolved workspace
+	// scope dirs for artifact-existence metrics.
+	r.snapshotWorldState(trace)
 
 	trace.Duration = time.Since(startTime)
 

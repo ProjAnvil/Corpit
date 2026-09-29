@@ -25,6 +25,19 @@ type JoinedMember struct {
 	At      time.Time
 }
 
+// TaskEventRecord captures one task-lifecycle event observed live from the
+// EventBus (EventTaskCreated / EventTaskUpdated / EventTaskCompleted /
+// EventTaskAssigned).  It is the τ-bench-style "world state transition"
+// observation: the OPC tool-calling eval asserts on the FINAL task snapshot
+// (trace.FinalTasks), while this slice records who changed what and when.
+type TaskEventRecord struct {
+	Type   string // event type name (task.updated / task.assigned / ...)
+	TaskID string
+	Status string // new status for task.updated / task.completed
+	Actor  string // EventTaskUpdated carries the acting agent/human ID
+	At     time.Time
+}
+
 // CaseCategory classifies an EvalCase into a behavioural dimension.
 type CaseCategory string
 
@@ -43,6 +56,11 @@ const (
 	// injection (DSN_36): query-relevant memories are retrieved and
 	// surfaced in the agent's reply.
 	CategoryMemory CaseCategory = "memory"
+	// CategoryOPCWorkflow covers cases that verify an OPC agent executes its
+	// role-typical operating chores (kanban/task lifecycle, work-folder /
+	// artifact creation, cross-agent delegation) through the corpit_* MCP
+	// tools — τ-bench style: judge the final world state, not the talk.
+	CategoryOPCWorkflow CaseCategory = "opc_workflow"
 )
 
 // EvalDeps carries the lookup tables that metrics need to evaluate a trace.
@@ -80,9 +98,13 @@ type EvalTrace struct {
 	StartTime      time.Time // when this run started (for side-effect diffing)
 	TriggerMessage *repository.Message
 	AgentMessages  []*repository.Message
-	ToolCalls      []ToolCallRecord // v1: always empty (phase 2)
-	Decisions      []*repository.DecisionRecord
-	MentionEvents  []engine.Event
+	// ToolCalls is populated from the audit trail: every MCP tool invocation
+	// is logged by mcp.Server.auditToolCall as action "mcp:<tool>" with
+	// {tool, args} detail (τ-bench-style tool-trajectory observability).
+	// The runner collects rows newer than StartTime at snapshot time.
+	ToolCalls     []ToolCallRecord
+	Decisions     []*repository.DecisionRecord
+	MentionEvents []engine.Event
 	// RoomsCreated is the live-captured list of rooms created during this
 	// run (subscribed to engine.EventRoomCreated).  Used by
 	// RoomExistsMetric / ToolCalledMetric("corpit_create_room") instead of
@@ -93,16 +115,26 @@ type EvalTrace struct {
 	// MemberInvitedMetric / ToolCalledMetric("corpit_invite_agent") instead
 	// of RoomRepo.ListMembers / IsMember.
 	MembersJoined []JoinedMember
-	Duration      time.Duration
-	Error         error // timeout / provider error
-	Deps          *EvalDeps
+	// TaskEvents captures task-lifecycle transitions observed during this
+	// run (EventTaskCreated / EventTaskUpdated / EventTaskCompleted /
+	// EventTaskAssigned).  It also drives the FinalTasks snapshot: every
+	// task ID seen here is re-fetched after the run settles.
+	TaskEvents []TaskEventRecord
+	// FinalTasks is the end-of-run world-state snapshot for every task
+	// touched during the run (keyed by task ID).  τ-bench methodology:
+	// success is judged on this final state, not on the conversation.
+	FinalTasks map[string]*repository.Task
+	// ScopeDirs maps agent ID -> resolved workspace scope directory
+	// (Engine.ResolveAgentScopeDir), snapshotted at run end for
+	// artifact/work-folder existence metrics.
+	ScopeDirs map[string]string
+	Duration  time.Duration
+	Error     error // timeout / provider error
+	Deps      *EvalDeps
 }
 
-// ToolCallRecord records a single MCP tool invocation.
-//
-// In v1 (Q2 ruling) this slice is never populated — ToolCalledMetric uses
-// side-effect inference instead.  The type is retained for phase 2 when a
-// read-only tool-call event will populate it.
+// ToolCallRecord records a single MCP tool invocation as observed from the
+// audit trail (action "mcp:<tool>", detail {tool, args}).
 type ToolCallRecord struct {
 	ToolName string
 	AgentID  string

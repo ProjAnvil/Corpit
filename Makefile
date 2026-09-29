@@ -1,4 +1,4 @@
-.PHONY: build build-go web test test-integration test-integration-provider test-e2e lint init start stop restart status clean
+.PHONY: build build-go web test test-integration test-integration-provider test-e2e test-eval-harness lint init start stop restart status clean
 
 BINARY := corpit
 BUILD_DIR := bin
@@ -23,6 +23,11 @@ test-integration-provider:
 
 test-e2e:
 	go test -tags=e2e -v -timeout 120s ./tests/e2e/
+
+# 确定性（无 LLM/无 API key）OPC 工具调用评估自检：ScriptedProvider
+# 扮演理想 agent，验证评测观测层/断言层/pass^k 打分本身正确。CI 可跑。
+test-eval-harness:
+	go test -tags=eval -run TestScriptedOPCHarness ./tests/eval/ -v -timeout 600s
 
 lint:
 	go vet ./...

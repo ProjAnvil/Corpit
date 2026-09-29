@@ -351,7 +351,91 @@ go test -tags=eval tests/eval/ -run TestEvalSuite -v
 
 ---
 
-**文档日期**: 2026-07-13
+## 8. OPC 工具调用评估（2026-09-29，τ-bench 方法论）
+
+### 8.1 方法论
+
+针对"评估 agent 在特定角色和 prompt 下能否正确调用固定工具执行 OPC
+任务"，业界标准是 **τ-bench 家族**（Sierra）的三个核心思想：
+
+1. **终态世界状态断言**：成功与否比对数据库/文件系统的最终状态与
+   标注目标，不看对话文本 —— "说得对"不等于"做对了"。
+2. **pass^k 可靠性**：同一任务 k 次独立重复全部成功才算过（现有
+   Repeats × Threshold 机制即此思想）。
+3. **确定性代码判定**：能确定性断言的绝不用 LLM-as-judge（2026 年
+   有效性审计指出 judge 有 rubric drift / hallucinated completion）。
+
+失败分类采用 ToolFailBench 分类法：tool-skip（该调没调）、
+result-ignore、output-fabrication（谎称已产出）、unnecessary-tool-use。
+本套件的 Metric 输出 reason 会标注观察到的失败模式。
+
+### 8.2 观测层（如何"看见"工具调用）
+
+- **`EvalTrace.ToolCalls`**：每次 MCP 工具调用都由 `mcp.Server
+  .auditToolCall` 落审计行（action=`mcp:<tool>`，detail={tool,args}），
+  runner 在 run 结束后查询审计并解码。注意：`audit_logs.created_at`
+  由 SQLite CURRENT_TIMESTAMP 生成（UTC、秒级），跨时区比较必须在
+  Go 侧做（见 `tooltrace.go` 的 cutoff 注释）。
+- **`TaskEvents` / `FinalTasks`**：任务生命周期事件实时采集 + 终态
+  快照（τ-bench 世界状态）。
+- **`ScopeDirs`**：每个 agent 的 workspace scope 目录快照，供产物
+  存在性断言。
+
+### 8.3 新 Metric（`metrics_opc.go`）
+
+| Metric | 断言内容 | 抓的失败模式 |
+|--------|----------|-------------|
+| `ToolInvokedByMetric` | 某 agent 确实调了工具 X（参数含指定键值） | tool-skip / 错工具 |
+| `TaskWithTitleStatusMetric` | 任务终态状态 | 说了没做 |
+| `TaskAssignedToMetric` | 任务终态负责人（跨 agent 委派） | 参数正确性 |
+| `ArtifactExistsMetric` | scope 目录下文件存在 | output-fabrication |
+
+### 8.4 OPC 场景 case（`cases_opc.go`，Category=opc_workflow）
+
+- **K1** 领任务推进看板（update_task_status → in_progress）
+- **K2** 完成任务并产出交付物（status=completed + 文件落盘双断言）
+- **K3** 在房间登记新任务（create_task + expected_artifacts）
+- **W1** 创建自己的 work folder（scope 目录下建目录+文件）
+- **M1** 跨 agent 委派（assign_task，参数正确性由终态判定）
+- **M2** 委派+@mention 通知+接手执行（多 agent 协作链）
+
+### 8.5 确定性模式（ScriptedProvider，评估器自校准）
+
+`make test-eval-harness`（CI 无密钥可跑）：ScriptedProvider 扮演
+"理想 agent"，按 Given 注册的规则在匹配 prompt 时调真实 MCP handler、
+落盘文件。全 case 必须 PASS —— 任何 FAIL 都是评估器 bug 而非模型
+差距（这是唯一失败即 fail 的 eval 测试）。已用它抓出并修复过三个
+观测层 bug：审计 UTC 时间过滤、agent 身份误判（SystemPrompt 子串扫
+描撞上同事名单 → 锚定 `- **Name**: `）、陈旧规则跨 case 劫持。
+
+**已知能力边界**（真 LLM 模式的预期发现，非 bug）：
+- `workfolder/文件产出` 仅 claude 后端有 Write 工具；openai/
+  langchain 后端 W1/K2 的 ArtifactExists 预期 FAIL —— 这是工具面
+  缺口，评估报告会如实呈现。
+- 生产未接线 WorkCycleScheduler（仅测试使用），"分配后自主执行"
+  需人类 @mention 推动一步（M2 场景设计如此）。
+- TaskOrchestrator 的 auto-assign 会与 M1 的"未分配任务"前提竞
+  争（scripted 模式已停用 orchestrator；真 LLM 模式保留生产行为，
+  assign 冲突会作为真实发现出现在报告中）。
+- `no_error` 在慢模型下偏严：case 超时或 StopConversation 取消在飞
+  LLM 调用都会置 trace.Error（v1 遗留语义）。读报告时以行为指标
+  （tool_invoked / task_status / artifact_exists）为准。
+- 真 LLM 冒烟（2026-09-29，openai 后端，5 repeats）结论：K1 看板
+  推进 100%（工具调用与终态全过）、K3 登记任务 80%+、M1 委派工具
+  调用 100% 但终态 20%（orchestrator auto-assign 竞争所致）、
+  M2 协作链 mention/接手 80%、W1/K2 产物 0%（openai 后端无文件工
+  具，能力边界如实呈现）。
+
+### 8.6 运行
+
+```bash
+make test-eval-harness        # 确定性自检（CI、无密钥）
+go test -tags=eval tests/eval/ -run TestEvalSuite -v   # 真 LLM 全套
+```
+
+---
+
+**文档日期**: 2026-07-13（§8 增补：2026-09-29）
 **作者**: Corpit Tech Lead
 **关联设计**: [DSN_35](design/DSN_35_agent_eval_suite.md)（eval 套件）、[DSN_36](design/DSN_36_context_assembler.md)（用 eval 验证 ContextAssembler）、[DSN_37](design/DSN_37_memory_chinese_retrieval.md)（eval 驱动的中文检索修复）
-**代码**: [tests/eval/](../tests/eval/)（10 文件，~3700 行）
+**代码**: [tests/eval/](../tests/eval/)（含 OPC 工具调用评估与 ScriptedProvider）

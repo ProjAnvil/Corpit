@@ -156,3 +156,19 @@ jobs:
 
       - name: Run E2E tests
         run: make test-e2e
+
+  # Deterministic (no LLM / no API key) OPC tool-calling eval self-check:
+  # ScriptedProvider plays the ideal agent and verifies the evaluator's
+  # observation/assertion layers are sound before real-LLM verdicts.
+  eval-harness:
+    name: Eval Harness (deterministic)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run scripted OPC eval harness
+        run: make test-eval-harness

@@ -114,6 +114,11 @@ func (s *Server) setupRoutes() {
 	api.Post("/tasks", h.CreateTask)
 	api.Get("/tasks", h.ListTasks)
 	api.Get("/tasks/:id", h.GetTask)
+	// Human supervision surface (kanban board actions). Status writes carry
+	// an actor (defaults to "human") so audit rows answer "who moved this".
+	api.Patch("/tasks/:id/status", h.UpdateTaskStatus)
+	api.Post("/tasks/:id/assign", h.AssignTask)
+	api.Delete("/tasks/:id", h.DeleteTask)
 
 	// Decision records
 	api.Get("/decisions", h.ListDecisions)

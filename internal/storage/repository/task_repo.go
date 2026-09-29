@@ -98,17 +98,17 @@ func (r *TaskRepo) Create(ctx context.Context, t *Task) error {
 	return nil
 }
 
-// GetByID returns a task by ID.
+// GetByID returns a task by ID (including its expected_artifacts list).
 func (r *TaskRepo) GetByID(ctx context.Context, id string) (*Task, error) {
 	t := &Task{}
-	var parentID, assignedTo, roomID sql.NullString
+	var parentID, assignedTo, roomID, artifactsJSON sql.NullString
 	var completedAt sql.NullTime
 	var status string
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, parent_id, corp_id, title, COALESCE(description,''), assigned_to, created_by, status, priority, room_id, created_at, updated_at, completed_at
+		`SELECT id, parent_id, corp_id, title, COALESCE(description,''), assigned_to, created_by, status, priority, room_id, created_at, updated_at, completed_at, expected_artifacts
 		 FROM tasks WHERE id = ?`, id).
 		Scan(&t.ID, &parentID, &t.CorpID, &t.Title, &t.Description, &assignedTo, &t.CreatedBy,
-			&status, &t.Priority, &roomID, &t.CreatedAt, &t.UpdatedAt, &completedAt)
+			&status, &t.Priority, &roomID, &t.CreatedAt, &t.UpdatedAt, &completedAt, &artifactsJSON)
 	if err != nil {
 		return nil, fmt.Errorf("get task: %w", err)
 	}
@@ -119,6 +119,7 @@ func (r *TaskRepo) GetByID(ctx context.Context, id string) (*Task, error) {
 	if completedAt.Valid {
 		t.CompletedAt = &completedAt.Time
 	}
+	t.ExpectedArtifacts = unmarshalExpectedArtifacts(artifactsJSON.String)
 	return t, nil
 }
 
@@ -182,6 +183,30 @@ func (r *TaskRepo) UpdateStatus(ctx context.Context, id string, status TaskStatu
 		return fmt.Errorf("update task status: %w", err)
 	}
 	return nil
+}
+
+// UpdateStatusExpected changes a task's status only when the row is still in
+// the expected status (compare-and-swap). It reports whether the write landed;
+// a false return means the status moved concurrently and the caller must
+// re-validate. This closes the read-validate-write TOCTOU window that
+// multiple status writers (LLM tools, schedulers, orchestrator) would
+// otherwise race through.
+func (r *TaskRepo) UpdateStatusExpected(ctx context.Context, id string, from, to TaskStatus) (bool, error) {
+	var completedSQL string
+	if to == TaskStatusCompleted {
+		completedSQL = ", completed_at=CURRENT_TIMESTAMP"
+	}
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP`+completedSQL+` WHERE id=? AND status=?`,
+		string(to), id, string(from))
+	if err != nil {
+		return false, fmt.Errorf("update task status (cas): %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("update task status (cas): %w", err)
+	}
+	return n > 0, nil
 }
 
 // UpdateAssignee changes the task's assignee.

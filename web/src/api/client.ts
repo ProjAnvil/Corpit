@@ -426,6 +426,31 @@ export function listArtifacts(taskId: string): Promise<{ artifacts: Artifact[] }
   return request<{ artifacts: Artifact[] }>(`/tasks/${encodeURIComponent(taskId)}/artifacts`)
 }
 
+// Human supervision endpoints (kanban board actions). The server attributes
+// the write to `actor` (defaults to "human") so audit rows answer who moved
+// the card; 409 means the card moved concurrently — re-read and retry.
+export function updateTaskStatus(
+  id: string,
+  status: Task['status'],
+  actor?: string,
+): Promise<Task> {
+  return request<Task>(`/tasks/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status, actor }),
+  })
+}
+
+export function assignTask(id: string, agentId: string): Promise<Task> {
+  return request<Task>(`/tasks/${encodeURIComponent(id)}/assign`, {
+    method: 'POST',
+    body: JSON.stringify({ agent_id: agentId }),
+  })
+}
+
+export function cancelTask(id: string): Promise<Task> {
+  return request<Task>(`/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
 // --- Decisions ---
 
 export function listDecisions(params: {

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -148,11 +149,41 @@ func (tm *TaskManager) AssignTask(ctx context.Context, taskID, agentID string) e
 	return nil
 }
 
+// ErrTaskStatusConflict reports that a task's status changed concurrently
+// between validation and the compare-and-swap write — the caller must
+// re-read and re-validate instead of retrying blindly.
+var ErrTaskStatusConflict = errors.New("task status changed concurrently")
+
 // UpdateTaskStatus transitions a task to a new status with FSM validation.
+// The actor is unknown (legacy/engine-internal callers).
 func (tm *TaskManager) UpdateTaskStatus(ctx context.Context, taskID string, newStatus repository.TaskStatus) error {
+	return tm.UpdateTaskStatusBy(ctx, taskID, newStatus, "")
+}
+
+// UpdateTaskStatusBy transitions a task to a new status with FSM validation,
+// attribution, and a compare-and-swap write. Stability contract for the
+// multiple writers (LLM tools, WorkCycleScheduler, orchestrator, human API):
+//   - re-asserting the current status is an idempotent no-op (no event);
+//   - the write only lands when the row is still in the status that was
+//     validated — otherwise ErrTaskStatusConflict;
+//   - the actor is recorded on the event (Data.actor, Event.AgentID) so the
+//     audit log can answer "who moved this task".
+func (tm *TaskManager) UpdateTaskStatusBy(ctx context.Context, taskID string, newStatus repository.TaskStatus, actor string) error {
 	task, err := tm.taskRepo.GetByID(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("get task: %w", err)
+	}
+	return tm.UpdateTaskStatusFromBy(ctx, task, newStatus, actor)
+}
+
+// UpdateTaskStatusFromBy applies a status change validated against the given
+// task snapshot. Callers that already hold a task read (e.g. schedulers
+// working off a poll snapshot) use this entry point; the compare-and-swap
+// write makes a stale snapshot fail with ErrTaskStatusConflict instead of
+// clobbering whatever moved the row in the meantime.
+func (tm *TaskManager) UpdateTaskStatusFromBy(ctx context.Context, task *repository.Task, newStatus repository.TaskStatus, actor string) error {
+	if task.Status == newStatus {
+		return nil
 	}
 
 	if !repository.CanTransition(task.Status, newStatus) {
@@ -161,7 +192,7 @@ func (tm *TaskManager) UpdateTaskStatus(ctx context.Context, taskID string, newS
 
 	// If completing, check all subtasks are completed
 	if newStatus == repository.TaskStatusCompleted {
-		allDone, err := tm.taskRepo.AllSubtasksCompleted(ctx, taskID)
+		allDone, err := tm.taskRepo.AllSubtasksCompleted(ctx, task.ID)
 		if err != nil {
 			return fmt.Errorf("check subtasks: %w", err)
 		}
@@ -170,20 +201,27 @@ func (tm *TaskManager) UpdateTaskStatus(ctx context.Context, taskID string, newS
 		}
 	}
 
-	if err := tm.taskRepo.UpdateStatus(ctx, taskID, newStatus); err != nil {
+	ok, err := tm.taskRepo.UpdateStatusExpected(ctx, task.ID, task.Status, newStatus)
+	if err != nil {
 		return fmt.Errorf("update status: %w", err)
 	}
+	if !ok {
+		return fmt.Errorf("task %s: %w (was %s, tried %s)", task.ID, ErrTaskStatusConflict, task.Status, newStatus)
+	}
 
-	tm.logger.Info("task status updated", "task", taskID, "from", task.Status, "to", newStatus)
+	tm.logger.Info("task status updated", "task", task.ID, "from", task.Status, "to", newStatus, "actor", actor)
+
+	data := map[string]string{"task_id": task.ID, "status": string(newStatus), "actor": actor}
 
 	eventType := EventTaskUpdated
 	if newStatus == repository.TaskStatusCompleted {
 		eventType = EventTaskCompleted
 	}
 	tm.eventBus.Publish(Event{
-		Type:   eventType,
-		CorpID: tm.corpID,
-		Data:   map[string]string{"task_id": taskID, "status": string(newStatus)},
+		Type:    eventType,
+		CorpID:  tm.corpID,
+		AgentID: actor,
+		Data:    data,
 	})
 
 	// If task completed and has a parent, check if parent can be completed
@@ -273,6 +311,14 @@ func (tm *TaskManager) ListArtifacts(ctx context.Context, taskID string) ([]*rep
 
 // CancelTask cancels a task and all its uncompleted subtasks.
 func (tm *TaskManager) CancelTask(ctx context.Context, taskID string) error {
+	return tm.CancelTaskBy(ctx, taskID, "")
+}
+
+// CancelTaskBy cancels a task and its uncompleted subtasks with attribution.
+// Every cancellation (parent and subtasks) publishes task.updated so the
+// audit log records the cascade; subtask writes are compare-and-swap so a
+// concurrently moved subtask cannot be clobbered.
+func (tm *TaskManager) CancelTaskBy(ctx context.Context, taskID, actor string) error {
 	task, err := tm.taskRepo.GetByID(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("get task: %w", err)
@@ -287,15 +333,21 @@ func (tm *TaskManager) CancelTask(ctx context.Context, taskID string) error {
 		return fmt.Errorf("list subtasks: %w", err)
 	}
 	for _, sub := range subs {
-		if sub.Status != repository.TaskStatusCompleted && sub.Status != repository.TaskStatusCancelled {
-			tm.taskRepo.UpdateStatus(ctx, sub.ID, repository.TaskStatusCancelled)
+		if sub.Status == repository.TaskStatusCompleted || sub.Status == repository.TaskStatusCancelled {
+			continue
+		}
+		if err := tm.UpdateTaskStatusBy(ctx, sub.ID, repository.TaskStatusCancelled, actor); err != nil {
+			// A subtask that moved concurrently (e.g. just completed) is
+			// not a reason to abort the parent cancellation.
+			tm.logger.Warn("skip cancelling subtask", "task", sub.ID, "error", err)
+			continue
 		}
 	}
 
-	if err := tm.taskRepo.UpdateStatus(ctx, taskID, repository.TaskStatusCancelled); err != nil {
+	if err := tm.UpdateTaskStatusBy(ctx, taskID, repository.TaskStatusCancelled, actor); err != nil {
 		return fmt.Errorf("cancel task: %w", err)
 	}
 
-	tm.logger.Info("task cancelled", "id", taskID)
+	tm.logger.Info("task cancelled", "id", taskID, "actor", actor)
 	return nil
 }

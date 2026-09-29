@@ -71,6 +71,9 @@ func (al *AuditLogger) subscribeEvents() {
 	al.subs = append(al.subs, al.eventBus.Subscribe(EventTaskCompleted, func(evt Event) {
 		al.logEvent("task.completed", evt.AgentID, evt.Data)
 	}))
+	al.subs = append(al.subs, al.eventBus.Subscribe(EventTaskAssigned, func(evt Event) {
+		al.logEvent("task.assigned", evt.AgentID, evt.Data)
+	}))
 
 	// Agent lifecycle events
 	al.subs = append(al.subs, al.eventBus.Subscribe(EventAgentHired, func(evt Event) {

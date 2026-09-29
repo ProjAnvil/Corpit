@@ -457,6 +457,26 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	return nil
 }
 
+// ResolveAgentScopeDir resolves an agent's working directory under
+// workspace_scope rules (agent override > corp default > corp-wide shared
+// workspace) — the same resolution bootAgent performs. Deterministic gates
+// that run outside a provider session (e.g. the work-cycle artifact gate)
+// use it to locate deliverables.
+func (e *Engine) ResolveAgentScopeDir(ctx context.Context, agentID string) (string, error) {
+	if e.WorkspaceManager == nil || e.agentRepo == nil {
+		return "", fmt.Errorf("workspace manager not initialized")
+	}
+	rec, err := e.agentRepo.GetByID(ctx, agentID)
+	if err != nil {
+		return "", fmt.Errorf("get agent: %w", err)
+	}
+	var agentCfg config.AgentConfig
+	if rec.Config != "" {
+		json.Unmarshal([]byte(rec.Config), &agentCfg)
+	}
+	return e.WorkspaceManager.ResolveWorkingDir(e.corpName, e.corpWorkspaceScope, agentCfg.WorkspaceScope)
+}
+
 func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) error {
 	// Parse personality from config JSON
 	var agentCfg config.AgentConfig

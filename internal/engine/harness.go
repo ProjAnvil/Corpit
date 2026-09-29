@@ -27,6 +27,75 @@ const (
 	auditActionToolLanding = "tool.landing"
 )
 
+// taskArtifactGate is the work-cycle completion gate: it re-reads the task
+// (the scheduler works off a poll snapshot that may not carry
+// expected_artifacts), resolves the assignee's scope, and returns the
+// missing deliverables. Infrastructure failures (task read, scope
+// resolution) fail open but leave an audit trace — same principle as the
+// Stop-hook validator: a broken gate must be visible, not silent.
+func (e *Engine) taskArtifactGate(ctx context.Context, agentID, taskID string) []string {
+	if e.TaskManager == nil || e.TaskManager.taskRepo == nil {
+		return nil
+	}
+	fresh, err := e.TaskManager.taskRepo.GetByID(ctx, taskID)
+	if err != nil {
+		e.auditGateFailure(ctx, agentID, taskID, "query_task", err)
+		return nil
+	}
+	if len(fresh.ExpectedArtifacts) == 0 {
+		return nil
+	}
+	scopeDir, err := e.ResolveAgentScopeDir(ctx, agentID)
+	if err != nil {
+		e.auditGateFailure(ctx, agentID, taskID, "resolve_scope", err)
+		return nil
+	}
+	missing := TaskArtifactCheck(scopeDir, fresh.ExpectedArtifacts)
+	if len(missing) > 0 && e.AuditLogger != nil {
+		e.AuditLogger.Log(ctx, agentID, auditActionArtifactMissing, map[string]any{
+			"task_id": taskID,
+			"title":   fresh.Title,
+			"missing": missing,
+			"scope":   scopeDir,
+			"stage":   "work_cycle",
+		})
+	}
+	return missing
+}
+
+// auditGateFailure records why the artifact gate could not run.
+func (e *Engine) auditGateFailure(ctx context.Context, agentID, taskID, stage string, err error) {
+	if e.AuditLogger == nil {
+		return
+	}
+	e.AuditLogger.Log(ctx, agentID, auditActionArtifactMissing, map[string]any{
+		"error":   err.Error(),
+		"stage":   stage,
+		"task_id": taskID,
+	})
+}
+
+// TaskArtifactCheck returns the missing deliverables among
+// expectedArtifacts relative to scopeDir — the per-task form of the
+// Stop-hook acceptance rule (不信自述，信文件系统). Escaping paths
+// (absolute outside scope or ".." traversal) count as missing: a
+// deliverable a colleague cannot see is not delivered. Empty return
+// accepts.
+func TaskArtifactCheck(scopeDir string, expectedArtifacts []string) []string {
+	var missing []string
+	for _, rel := range expectedArtifacts {
+		p := resolveArtifactPath(scopeDir, rel)
+		if p == "" {
+			missing = append(missing, rel+"（路径越界）")
+			continue
+		}
+		if _, err := os.Stat(p); err != nil {
+			missing = append(missing, rel)
+		}
+	}
+	return missing
+}
+
 // ValidateTaskArtifacts is the Stop-hook acceptance gate (②). It checks
 // every open task of the agent that declares expected_artifacts and
 // returns a non-empty block reason (fed back to the agent, forcing it to
@@ -54,17 +123,7 @@ func (e *Engine) ValidateTaskArtifacts(ctx context.Context, agentID, scopeDir st
 	}
 
 	for _, task := range tasks {
-		var missing []string
-		for _, rel := range task.ExpectedArtifacts {
-			p := resolveArtifactPath(scopeDir, rel)
-			if p == "" {
-				missing = append(missing, rel+"（路径越界）")
-				continue
-			}
-			if _, err := os.Stat(p); err != nil {
-				missing = append(missing, rel)
-			}
-		}
+		missing := TaskArtifactCheck(scopeDir, task.ExpectedArtifacts)
 		if len(missing) > 0 {
 			if e.AuditLogger != nil {
 				e.AuditLogger.Log(ctx, agentID, auditActionArtifactMissing, map[string]any{

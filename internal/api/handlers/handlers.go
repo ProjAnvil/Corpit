@@ -815,6 +815,101 @@ func (h *Handler) GetTask(c fiber.Ctx) error {
 	return c.JSON(toTaskDTO(t, h.roomName(ctx, t.RoomID)))
 }
 
+type updateTaskStatusReq struct {
+	Status string `json:"status"`
+	Actor  string `json:"actor"`
+}
+
+// UpdateTaskStatus transitions a task's status on behalf of a human
+// supervisor — the backend surface behind the kanban board. The TaskManager
+// FSM rejects illegal jumps (400) and concurrent moves surface as 409 so the
+// client can re-read the card.
+func (h *Handler) UpdateTaskStatus(c fiber.Ctx) error {
+	var req updateTaskStatusReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	status := repository.TaskStatus(req.Status)
+	if !isKnownTaskStatus(status) {
+		return fiber.NewError(fiber.StatusBadRequest, "unknown status: "+req.Status)
+	}
+	actor := req.Actor
+	if actor == "" {
+		actor = "human"
+	}
+
+	ctx := c.Context()
+	id := c.Params("id")
+	if _, err := h.eng.TaskManager.GetTask(ctx, id); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	if err := h.eng.TaskManager.UpdateTaskStatusBy(ctx, id, status, actor); err != nil {
+		if errors.Is(err, engine.ErrTaskStatusConflict) {
+			return fiber.NewError(fiber.StatusConflict, err.Error())
+		}
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return h.taskDTOByID(c, id)
+}
+
+type assignTaskReq struct {
+	AgentID string `json:"agent_id"`
+}
+
+// AssignTask assigns a task to an agent (human delegation from the board).
+func (h *Handler) AssignTask(c fiber.Ctx) error {
+	var req assignTaskReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if req.AgentID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "agent_id is required")
+	}
+
+	ctx := c.Context()
+	id := c.Params("id")
+	if _, err := h.eng.TaskManager.GetTask(ctx, id); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	if err := h.eng.TaskManager.AssignTask(ctx, id, req.AgentID); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return h.taskDTOByID(c, id)
+}
+
+// DeleteTask cancels a task (and its open subtasks) — "remove card".
+func (h *Handler) DeleteTask(c fiber.Ctx) error {
+	ctx := c.Context()
+	id := c.Params("id")
+	if _, err := h.eng.TaskManager.GetTask(ctx, id); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	if err := h.eng.TaskManager.CancelTaskBy(ctx, id, "human"); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return h.taskDTOByID(c, id)
+}
+
+// taskDTOByID re-reads a task and renders its DTO.
+func (h *Handler) taskDTOByID(c fiber.Ctx, id string) error {
+	t, err := h.eng.TaskManager.GetTask(c.Context(), id)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(toTaskDTO(t, h.roomName(c.Context(), t.RoomID)))
+}
+
+func isKnownTaskStatus(s repository.TaskStatus) bool {
+	switch s {
+	case repository.TaskStatusCreated, repository.TaskStatusAssigned,
+		repository.TaskStatusInProgress, repository.TaskStatusInReview,
+		repository.TaskStatusCompleted, repository.TaskStatusBlocked,
+		repository.TaskStatusCancelled:
+		return true
+	}
+	return false
+}
+
 // roomName returns the name of the given room, or "" when it cannot be
 // resolved. It never errors so callers can use it inline while building DTOs.
 func (h *Handler) roomName(ctx context.Context, roomID string) string {

@@ -114,3 +114,37 @@ func TestAuditLogger_MultipleEventSubscriptions(t *testing.T) {
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, len(logs), 3)
 }
+
+func TestAuditLogger_TaskAssignedEvent(t *testing.T) {
+	db, corp := setupChatTestDB(t)
+	eventBus := engine.NewEventBus()
+	auditRepo := repository.NewAuditLogRepo(db.DB)
+	auditLogger := engine.NewAuditLogger(auditRepo, corp.ID, eventBus)
+	defer auditLogger.Stop()
+	ctx := context.Background()
+
+	// Engine-side assignments (WorkCycleScheduler round-robin, orchestrator)
+	// surface as task.assigned events; the audit log must carry them with
+	// the assignee as the subject.
+	eventBus.Publish(engine.Event{
+		Type:    engine.EventTaskAssigned,
+		CorpID:  corp.ID,
+		AgentID: "agent-7",
+		Data:    map[string]string{"task_id": "task-1", "agent_id": "agent-7", "action": "assigned"},
+	})
+
+	time.Sleep(50 * time.Millisecond)
+
+	logs, err := auditRepo.ListByCorpID(ctx, corp.ID, nil, nil, nil, 10)
+	require.NoError(t, err)
+
+	found := false
+	for _, l := range logs {
+		if l.Action == "task.assigned" {
+			found = true
+			assert.Equal(t, "agent-7", l.AgentID, "assignee must be the audit subject")
+			break
+		}
+	}
+	assert.True(t, found, "task.assigned must be audited")
+}

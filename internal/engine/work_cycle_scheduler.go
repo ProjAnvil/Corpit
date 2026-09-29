@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -434,11 +435,33 @@ func (wcs *WorkCycleScheduler) executeWorkCycle(ctx context.Context, agentID str
 			errMsg := fmt.Sprintf("I encountered an error while working on '%s': %v", task.Title, err)
 			wcs.engine.ChatRoomManager.SendMessage(ctx, task.RoomID, agentID, errMsg, repository.MessageTypeText)
 		}
+		// A failed attempt lands the task in blocked instead of leaving it
+		// stuck in in_progress with no retry or signal. Blocked tasks are
+		// not re-picked by the poll (it only scans assigned); a human or
+		// the assignee can pull the task back via in_progress.
+		if berr := wcs.engine.TaskManager.UpdateTaskStatusBy(ctx, task.ID, repository.TaskStatusBlocked, agentID); berr != nil {
+			wcs.logger.Error("failed to transition failed task to blocked",
+				"task", task.ID, "error", berr)
+		}
 		return
 	}
 
-	// Update task status to completed.
-	if err := wcs.engine.TaskManager.UpdateTaskStatus(ctx, task.ID, repository.TaskStatusCompleted); err != nil {
+	// Completion gate: 不信自述，信文件系统 — a completion claim is only
+	// honored when the declared deliverables exist. Missing deliverables
+	// divert the task to in_review (quality gate) instead of completed.
+	missing := wcs.engine.taskArtifactGate(ctx, agentID, task.ID)
+	if len(missing) > 0 {
+		wcs.logger.Warn("task deliverables missing, diverting to review",
+			"task", task.ID, "missing", missing)
+		if rerr := wcs.engine.TaskManager.UpdateTaskStatusBy(ctx, task.ID, repository.TaskStatusInReview, agentID); rerr != nil {
+			wcs.logger.Error("failed to move task to in_review",
+				"task", task.ID, "error", rerr)
+		}
+		if task.RoomID != "" && wcs.engine.ChatRoomManager != nil {
+			msg := fmt.Sprintf("Work on '%s' finished, but declared deliverables are missing: %s. The task moved to review.", task.Title, strings.Join(missing, "、"))
+			wcs.engine.ChatRoomManager.SendMessage(ctx, task.RoomID, agentID, msg, repository.MessageTypeText)
+		}
+	} else if err := wcs.engine.TaskManager.UpdateTaskStatusBy(ctx, task.ID, repository.TaskStatusCompleted, agentID); err != nil {
 		wcs.logger.Error("failed to complete task",
 			"task", task.ID, "error", err)
 	}

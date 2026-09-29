@@ -58,3 +58,9 @@ tests/eval/report/
 # DSN_35 eval generated reports (any path — ReportDir is CWD-relative)
 **/eval_report.json
 **/eval_report.md
+
+# Playwright E2E
+web/test-results/
+web/playwright-report/
+web/blob-report/
+web/.playwright/

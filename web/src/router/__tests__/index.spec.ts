@@ -2,10 +2,16 @@ import { describe, it, expect } from 'vitest'
 import router from '../index'
 
 describe('router', () => {
-  it('has a root chat route', () => {
+  it('redirects root to the dashboard', () => {
+    const root = router.getRoutes().find((r) => r.path === '/')
+    expect(root).toBeDefined()
+    expect(root!.redirect).toBe('/dashboard')
+  })
+
+  it('has a chat route', () => {
     const route = router.getRoutes().find((r) => r.name === 'chat')
     expect(route).toBeDefined()
-    expect(route!.path).toBe('/')
+    expect(route!.path).toBe('/chat')
   })
 
   it('has a chat room route with id param', () => {

@@ -47,7 +47,9 @@ func hcSetupEnv(t *testing.T) *testEnv {
 	api.Get("/rooms/:id/messages/search", h.SearchMessages)
 	api.Get("/messages/search", h.SearchAllMessages)
 	api.Post("/skills/scan", h.ScanExternalSkills)
-	api.Get("/skills", h.ListExternalSkills)
+	// Production route for the external-skills listing (DSN_39 reassigned the
+	// bare /skills path to the corp-wide skill library).
+	api.Get("/settings/skills", h.ListExternalSkills)
 	api.Get("/events", h.EventStream)
 	return env
 }
@@ -532,7 +534,7 @@ func TestHCListExternalSkills(t *testing.T) {
 		orig := env.eng.ExternalSkillScanner
 		env.eng.ExternalSkillScanner = nil
 		defer func() { env.eng.ExternalSkillScanner = orig }()
-		resp := doGet(t, env.app, "/api/v1/skills")
+		resp := doGet(t, env.app, "/api/v1/settings/skills")
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		assert.Empty(t, readBody(t, resp)["skills"].([]any))
 	})
@@ -541,7 +543,7 @@ func TestHCListExternalSkills(t *testing.T) {
 		env.eng.ExternalSkillScanner.SetSource("claude", hcWriteSkillDir(t))
 		defer func() { env.eng.ExternalSkillScanner = orig }()
 
-		resp := doGet(t, env.app, "/api/v1/skills")
+		resp := doGet(t, env.app, "/api/v1/settings/skills")
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		skills := readBody(t, resp)["skills"].([]any)
 		assert.Len(t, skills, 1)

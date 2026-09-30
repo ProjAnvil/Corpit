@@ -53,7 +53,10 @@ type agentDTO struct {
 	Provider  string `json:"provider"`
 	Model     string `json:"model"`
 	Status    string `json:"status"`
-	CreatedAt string `json:"created_at"`
+	// SkillsCount is the number of explicit skill attachments (pinned
+	// defaults included) — powers the assembly bench roster badges (DSN_39 §6).
+	SkillsCount int    `json:"skills_count"`
+	CreatedAt   string `json:"created_at"`
 }
 
 type deptDTO struct {
@@ -328,6 +331,18 @@ func (h *Handler) ListAgents(c fiber.Ctx) error {
 		}
 		dtos = append(dtos, dto)
 	}
+	// Batch-enrich attachment counts for the assembly bench roster badges.
+	if h.eng.SkillRegistry != nil {
+		ids := make([]string, 0, len(agents))
+		for _, a := range agents {
+			ids = append(ids, a.ID)
+		}
+		if counts, err := h.eng.SkillRegistry.CountGrants(ctx, ids); err == nil {
+			for i := range dtos {
+				dtos[i].SkillsCount = counts[dtos[i].ID]
+			}
+		}
+	}
 	result := Paginate(dtos, page.Cursor, page.Limit, func(d agentDTO) string { return d.ID })
 	return c.JSON(result)
 }
@@ -342,6 +357,11 @@ func (h *Handler) GetAgent(c fiber.Ctx) error {
 	dto := toAgentDTO(a)
 	if rt, ok := h.eng.AgentRegistry.Get(a.ID); ok {
 		dto.Status = string(rt.GetStatus())
+	}
+	if h.eng.SkillRegistry != nil {
+		if counts, err := h.eng.SkillRegistry.CountGrants(ctx, []string{a.ID}); err == nil {
+			dto.SkillsCount = counts[a.ID]
+		}
 	}
 	return c.JSON(dto)
 }
@@ -1585,12 +1605,7 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 
 	// Reboot agent runtime so that all config changes (skills, personality,
 	// tools, model, etc.) take effect for subsequent conversations.
-	// Use context.Background() because the Fiber request context may be
-	// recycled after the response is sent, which could cancel in-flight DB
-	// queries inside bootAgent.
-	if err := h.eng.RebootAgent(context.Background(), a.ID); err != nil {
-		h.logger.Warn("failed to reboot agent after settings update", "agent", a.ID, "error", err)
-	}
+	h.rebootAgentQuiet(a.ID)
 
 	return c.JSON(agentSettingsDTO{
 		Personality: personalityDTO{
@@ -1675,6 +1690,143 @@ func (h *Handler) ListExternalSkills(c fiber.Ctx) error {
 		})
 	}
 	return c.JSON(fiber.Map{"skills": dtos})
+}
+
+// ---------------------------------------------------------------------------
+// Skill assembly (DSN_39 §6)
+// ---------------------------------------------------------------------------
+
+type skillLibraryItemDTO struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Source      string `json:"source"`
+	Enabled     bool   `json:"enabled"`
+}
+
+type agentSkillDTO struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Source      string `json:"source"`
+	Pinned      bool   `json:"pinned"`
+	Origin      string `json:"origin"`
+}
+
+func toAgentSkillDTOs(atts []repository.AgentSkillAttachment) []agentSkillDTO {
+	out := make([]agentSkillDTO, 0, len(atts))
+	for _, a := range atts {
+		out = append(out, agentSkillDTO{
+			Name:        a.Name,
+			Description: a.Description,
+			Source:      a.Source,
+			Pinned:      a.Pinned,
+			Origin:      a.GrantedBy,
+		})
+	}
+	return out
+}
+
+// GetSkillLibrary returns the full corp skill library across all sources
+// (bundled / claude / workspace).
+func (h *Handler) GetSkillLibrary(c fiber.Ctx) error {
+	if h.eng.SkillRegistry == nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "skill registry not initialized")
+	}
+	list, err := h.eng.SkillRegistry.Library(c.Context())
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]skillLibraryItemDTO, 0, len(list))
+	for _, s := range list {
+		out = append(out, skillLibraryItemDTO{
+			Name:        s.Name,
+			Description: s.Description,
+			Source:      s.Source,
+			Enabled:     s.Enabled,
+		})
+	}
+	return c.JSON(fiber.Map{"skills": out})
+}
+
+// GetAgentSkills returns the agent's attached skills with pinned/origin.
+func (h *Handler) GetAgentSkills(c fiber.Ctx) error {
+	ctx := c.Context()
+	if h.eng.SkillRegistry == nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "skill registry not initialized")
+	}
+	agentID := c.Params("id")
+	if _, err := h.eng.OrgManager.GetAgent(ctx, agentID); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "agent not found")
+	}
+	atts, err := h.eng.SkillRegistry.ListAttachments(ctx, agentID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"skills": toAgentSkillDTOs(atts)})
+}
+
+// AttachAgentSkill attaches a library skill to the agent as a human grant and
+// reboots the runtime so the next conversation sees it.
+func (h *Handler) AttachAgentSkill(c fiber.Ctx) error {
+	ctx := c.Context()
+	if h.eng.SkillRegistry == nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "skill registry not initialized")
+	}
+	agentID, skillName := c.Params("id"), c.Params("skill")
+	if _, err := h.eng.OrgManager.GetAgent(ctx, agentID); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "agent not found")
+	}
+	if _, err := h.eng.SkillRegistry.LookupSkill(ctx, skillName); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, fmt.Sprintf("skill %q not found", skillName))
+	}
+	if err := h.eng.SkillRegistry.AttachSkill(ctx, agentID, skillName); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	h.rebootAgentQuiet(agentID)
+	atts, err := h.eng.SkillRegistry.ListAttachments(ctx, agentID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"skills": toAgentSkillDTOs(atts)})
+}
+
+// DetachAgentSkill detaches a skill from the agent. Pinned role defaults are
+// rejected with 409; a skill that was never attached yields 404.
+func (h *Handler) DetachAgentSkill(c fiber.Ctx) error {
+	ctx := c.Context()
+	if h.eng.SkillRegistry == nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "skill registry not initialized")
+	}
+	agentID, skillName := c.Params("id"), c.Params("skill")
+	if _, err := h.eng.OrgManager.GetAgent(ctx, agentID); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "agent not found")
+	}
+	if _, err := h.eng.SkillRegistry.LookupSkill(ctx, skillName); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, fmt.Sprintf("skill %q not found", skillName))
+	}
+	switch err := h.eng.SkillRegistry.DetachSkill(ctx, agentID, skillName); {
+	case err == nil:
+	case errors.Is(err, engine.ErrSkillPinned):
+		return fiber.NewError(fiber.StatusConflict, "角色默认技能不可拆卸")
+	case errors.Is(err, engine.ErrSkillNotAttached):
+		return fiber.NewError(fiber.StatusNotFound, "该技能未装配到此 agent")
+	default:
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	h.rebootAgentQuiet(agentID)
+	atts, err := h.eng.SkillRegistry.ListAttachments(ctx, agentID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"skills": toAgentSkillDTOs(atts)})
+}
+
+// rebootAgentQuiet re-boots an agent runtime off the request context (Fiber
+// may recycle it after the response, cancelling in-flight DB queries); a
+// failure only logs — the persisted state change still stands.
+func (h *Handler) rebootAgentQuiet(agentID string) {
+	if err := h.eng.RebootAgent(context.Background(), agentID); err != nil {
+		h.logger.Warn("reboot agent after skill change failed", "agent", agentID, "error", err)
+	}
 }
 
 // ---------------------------------------------------------------------------

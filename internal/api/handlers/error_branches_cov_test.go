@@ -382,7 +382,7 @@ func TestHCListExternalSkills_ScanError500(t *testing.T) {
 	require.NoError(t, os.WriteFile(filePath, []byte("x"), 0o644))
 	env.eng.ExternalSkillScanner.SetSource("claude", filePath)
 
-	resp := doGet(t, env.app, "/api/v1/skills")
+	resp := doGet(t, env.app, "/api/v1/settings/skills")
 	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 }
 

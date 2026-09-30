@@ -93,6 +93,12 @@ func (s *Server) setupRoutes() {
 	// Role templates
 	api.Get("/role-templates", h.ListRoleTemplates)
 
+	// Skill assembly (DSN_39)
+	api.Get("/skills", h.GetSkillLibrary)
+	api.Get("/agents/:id/skills", h.GetAgentSkills)
+	api.Post("/agents/:id/skills/:skill", h.AttachAgentSkill)
+	api.Delete("/agents/:id/skills/:skill", h.DetachAgentSkill)
+
 	// Rooms
 	api.Get("/rooms", h.ListRoomsWithUnread)
 	api.Get("/rooms/:id", h.GetRoom)

@@ -43,6 +43,14 @@ func setupEnv(t *testing.T) *testEnv {
 	}
 
 	eng := engine.NewEngine(cfg, sdb.DB, sdb.DB)
+	// Isolate the external skill scanner from the developer's real
+	// ~/.claude/skills before boot sync registers anything — otherwise the
+	// machine's personal skills leak into the test registry (visible since
+	// DSN_39 exposed GET /skills). Individual tests can still point the
+	// scanner at their own dirs via SetSource.
+	if eng.ExternalSkillScanner != nil {
+		eng.ExternalSkillScanner.SetSource("claude", t.TempDir())
+	}
 	ctx := context.Background()
 	require.NoError(t, eng.Init(ctx))
 	require.NoError(t, eng.Start(ctx))
@@ -63,6 +71,10 @@ func setupEnv(t *testing.T) *testEnv {
 	api.Patch("/agents/:id", h.UpdateAgent)
 	api.Delete("/agents/:id", h.DeleteAgent)
 	api.Get("/role-templates", h.ListRoleTemplates)
+	api.Get("/skills", h.GetSkillLibrary)
+	api.Get("/agents/:id/skills", h.GetAgentSkills)
+	api.Post("/agents/:id/skills/:skill", h.AttachAgentSkill)
+	api.Delete("/agents/:id/skills/:skill", h.DetachAgentSkill)
 	api.Get("/rooms", h.ListRooms)
 	api.Get("/rooms/:id", h.GetRoom)
 	api.Get("/rooms/:id/messages", h.ListMessages)

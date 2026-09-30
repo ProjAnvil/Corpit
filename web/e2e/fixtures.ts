@@ -1,6 +1,7 @@
 import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test'
 import type {
   Agent,
+  AgentSkillAttachment,
   AISettings,
   AuditLog,
   Corp,
@@ -8,6 +9,7 @@ import type {
   Message,
   Room,
   RoomMember,
+  SkillLibraryItem,
   Task,
 } from '../src/types'
 
@@ -34,6 +36,10 @@ export interface World {
   logs: AuditLog[]
   /** 捕获到的 POST /rooms 请求体，供创建流程断言 */
   createRoomRequests: Record<string, unknown>[]
+  /** 技能库（GET /skills）— DSN_39 装配台 */
+  skillLibrary: SkillLibraryItem[]
+  /** agentId → 已装配技能（GET/POST/DELETE /agents/:id/skills） */
+  agentSkills: Record<string, AgentSkillAttachment[]>
   _idSeq: number
 }
 
@@ -135,6 +141,21 @@ export function makeWorld(): World {
       { id: 'log-2', agent_id: 'agent-ada', action: 'message_sent', detail: { room: 'room-general' }, created_at: '2026-09-01T11:00:00+08:00' },
     ],
     createRoomRequests: [],
+    skillLibrary: [
+      { name: 'divergent-thinking', description: '发散思维引导：先发散后收敛，产出多方案对比', source: 'bundled', enabled: true },
+      { name: 'structured-breakdown', description: 'MECE 结构化拆解到可执行任务', source: 'bundled', enabled: true },
+      { name: 'five-whys', description: '五问根因分析：表象→因果链→真因→对策', source: 'bundled', enabled: true },
+      { name: 'stakeholder-perspective', description: '干系人地图与换位沟通', source: 'bundled', enabled: true },
+      { name: 'legacy-skill', description: '已停用的技能', source: 'workspace', enabled: false },
+    ],
+    agentSkills: {
+      'agent-bella': [
+        { name: 'divergent-thinking', description: '发散思维引导', source: 'bundled', pinned: true, origin: 'builtin' },
+      ],
+      'agent-ada': [
+        { name: 'structured-breakdown', description: 'MECE 拆解', source: 'bundled', pinned: true, origin: 'builtin' },
+      ],
+    },
     _idSeq: 100,
   }
 }
@@ -212,6 +233,36 @@ function resolve(
   if (method === 'GET' && path === '/role-templates') return { body: { templates: [] } }
   if ((m = path.match(/^\/agents\/([^/]+)\/settings$/))) {
     return { body: { ...AGENT_SETTINGS } }
+  }
+  if (method === 'GET' && path === '/skills') return { body: { skills: world.skillLibrary } }
+  if ((m = path.match(/^\/agents\/([^/]+)\/skills$/))) {
+    return { body: { skills: world.agentSkills[m[1]] ?? [] } }
+  }
+  if ((m = path.match(/^\/agents\/([^/]+)\/skills\/([^/]+)$/))) {
+    const agentId = m[1]!
+    const skillName = decodeURIComponent(m[2]!)
+    const list = () => world.agentSkills[agentId] ?? []
+    if (method === 'GET') return { body: { skills: list() } }
+    if (method === 'POST') {
+      const lib = world.skillLibrary.find((sk) => sk.name === skillName)
+      if (!lib) return { status: 404, body: { error: { code: 'not_found', message: 'skill not found' } } }
+      const existing = list()
+      if (!existing.some((sk) => sk.name === skillName)) {
+        world.agentSkills[agentId] = [
+          ...existing,
+          { name: lib.name, description: lib.description, source: lib.source, pinned: false, origin: 'human' },
+        ]
+      }
+      return { body: { skills: world.agentSkills[agentId] } }
+    }
+    if (method === 'DELETE') {
+      const existing = list()
+      const hit = existing.find((sk) => sk.name === skillName)
+      if (!hit) return { status: 404, body: { error: { code: 'not_found', message: '该技能未装配到此 agent' } } }
+      if (hit.pinned) return { status: 409, body: { error: { code: 'skill_pinned', message: '角色默认技能不可拆卸' } } }
+      world.agentSkills[agentId] = existing.filter((sk) => sk.name !== skillName)
+      return { body: { skills: world.agentSkills[agentId] } }
+    }
   }
   if ((m = path.match(/^\/agents\/([^/]+)\/memories$/))) return { body: { memories: [] } }
   if ((m = path.match(/^\/agents\/([^/]+)\/trusted-zones$/))) {

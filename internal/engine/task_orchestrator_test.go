@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -523,4 +524,66 @@ func TestTaskOrchestrator_OnRoomPhaseChanged_AutoAdvance(t *testing.T) {
 	stage := to.states["task-phase"].Stage
 	to.mu.RUnlock()
 	assert.Equal(t, StageAssigning, stage)
+}
+
+func TestTaskOrchestrator_GetStateReturnsRaceFreeSnapshot(t *testing.T) {
+	eb := NewEventBus()
+	to := NewTaskOrchestrator(&Engine{}, eb, OrchestrationConfig{})
+
+	state := &OrchestrationState{
+		TaskID: "task-snap", RoomID: "room-1", Stage: StageCreated, CEOID: "ceo-1",
+		Subtasks:  []string{"sub-1"},
+		Assignees: map[string]string{"sub-1": "ic-1"},
+	}
+	to.mu.Lock()
+	to.states["task-snap"] = state
+	to.mu.Unlock()
+
+	// Two writers advance the stage and publish events (mirroring the
+	// orchestrator's goroutines) while the main goroutine reads through the
+	// public accessor; under -race this only stays clean if GetState returns a
+	// lock-synchronized copy and publishStageChanged reads under the lock.
+	stages := []OrchestrationStage{
+		StageDecomposing, StageTeamAssembly, StagePlanning, StageAwaitApproval,
+		StageAssigning, StageExecuting, StageReporting, StageCompleted,
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				to.mu.Lock()
+				to.transitionLocked(state, stages[(i+w)%len(stages)])
+				to.mu.Unlock()
+				to.publishStageChanged(state)
+			}
+		}(w)
+	}
+	for i := 0; i < 200; i++ {
+		snap, err := to.GetState("task-snap")
+		require.NoError(t, err)
+		_ = snap.Stage
+		_ = snap.Subtasks[0]
+		_ = snap.Assignees["sub-1"]
+	}
+	wg.Wait()
+
+	// The snapshot is a copy: mutating it must not leak into internal state.
+	snap, err := to.GetState("task-snap")
+	require.NoError(t, err)
+	snap.Stage = StageCompleted
+	snap.Subtasks[0] = "mutated"
+	snap.Assignees["sub-1"] = "mutated"
+
+	fresh, err := to.GetState("task-snap")
+	require.NoError(t, err)
+	assert.Equal(t, "sub-1", fresh.Subtasks[0])
+	assert.Equal(t, "ic-1", fresh.Assignees["sub-1"])
+	assert.NotEqual(t, "mutated", fresh.Subtasks[0])
+
+	to.mu.RLock()
+	internalStage := to.states["task-snap"].Stage
+	to.mu.RUnlock()
+	assert.Contains(t, stages, internalStage)
 }

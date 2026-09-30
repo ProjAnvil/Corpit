@@ -99,7 +99,9 @@ func (to *TaskOrchestrator) Stop() {
 	to.logger.Info("task orchestrator stopped")
 }
 
-// GetState returns the orchestration state for a task.
+// GetState returns a snapshot copy of the orchestration state for a task.
+// The live state is mutated by orchestration goroutines under to.mu, so the
+// returned copy is the only race-free way for callers to inspect it.
 func (to *TaskOrchestrator) GetState(taskID string) (*OrchestrationState, error) {
 	to.mu.RLock()
 	defer to.mu.RUnlock()
@@ -108,7 +110,7 @@ func (to *TaskOrchestrator) GetState(taskID string) (*OrchestrationState, error)
 	if !ok {
 		return nil, fmt.Errorf("orchestration state not found for task %s", taskID)
 	}
-	return state, nil
+	return state.snapshot(), nil
 }
 
 // ApprovePlan advances an orchestration from await_approval to assigning.
@@ -417,16 +419,20 @@ func (to *TaskOrchestrator) onRoomPhaseChanged(event Event) {
 	}
 
 	to.mu.Lock()
-	defer to.mu.Unlock()
-
+	var advanced []*OrchestrationState
 	for _, state := range to.states {
 		if state.RoomID == event.RoomID && state.Stage == StageAwaitApproval {
 			to.transitionLocked(state, StageAssigning)
-			to.mu.Unlock()
-			to.publishStageChanged(state)
-			to.mu.Lock()
-			go to.assignSubtasks(context.Background(), state)
+			advanced = append(advanced, state)
 		}
+	}
+	to.mu.Unlock()
+
+	// Publish and dispatch outside the lock: handlers run synchronously and
+	// publishStageChanged must not be re-entered while holding to.mu.
+	for _, state := range advanced {
+		to.publishStageChanged(state)
+		go to.assignSubtasks(context.Background(), state)
 	}
 }
 
@@ -436,14 +442,34 @@ func (to *TaskOrchestrator) transitionLocked(state *OrchestrationState, stage Or
 	state.UpdatedAt = time.Now()
 }
 
-// publishStageChanged emits an EventOrchestrationStageChanged event.
+// snapshot returns a deep copy of the state. The caller must hold the
+// orchestrator's mu (read or write) so the source fields cannot be mutated
+// concurrently while copying.
+func (s *OrchestrationState) snapshot() *OrchestrationState {
+	cp := *s
+	cp.Subtasks = append([]string(nil), s.Subtasks...)
+	cp.Assignees = make(map[string]string, len(s.Assignees))
+	for k, v := range s.Assignees {
+		cp.Assignees[k] = v
+	}
+	return &cp
+}
+
+// publishStageChanged emits an EventOrchestrationStageChanged event. It must
+// be called without holding to.mu: event handlers run synchronously and may
+// call back into the orchestrator. The published fields are snapshotted under
+// the read lock so concurrent stage transitions cannot race with the read.
 func (to *TaskOrchestrator) publishStageChanged(state *OrchestrationState) {
-	to.eventBus.Publish(Event{
+	to.mu.RLock()
+	ev := Event{
 		Type:   EventOrchestrationStageChanged,
 		RoomID: state.RoomID,
 		Data: map[string]string{
 			"task_id": state.TaskID,
 			"stage":   string(state.Stage),
 		},
-	})
+	}
+	to.mu.RUnlock()
+
+	to.eventBus.Publish(ev)
 }

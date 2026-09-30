@@ -726,6 +726,15 @@ func TestUvPipUninstall_Branches(t *testing.T) {
 func TestUvRunScript_Branches(t *testing.T) {
 	ctx := context.Background()
 
+	// PyscriptsDir is CWD-relative (internal/mcp/pyscripts). Pin the
+	// process working directory to a per-test temp dir FIRST so every
+	// script fixture below resolves to a path unique to this test run.
+	// Writing into the shared <pkgdir>/internal tree instead raced across
+	// concurrent `go test` processes on this package (one process's
+	// RemoveAll cleanup deleted the other's demo.py mid-test) and broke
+	// when a leftover tree from a crashed run already existed.
+	t.Chdir(t.TempDir())
+
 	t.Run("uv bootstrap failure surfaces", func(t *testing.T) {
 		um, cleanup := newTestUvManager(t)
 		defer cleanup()
@@ -749,17 +758,11 @@ func TestUvRunScript_Branches(t *testing.T) {
 		assert.Contains(t, err.Error(), "script not found")
 	})
 
-	// Register a real script file under PyscriptsDir. PyscriptsDir is
-	// CWD-relative (internal/mcp/pyscripts), which inside this package's
-	// test run does not exist — create it and remove the whole tree after
-	// the test so no stray files pollute the package directory.
+	// Register a real script file under PyscriptsDir. The CWD was pinned
+	// to a per-test temp dir above, so this lands in a unique path and the
+	// testing framework reclaims it automatically.
 	scriptsDir := config.PyscriptsDir()
-	_, statErr := os.Stat(scriptsDir)
-	createdScriptsDir := os.IsNotExist(statErr)
 	require.NoError(t, os.MkdirAll(scriptsDir, 0o755))
-	if createdScriptsDir {
-		t.Cleanup(func() { _ = os.RemoveAll(filepath.Join("internal")) })
-	}
 	uvWriteFile(t, filepath.Join(scriptsDir, "demo.py"), []byte("# PEP 723 stub\n"))
 
 	t.Run("json stdout is parsed into Result", func(t *testing.T) {

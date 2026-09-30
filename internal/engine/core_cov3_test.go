@@ -501,12 +501,16 @@ func TestCcTaskOrchestrator_ApprovalFlow(t *testing.T) {
 	require.Equal(t, StageDecomposing, st.Stage)
 
 	// Drive the state machine manually through team assembly → await approval.
+	// GetState returns a snapshot copy, so mutate the live state under the lock.
 	to.mu.Lock()
-	to.transitionLocked(st, StageTeamAssembly)
-	st.Subtasks = []string{apprSub.ID}
+	live := to.states[parent.ID]
+	to.transitionLocked(live, StageTeamAssembly)
+	live.Subtasks = []string{apprSub.ID}
 	to.mu.Unlock()
-	to.assembleTeam(ctx, st)
-	require.Equal(t, StageAwaitApproval, st.Stage)
+	to.assembleTeam(ctx, live)
+	to.mu.RLock()
+	assert.Equal(t, StageAwaitApproval, live.Stage)
+	to.mu.RUnlock()
 
 	// Approve from the wrong stage first (already await_approval → ok path).
 	require.NoError(t, to.ApprovePlan(parent.ID))
@@ -514,14 +518,16 @@ func TestCcTaskOrchestrator_ApprovalFlow(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		to.mu.RLock()
-		stage := st.Stage
+		stage := live.Stage
 		to.mu.RUnlock()
 		if stage == StageExecuting {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	assert.Equal(t, StageExecuting, st.Stage)
+	to.mu.RLock()
+	assert.Equal(t, StageExecuting, live.Stage)
+	to.mu.RUnlock()
 
 	// Wrong-stage approve/reject now fail.
 	require.Error(t, to.ApprovePlan(parent.ID))

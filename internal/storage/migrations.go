@@ -854,21 +854,24 @@ ALTER TABLE tasks ADD COLUMN expected_artifacts TEXT NOT NULL DEFAULT '[]';
 // ddlCorpV16 extends the skills.source CHECK to allow 'bundled' (DSN_34 §10 /
 // DSN_39 §4) and adds agent_skills.pinned — the non-detachable flag for role
 // default skills. SQLite cannot ALTER a CHECK constraint, so skills is rebuilt
-// with the standard rename→create→copy→drop dance. Two traps, both verified
-// against sqlite3 (see DSN_39 §4):
-//   - foreign_keys=OFF wraps the dance: with FK on, RENAME rewrites the
-//     agent_skills references to the renamed table and DROP then trips the
-//     foreign-key check (legacy_alter_table does NOT prevent this). The
-//     trailing ON restores the per-connection DSN default (both Open and
-//     OpenMemory enable it). The pragma is a no-op inside a transaction, and
-//     applyMigrations executes each migration as autocommit statements, so it
-//     takes effect here.
+// with the standard rename→create→copy→drop dance. Three verified traps
+// (driver behavior confirmed by schema probe, see DSN_39 §4):
+//   - legacy_alter_table=ON around RENAME: reference rewriting on RENAME is
+//     governed by this pragma (NOT by foreign_keys) — without it, the child
+//     FK clauses in agent_skills/skill_role_defaults get rewritten to point at
+//     the soon-to-be-dropped renamed table, and every later INSERT fails with
+//     "no such table: main.skills_old_v13".
+//   - foreign_keys=OFF guards DROP TABLE: with FK on, DROP runs an implicit
+//     DELETE FROM that trips the child-row check on DBs with existing grants.
+//     The trailing ON restores the per-connection DSN default (both Open and
+//     OpenMemory enable it).
 //   - the source index is created AFTER dropping the old table: RENAME carries
 //     indexes along, so an earlier CREATE INDEX IF NOT EXISTS would silently
 //     skip (the name still lives on the renamed table) and then vanish with it.
 // The copy lists columns explicitly (never SELECT *) to survive column drift.
 const ddlCorpV16 = `
 PRAGMA foreign_keys=OFF;
+PRAGMA legacy_alter_table=ON;
 ALTER TABLE skills RENAME TO skills_old_v13;
 CREATE TABLE skills (
     id           TEXT PRIMARY KEY,
@@ -886,6 +889,7 @@ CREATE TABLE skills (
 INSERT INTO skills (id, corp_id, name, source, description, file_path, enabled, content_hash, created_at, updated_at)
 SELECT id, corp_id, name, source, description, file_path, enabled, content_hash, created_at, updated_at FROM skills_old_v13;
 DROP TABLE skills_old_v13;
+PRAGMA legacy_alter_table=OFF;
 PRAGMA foreign_keys=ON;
 CREATE INDEX IF NOT EXISTS idx_skills_source ON skills(source);
 ALTER TABLE agent_skills ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;

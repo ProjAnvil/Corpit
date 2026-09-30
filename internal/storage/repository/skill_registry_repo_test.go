@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
@@ -504,4 +505,123 @@ func TestSkillRegistryRepo_DeleteGrantsByAgentAndGrantedBy(t *testing.T) {
 	require.NoError(t, repo.DeleteGrantsByAgentAndGrantedBy(ctx, alice.ID, alice.ID))
 	assertGranted(t, alice.ID, "alice-manual", false)
 	assertGranted(t, bob.ID, "bob-sys", true)
+}
+
+// --- DSN_39: pinned grants, attachments, counts, source priority ---
+
+// insertSkillForTest upserts a skill and returns it.
+func insertSkillForTest(t *testing.T, repo *repository.SkillRegistryRepo, corpID, name, source string) *repository.Skill {
+	t.Helper()
+	s := &repository.Skill{CorpID: corpID, Name: name, Source: source, Description: "d-" + name, Enabled: true}
+	require.NoError(t, repo.UpsertSkill(context.Background(), s))
+	return s
+}
+
+func TestSkillRegistryRepo_GrantPinnedFreshRow(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	ctx := context.Background()
+	skill := insertSkillForTest(t, repo, corp.ID, "divergent-thinking", "bundled")
+
+	require.NoError(t, repo.GrantAgentSkillPinned(ctx, agent.ID, skill.ID, "builtin"))
+
+	row, err := repo.GetAgentSkillRow(ctx, agent.ID, skill.ID)
+	require.NoError(t, err)
+	assert.True(t, row.Pinned)
+	assert.Equal(t, "builtin", row.GrantedBy)
+
+	// Idempotent: a second pinned grant must not duplicate the row.
+	require.NoError(t, repo.GrantAgentSkillPinned(ctx, agent.ID, skill.ID, "builtin"))
+	var cnt int
+	require.NoError(t, repo.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM agent_skills WHERE agent_id = ? AND skill_id = ?`, agent.ID, skill.ID).Scan(&cnt))
+	assert.Equal(t, 1, cnt)
+}
+
+func TestSkillRegistryRepo_GrantPinnedConflictKeepsExistingRow(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	ctx := context.Background()
+	skill := insertSkillForTest(t, repo, corp.ID, "five-whys", "bundled")
+
+	// Existing manual attach must never be upgraded into a locked default.
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, skill.ID, "human"))
+	require.NoError(t, repo.GrantAgentSkillPinned(ctx, agent.ID, skill.ID, "builtin"))
+
+	row, err := repo.GetAgentSkillRow(ctx, agent.ID, skill.ID)
+	require.NoError(t, err)
+	assert.False(t, row.Pinned, "manual grant must not be upgraded to pinned")
+	assert.Equal(t, "human", row.GrantedBy)
+}
+
+func TestSkillRegistryRepo_GetAgentSkillRowNotFound(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	skill := insertSkillForTest(t, repo, corp.ID, "x", "workspace")
+	_, err := repo.GetAgentSkillRow(context.Background(), agent.ID, skill.ID)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+func TestSkillRegistryRepo_GetSkillByNamePriority(t *testing.T) {
+	repo, corp, _ := setupSkillRepoTest(t)
+	ctx := context.Background()
+	insertSkillForTest(t, repo, corp.ID, "plan", "bundled")
+	insertSkillForTest(t, repo, corp.ID, "plan", "claude")
+	insertSkillForTest(t, repo, corp.ID, "plan", "workspace")
+
+	got, err := repo.GetSkillByName(ctx, "plan")
+	require.NoError(t, err)
+	assert.Equal(t, "workspace", got.Source, "workspace must shadow claude and bundled")
+
+	// Drop the workspace row → claude wins next.
+	_, err = repo.DB().ExecContext(ctx, `DELETE FROM skills WHERE source = 'workspace' AND name = 'plan'`)
+	require.NoError(t, err)
+	got, err = repo.GetSkillByName(ctx, "plan")
+	require.NoError(t, err)
+	assert.Equal(t, "claude", got.Source, "claude must shadow bundled")
+}
+
+func TestSkillRegistryRepo_ListAgentSkillAttachments(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	ctx := context.Background()
+	pinned := insertSkillForTest(t, repo, corp.ID, "structured-breakdown", "bundled")
+	manual := insertSkillForTest(t, repo, corp.ID, "code-review", "claude")
+	insertSkillForTest(t, repo, corp.ID, "orphan", "workspace") // not attached
+
+	require.NoError(t, repo.GrantAgentSkillPinned(ctx, agent.ID, pinned.ID, "builtin"))
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, manual.ID, "human"))
+
+	atts, err := repo.ListAgentSkillAttachments(ctx, agent.ID)
+	require.NoError(t, err)
+	require.Len(t, atts, 2)
+	// Ordered by name.
+	assert.Equal(t, "code-review", atts[0].Name)
+	assert.False(t, atts[0].Pinned)
+	assert.Equal(t, "human", atts[0].GrantedBy)
+	assert.Equal(t, "claude", atts[0].Source)
+	assert.Equal(t, "structured-breakdown", atts[1].Name)
+	assert.True(t, atts[1].Pinned)
+	assert.Equal(t, "builtin", atts[1].GrantedBy)
+}
+
+func TestSkillRegistryRepo_CountGrantsByAgentIDs(t *testing.T) {
+	repo, corp, agent := setupSkillRepoTest(t)
+	ctx := context.Background()
+
+	agentRepo := repository.NewAgentRepo(repo.DB())
+	other := &repository.Agent{CorpID: corp.ID, Name: "Bob", Role: "Engineer", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"}
+	require.NoError(t, agentRepo.Create(ctx, other))
+
+	s1 := insertSkillForTest(t, repo, corp.ID, "s1", "bundled")
+	s2 := insertSkillForTest(t, repo, corp.ID, "s2", "bundled")
+	require.NoError(t, repo.GrantAgentSkillPinned(ctx, agent.ID, s1.ID, "builtin"))
+	require.NoError(t, repo.GrantAgentSkill(ctx, agent.ID, s2.ID, "human"))
+
+	counts, err := repo.CountGrantsByAgentIDs(ctx, []string{agent.ID, other.ID, "ghost"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, counts[agent.ID])
+	assert.Equal(t, 0, counts[other.ID], "missing ids default to 0 via map access")
+	assert.Equal(t, 0, counts["ghost"])
+
+	empty, err := repo.CountGrantsByAgentIDs(ctx, nil)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
 }

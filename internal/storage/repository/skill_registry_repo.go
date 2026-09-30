@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -24,13 +25,16 @@ type Skill struct {
 }
 
 // AgentSkill represents a row in the agent_skills table (DSN_24 §5.2).
-// It records an explicit grant of a skill to an agent.
+// It records an explicit grant of a skill to an agent. Pinned marks
+// non-detachable role-default grants (DSN_39 §4): pinned rows survive sync
+// wipes and are rejected by the detach path.
 type AgentSkill struct {
 	ID        string
 	AgentID   string
 	SkillID   string
-	GrantedBy string // "system" | "human" | "migration" | agent ID
+	GrantedBy string // "system" | "human" | "builtin" | "migration" | agent ID
 	GrantedAt time.Time
+	Pinned    bool
 }
 
 // SkillRoleDefault represents a row in the skill_role_defaults table (DSN_24 §5.3).
@@ -51,6 +55,10 @@ type SkillRegistryRepo struct {
 func NewSkillRegistryRepo(db *sql.DB) *SkillRegistryRepo {
 	return &SkillRegistryRepo{db: db}
 }
+
+// DB exposes the underlying handle (read-mostly helper for tests and
+// diagnostics; callers must not close it).
+func (r *SkillRegistryRepo) DB() *sql.DB { return r.db }
 
 // UpsertSkill inserts or updates a skill row. The (corp_id, name, source)
 // UNIQUE constraint drives the upsert: on conflict, description, file_path,
@@ -78,14 +86,19 @@ func (r *SkillRegistryRepo) UpsertSkill(ctx context.Context, s *Skill) error {
 
 // GetSkillByName returns the first enabled skill matching the given name
 // in the current corp DB. If no skill is found, sql.ErrNoRows is returned.
-// When multiple sources exist for the same name, the workspace source is
-// preferred (ORDER BY CASE).
+// When multiple sources exist for the same name, the highest-priority source
+// wins: workspace > claude > bundled (DSN_34 §8.1 — the most intentional a
+// source is, the more it shadows system-level defaults).
 func (r *SkillRegistryRepo) GetSkillByName(ctx context.Context, name string) (*Skill, error) {
 	row := r.db.QueryRowContext(ctx, `
 		SELECT id, corp_id, name, source, description, file_path, enabled, content_hash, created_at, updated_at
 		FROM skills
 		WHERE name = ? AND enabled = 1
-		ORDER BY CASE source WHEN 'workspace' THEN 0 ELSE 1 END
+		ORDER BY CASE source
+			WHEN 'workspace' THEN 0
+			WHEN 'claude' THEN 1
+			WHEN 'bundled' THEN 2
+			ELSE 3 END
 		LIMIT 1`, name)
 	return scanSkill(row)
 }
@@ -164,6 +177,106 @@ func (r *SkillRegistryRepo) RevokeAgentSkill(ctx context.Context, agentID, skill
 		return fmt.Errorf("revoke skill %s from agent %s: %w", skillID, agentID, err)
 	}
 	return nil
+}
+
+// GrantAgentSkillPinned writes a pinned (non-detachable) grant, used for
+// role-template default skills (DSN_39 §5.2). ON CONFLICT DO NOTHING means an
+// existing row always wins untouched — a manual user attach is never upgraded
+// into a locked default. Idempotent.
+func (r *SkillRegistryRepo) GrantAgentSkillPinned(ctx context.Context, agentID, skillID, grantedBy string) error {
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO agent_skills (id, agent_id, skill_id, granted_by, pinned)
+		VALUES (?, ?, ?, ?, 1)
+		ON CONFLICT(agent_id, skill_id) DO NOTHING`,
+		NewID(), agentID, skillID, grantedBy)
+	if err != nil {
+		return fmt.Errorf("grant pinned skill %s to agent %s: %w", skillID, agentID, err)
+	}
+	return nil
+}
+
+// GetAgentSkillRow returns the explicit agent_skills row for an (agent, skill)
+// pair, including the pinned flag. Returns sql.ErrNoRows (wrapped) when the
+// agent has no explicit grant for the skill.
+func (r *SkillRegistryRepo) GetAgentSkillRow(ctx context.Context, agentID, skillID string) (*AgentSkill, error) {
+	row := r.db.QueryRowContext(ctx, `
+		SELECT id, agent_id, skill_id, granted_by, granted_at, pinned
+		FROM agent_skills WHERE agent_id = ? AND skill_id = ?`, agentID, skillID)
+	a := &AgentSkill{}
+	err := row.Scan(&a.ID, &a.AgentID, &a.SkillID, &a.GrantedBy, &a.GrantedAt, &a.Pinned)
+	if err != nil {
+		return nil, fmt.Errorf("get agent skill row %s/%s: %w", agentID, skillID, err)
+	}
+	return a, nil
+}
+
+// AgentSkillAttachment is the assembly-view projection of one explicit grant:
+// the skill's presentation fields plus provenance (DSN_39 §6).
+type AgentSkillAttachment struct {
+	Name        string
+	Description string
+	Source      string
+	GrantedBy   string
+	Pinned      bool
+}
+
+// ListAgentSkillAttachments returns every explicit agent_skills row for the
+// agent joined with skill presentation fields, ordered by name. This is the
+// data source for the assembly bench UI (pinned lock badges, origin labels).
+func (r *SkillRegistryRepo) ListAgentSkillAttachments(ctx context.Context, agentID string) ([]AgentSkillAttachment, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT s.name, s.description, s.source, ast.granted_by, ast.pinned
+		FROM agent_skills ast
+		JOIN skills s ON ast.skill_id = s.id
+		WHERE ast.agent_id = ?
+		ORDER BY s.name`, agentID)
+	if err != nil {
+		return nil, fmt.Errorf("list skill attachments for agent %s: %w", agentID, err)
+	}
+	defer rows.Close()
+
+	var out []AgentSkillAttachment
+	for rows.Next() {
+		var a AgentSkillAttachment
+		var pinned int
+		if err := rows.Scan(&a.Name, &a.Description, &a.Source, &a.GrantedBy, &pinned); err != nil {
+			return nil, fmt.Errorf("scan skill attachment: %w", err)
+		}
+		a.Pinned = pinned == 1
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// CountGrantsByAgentIDs counts explicit agent_skills rows per agent ID. IDs
+// with no grants are simply absent from the returned map (callers treat map
+// access as 0). Empty input yields an empty map.
+func (r *SkillRegistryRepo) CountGrantsByAgentIDs(ctx context.Context, ids []string) (map[string]int, error) {
+	out := make(map[string]int, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := strings.Repeat("?,", len(ids))
+	q := `SELECT agent_id, COUNT(*) FROM agent_skills
+		WHERE agent_id IN (` + placeholders[:len(placeholders)-1] + `) GROUP BY agent_id`
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := r.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("count grants by agent ids: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, fmt.Errorf("scan grant count: %w", err)
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
 }
 
 // SetRoleDefault inserts a skill_role_defaults row. The UNIQUE(skill_id, org_level)

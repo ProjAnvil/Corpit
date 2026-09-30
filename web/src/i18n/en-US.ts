@@ -326,6 +326,7 @@ export default {
       enabledLabel: 'Enabled',
       notEnabledBadge: 'Disabled',
       notEnabledTooltip: 'This service is disabled and cannot be assembled',
+      editButton: 'Edit',
       test: 'Test',
       testing: 'Testing…',
       testOk: 'Connected',

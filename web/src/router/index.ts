@@ -94,6 +94,9 @@ const router = createRouter({
           path: 'skills',
           name: 'settings-skills',
           component: () => import('@/views/settings/SkillsSettings.vue'),
+          // DSN_40: the skills center grew into the assembly center; keep the
+          // legacy path and expose the new name as an alias.
+          alias: '/settings/assembly',
         },
         {
           path: 'python-bridge',

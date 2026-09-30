@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { UserRound } from 'lucide-vue-next'
+import { Lock, UserRound } from 'lucide-vue-next'
 import type { Agent } from '@/types'
 
 defineProps<{
@@ -8,6 +8,10 @@ defineProps<{
   selectedId: string | null
   loading?: boolean
   error?: string
+  /** Agent IDs that cannot participate in this bench (e.g. non-claude engines in the MCP bench, DSN_40). */
+  lockedIds?: string[]
+  /** Tooltip/aria-label explaining why a locked row is locked. */
+  lockedReason?: string
 }>()
 
 const emit = defineEmits<{
@@ -77,6 +81,12 @@ const { t } = useI18n()
         <span v-if="a.skills_count !== undefined" class="badge badge-sm badge-ghost shrink-0">
           {{ a.skills_count }}
         </span>
+        <span
+          v-if="lockedIds?.includes(a.id)"
+          class="text-base-content/25 shrink-0"
+          :title="lockedReason"
+          :aria-label="lockedReason"
+        ><Lock class="w-3.5 h-3.5" /></span>
       </button>
     </div>
   </div>

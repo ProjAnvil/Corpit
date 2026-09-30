@@ -327,6 +327,7 @@ export default {
       enabledLabel: '启用',
       notEnabledBadge: '未启用',
       notEnabledTooltip: '该服务未启用，不可装配',
+      editButton: '编辑',
       test: '测试',
       testing: '测试中…',
       testOk: '连接正常',

@@ -1,21 +1,40 @@
 <script setup lang="ts">
 /**
- * Skills Center shell (DSN_39 §7): in-page tabs — Assembly bench (default) and
- * library scan. The shell owns only the tab state; the bench owns data.
+ * Assembly Center shell (DSN_39 + DSN_40 appendix D1): in-page tabs —
+ * skills assembly | MCP assembly | skill library scan. The shell owns only
+ * tab state (synced with ?tab=, legacy "assembly" → skills) and the shared
+ * ?agent= deep link; each bench owns its data.
  */
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AssemblyBench from '@/components/skills/AssemblyBench.vue'
 import ScanPanel from '@/components/skills/ScanPanel.vue'
+import McpBench from '@/components/mcp/McpBench.vue'
+
+type Tab = 'skills' | 'mcp' | 'scan'
 
 const { t } = useI18n()
 const route = useRoute()
+const router = useRouter()
 
-const activeTab = ref<'assembly' | 'scan'>(
-  route.query.tab === 'scan' ? 'scan' : 'assembly',
-)
-const bench = ref<InstanceType<typeof AssemblyBench> | null>(null)
+function initialTab(): Tab {
+  const q = route.query.tab
+  if (q === 'mcp') return 'mcp'
+  if (q === 'scan') return 'scan'
+  if (q === 'skills' || q === 'assembly' || !q) return 'skills' // legacy "assembly"
+  return 'skills'
+}
+
+const activeTab = ref<Tab>(initialTab())
+const skillsBench = ref<InstanceType<typeof AssemblyBench> | null>(null)
+const mcpBench = ref<InstanceType<typeof McpBench> | null>(null)
+
+watch(activeTab, (tab) => {
+  void router.replace({ query: { ...route.query, tab: tab === 'skills' ? undefined : tab } })
+})
+
+const preselectAgentId = typeof route.query.agent === 'string' ? route.query.agent : undefined
 </script>
 
 <template>
@@ -25,30 +44,27 @@ const bench = ref<InstanceType<typeof AssemblyBench> | null>(null)
       <p class="text-sm text-base-content/50 mt-1">{{ t('skills.assembly.subtitle') }}</p>
       <div role="tablist" class="tabs tabs-box mt-3 w-fit">
         <button
+          v-for="tab in (['skills', 'mcp', 'scan'] as Tab[])"
+          :key="tab"
           role="tab"
           class="tab"
-          :class="activeTab === 'assembly' ? 'tab-active' : ''"
-          data-testid="tab-assembly"
-          @click="activeTab = 'assembly'"
-        >{{ t('skills.tabs.assembly') }}</button>
-        <button
-          role="tab"
-          class="tab"
-          :class="activeTab === 'scan' ? 'tab-active' : ''"
-          data-testid="tab-scan"
-          @click="activeTab = 'scan'"
-        >{{ t('skills.tabs.scan') }}</button>
+          :class="activeTab === tab ? 'tab-active' : ''"
+          :aria-selected="activeTab === tab"
+          :data-testid="`tab-${tab}`"
+          @click="activeTab = tab"
+        >{{ t(`skills.tabs.${tab}`) }}</button>
       </div>
     </div>
 
     <div class="flex-1 min-h-0">
-      <AssemblyBench
-        v-show="activeTab === 'assembly'"
-        ref="bench"
-        @scan-request="activeTab = 'scan'"
-      />
-      <div v-if="activeTab === 'scan'" class="overflow-y-auto h-full">
-        <ScanPanel @scanned="bench?.refreshLibrary()" />
+      <div v-show="activeTab === 'skills'" role="tabpanel" class="h-full">
+        <AssemblyBench ref="skillsBench" @scan-request="activeTab = 'scan'" />
+      </div>
+      <div v-show="activeTab === 'mcp'" role="tabpanel" class="h-full">
+        <McpBench ref="mcpBench" />
+      </div>
+      <div v-if="activeTab === 'scan'" role="tabpanel" class="overflow-y-auto h-full">
+        <ScanPanel @scanned="skillsBench?.refreshLibrary(); mcpBench?.refreshServices()" />
       </div>
     </div>
   </div>

@@ -12,6 +12,8 @@ import type {
   AgentSettings,
   AISettings,
   ExternalSkill,
+  SkillLibraryItem,
+  AgentSkillAttachment,
   ToolInfo,
   RoleTemplate,
   ProviderConfig,
@@ -307,6 +309,30 @@ export function updateAgentSettings(
 
 export function listExternalSkills(): Promise<{ skills: ExternalSkill[] }> {
   return request<{ skills: ExternalSkill[] }>('/settings/skills')
+}
+
+// --- Skill assembly (DSN_39) ---
+
+export function listSkillLibrary(): Promise<{ skills: SkillLibraryItem[] }> {
+  return request<{ skills: SkillLibraryItem[] }>('/skills')
+}
+
+export function listAgentSkills(id: string): Promise<{ skills: AgentSkillAttachment[] }> {
+  return request<{ skills: AgentSkillAttachment[] }>(`/agents/${encodeURIComponent(id)}/skills`)
+}
+
+export function attachAgentSkill(id: string, skill: string): Promise<{ skills: AgentSkillAttachment[] }> {
+  return request<{ skills: AgentSkillAttachment[] }>(
+    `/agents/${encodeURIComponent(id)}/skills/${encodeURIComponent(skill)}`,
+    { method: 'POST' },
+  )
+}
+
+export function detachAgentSkill(id: string, skill: string): Promise<{ skills: AgentSkillAttachment[] }> {
+  return request<{ skills: AgentSkillAttachment[] }>(
+    `/agents/${encodeURIComponent(id)}/skills/${encodeURIComponent(skill)}`,
+    { method: 'DELETE' },
+  )
 }
 
 // --- Available Tools ---

@@ -19,6 +19,8 @@ export interface Agent {
   model: string
   status: string
   created_at: string
+  /** Explicit skill attachments (pinned defaults included) — assembly bench roster badge (DSN_39). */
+  skills_count?: number
 }
 
 export interface Department {
@@ -238,6 +240,29 @@ export interface ExternalSkill {
   name: string
   description: string
   source: string
+}
+
+// --- Skill assembly (DSN_39) ---
+
+export type SkillSource = 'bundled' | 'claude' | 'workspace'
+
+/** One entry of the corp-wide skill library (GET /skills). */
+export interface SkillLibraryItem {
+  name: string
+  description: string
+  source: SkillSource
+  enabled: boolean
+}
+
+/** One explicit skill attachment of an agent (GET /agents/:id/skills). */
+export interface AgentSkillAttachment {
+  name: string
+  description: string
+  source: SkillSource
+  /** Role-default skills are locked and cannot be detached. */
+  pinned: boolean
+  /** builtin | human | system | <agentID> */
+  origin: string
 }
 
 export interface ToolInfo {

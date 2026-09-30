@@ -32,6 +32,7 @@ var migrations = []Migration{
 	{Version: 16, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
 	{Version: 17, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
 	{Version: 18, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
+	{Version: 19, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -59,6 +60,7 @@ var corpMigrations = []Migration{
 	{Version: 15, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
 	{Version: 16, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
 	{Version: 17, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
+	{Version: 18, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -893,6 +895,31 @@ PRAGMA legacy_alter_table=OFF;
 PRAGMA foreign_keys=ON;
 CREATE INDEX IF NOT EXISTS idx_skills_source ON skills(source);
 ALTER TABLE agent_skills ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+`
+
+// ddlCorpV17 creates the mcp_services corp table (DSN_40 §4.1): user-managed
+// external MCP servers assembled onto agents. name doubles as the MCP server
+// key (mcp__<name>__<tool>) and is constrained to the open-spec skill charset
+// by the API layer. env/headers blobs may hold secrets — they are stored
+// encrypted by the caller (engine codec) and never leave the backend in
+// plaintext (DTOs expose only *_configured booleans).
+const ddlCorpV17 = `
+CREATE TABLE IF NOT EXISTS mcp_services (
+    id         TEXT PRIMARY KEY,
+    corp_id    TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    transport  TEXT NOT NULL CHECK(transport IN ('stdio','sse','http')),
+    command    TEXT NOT NULL DEFAULT '',
+    args       TEXT NOT NULL DEFAULT '[]',
+    env        TEXT,
+    url        TEXT NOT NULL DEFAULT '',
+    headers    TEXT,
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(corp_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_services_corp ON mcp_services(corp_id);
 `
 
 // ddlMemoriesFTSTrigramRebuild rebuilds the memories_fts virtual table with

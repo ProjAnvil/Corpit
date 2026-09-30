@@ -23,15 +23,15 @@ func corpV16OldDB(t *testing.T) *DB {
 func corpV16Seed(t *testing.T, db *DB) {
 	t.Helper()
 	// Corp-schema DBs have no corps table (corp_id columns carry no FK).
-	corpV16Exec(t, db, `INSERT INTO agents (id, corp_id, name, role, level, model, config)
+	mustExec(t, db, `INSERT INTO agents (id, corp_id, name, role, level, model, config)
 		VALUES ('a1','c1','Diana','产品经理','Manager','sonnet','{}')`)
-	corpV16Exec(t, db, `INSERT INTO skills (id, corp_id, name, source, description, content_hash)
+	mustExec(t, db, `INSERT INTO skills (id, corp_id, name, source, description, content_hash)
 		VALUES ('s1','c1','old-skill','workspace','desc','hash1')`)
-	corpV16Exec(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id, granted_by)
+	mustExec(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id, granted_by)
 		VALUES ('g1','a1','s1','human')`)
 }
 
-func corpV16Exec(t *testing.T, db *DB, q string) {
+func mustExec(t *testing.T, db *DB, q string) {
 	t.Helper()
 	if _, err := db.Exec(q); err != nil {
 		t.Fatalf("exec %q: %v", q, err)
@@ -84,7 +84,7 @@ func TestCorpV16CheckAllowsBundled(t *testing.T) {
 	if err := MigrateCorp(db.DB); err != nil {
 		t.Fatal(err)
 	}
-	corpV16Exec(t, db, `INSERT INTO skills (id, corp_id, name, source) VALUES ('b1','c1','divergent-thinking','bundled')`)
+	mustExec(t, db, `INSERT INTO skills (id, corp_id, name, source) VALUES ('b1','c1','divergent-thinking','bundled')`)
 	if _, err := db.Exec(`INSERT INTO skills (id, corp_id, name, source) VALUES ('b2','c1','x','bogus')`); err == nil {
 		t.Fatal("CHECK should reject source='bogus'")
 	}

@@ -1,0 +1,153 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createRouter, createMemoryHistory } from 'vue-router'
+import { createPinia, setActivePinia } from 'pinia'
+import i18n from '@/i18n'
+import AssemblyBench from '../AssemblyBench.vue'
+import { attachAgentSkill, listAgentSkills, listAgents, listSkillLibrary } from '@/api/client'
+import type { Agent, AgentSkillAttachment, SkillLibraryItem } from '@/types'
+
+vi.mock('@/api/client', () => ({
+  listAgents: vi.fn(),
+  listAgentSkills: vi.fn(),
+  listSkillLibrary: vi.fn(),
+  attachAgentSkill: vi.fn(),
+  detachAgentSkill: vi.fn(),
+}))
+
+const listAgentsMock = vi.mocked(listAgents)
+const listAgentSkillsMock = vi.mocked(listAgentSkills)
+const listSkillLibraryMock = vi.mocked(listSkillLibrary)
+const attachMock = vi.mocked(attachAgentSkill)
+
+const agents: Agent[] = [
+  { id: 'a1', name: 'Diana Zhang', role: '产品经理', level: 'Manager', dept_id: 'd1', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
+  { id: 'a2', name: 'Charlie Li', role: '后端工程师', level: 'IC', dept_id: 'd2', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
+]
+
+const library: SkillLibraryItem[] = [
+  { name: 'divergent-thinking', description: '发散思维', source: 'bundled', enabled: true },
+  { name: 'five-whys', description: '五问根因', source: 'bundled', enabled: true },
+  { name: 'code-review', description: '评审', source: 'claude', enabled: true },
+  { name: 'legacy-doc', description: '停用', source: 'workspace', enabled: false },
+]
+
+const dianaInstalled: AgentSkillAttachment[] = [
+  { name: 'divergent-thinking', description: '发散思维', source: 'bundled', pinned: true, origin: 'builtin' },
+]
+
+function makeRouter() {
+  return createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/settings/skills', name: 'settings-skills', component: { template: '<div/>' } },
+      { path: '/agents', name: 'agents', component: { template: '<div/>' } },
+    ],
+  })
+}
+
+async function mountBench(router = makeRouter()) {
+  if (router.currentRoute.value.matched.length === 0) {
+    await router.push('/settings/skills')
+  }
+  const wrapper = mount(AssemblyBench, {
+    global: { plugins: [router, i18n, createPinia()] },
+  })
+  await flushPromises()
+  return wrapper
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.clearAllMocks()
+  listAgentsMock.mockResolvedValue({ items: agents, next_cursor: '', has_more: false } as never)
+  listSkillLibraryMock.mockResolvedValue({ skills: library })
+  listAgentSkillsMock.mockResolvedValue({ skills: dianaInstalled })
+})
+
+describe('AssemblyBench', () => {
+  it('渲染三栏：成员列表（含数量徽标）、已装区 pinned 卡带锁与默认徽标、库按来源分组', async () => {
+    const w = await mountBench()
+
+    // Roster entries + count badges.
+    expect(w.find('[data-agent-item="Diana Zhang"]').exists()).toBe(true)
+    expect(w.find('[data-agent-item="Charlie Li"]').exists()).toBe(true)
+    expect(w.find('[data-agent-item="Diana Zhang"]').text()).toContain('1')
+
+    // Pinned default: lock title + 默认 badge, no detach button.
+    const pinned = w.find('[data-installed-card="divergent-thinking"]')
+    expect(pinned.exists()).toBe(true)
+    expect(pinned.text()).toContain('默认')
+    expect(pinned.find('[data-detach="divergent-thinking"]').exists()).toBe(false)
+
+    // Library grouped by source headings.
+    expect(w.text()).toContain('内置')
+    expect(w.text()).toContain('Claude Code')
+    expect(w.text()).toContain('工作区')
+  })
+
+  it('点击库卡装配：乐观 pending → 服务器列表落定', async () => {
+    const afterAttach: AgentSkillAttachment[] = [
+      ...dianaInstalled,
+      { name: 'five-whys', description: '五问根因', source: 'bundled', pinned: false, origin: 'human' },
+    ]
+    attachMock.mockResolvedValue({ skills: afterAttach })
+
+    const w = await mountBench()
+    await w.find('[data-skill-card="five-whys"]').trigger('click')
+    await flushPromises()
+
+    expect(attachMock).toHaveBeenCalledWith('a1', 'five-whys')
+    expect(w.find('[data-installed-card="five-whys"]').exists()).toBe(true)
+    // Library card flips to assembled state.
+    expect(w.find('[data-skill-card="five-whys"]').attributes('aria-disabled')).toBe('true')
+  })
+
+  it('点击已装配的库卡不触发请求', async () => {
+    const w = await mountBench()
+    await w.find('[data-skill-card="divergent-thinking"]').trigger('click')
+    await flushPromises()
+    expect(attachMock).not.toHaveBeenCalled()
+  })
+
+  it('未启用的库卡禁用且不触发请求', async () => {
+    const w = await mountBench()
+    const card = w.find('[data-skill-card="legacy-doc"]')
+    expect(card.attributes('aria-disabled')).toBe('true')
+    await card.trigger('click')
+    await flushPromises()
+    expect(attachMock).not.toHaveBeenCalled()
+  })
+
+  it('切换成员加载对应已装列表', async () => {
+    const charlieSkills: AgentSkillAttachment[] = [
+      { name: 'five-whys', description: '五问根因', source: 'bundled', pinned: true, origin: 'builtin' },
+    ]
+    listAgentSkillsMock.mockResolvedValue({ skills: charlieSkills })
+
+    const w = await mountBench()
+    await w.find('[data-agent-item="Charlie Li"]').trigger('click')
+    await flushPromises()
+
+    expect(listAgentSkillsMock).toHaveBeenCalledWith('a2')
+    expect(w.find('[data-installed-card="five-whys"]').exists()).toBe(true)
+    expect(w.find('[data-installed-card="divergent-thinking"]').exists()).toBe(false)
+  })
+
+  it('库为空时空态显示并上抛 scan-request', async () => {
+    listSkillLibraryMock.mockResolvedValue({ skills: [] })
+    const w = await mountBench()
+    const empty = w.find('[data-testid="skill-library-panel"]')
+    expect(empty.text()).toContain('技能库为空')
+    await w.find('[data-testid="skill-library-panel"] button').trigger('click')
+    expect(w.emitted('scan-request')).toHaveLength(1)
+  })
+
+  it('?agent= query 预选成员', async () => {
+    const router = makeRouter()
+    await router.push('/settings/skills?agent=a2')
+    const w = await mountBench(router)
+    expect(listAgentSkillsMock).toHaveBeenCalledWith('a2')
+    expect(w.find('[data-agent-item="Charlie Li"]').classes().some((c) => c.includes('bg-primary/10'))).toBe(true)
+  })
+})

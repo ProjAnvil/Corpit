@@ -108,9 +108,15 @@ function navigateTo(item: MenuItem) {
       </nav>
     </aside>
 
-    <!-- Content Area -->
-    <main class="flex-1 overflow-y-auto">
-      <div class="max-w-2xl mx-auto px-8 py-6">
+    <!-- Content Area: the skills center (DSN_39) is a wide three-column work
+         bench, so its route widens the container; every other setting page
+         keeps the narrow centered column. -->
+    <main class="flex-1 overflow-y-auto" :class="route.name === 'settings-skills' ? 'flex' : ''">
+      <div
+        :class="route.name === 'settings-skills'
+          ? 'w-full max-w-[1400px] mx-auto px-6 py-6 flex-1 flex flex-col min-h-0'
+          : 'max-w-2xl mx-auto px-8 py-6'"
+      >
         <RouterView />
       </div>
     </main>

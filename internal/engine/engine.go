@@ -89,6 +89,12 @@ type Engine struct {
 	// AuditLogger) are wired in StartWithCorpID via SetDeps.
 	SkillRegistry *SkillRegistry
 
+	// McpServiceRepo persists the corp's external MCP service registry
+	// (DSN_40 §4.1). Exported because the HTTP handlers own the CRUD
+	// lifecycle (with engine-driven affected-agent reboots); bootAgent
+	// resolves each agent's effective set via ResolveAgentMcp.
+	McpServiceRepo *repository.McpServiceRepo
+
 	// EnableSandboxEnforcement toggles the PreToolUse sandbox hook. When true
 	// (default) every Claude built-in tool call (Bash/Write/Edit/Read) is
 	// evaluated by SandboxManager before execution. Operators may set this to
@@ -259,6 +265,7 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		sandboxRepo:          sandboxRepo,
 		skillRegistryRepo:    skillRegistryRepo,
 		SkillRegistry:        NewSkillRegistry(skillRegistryRepo),
+		McpServiceRepo:       repository.NewMcpServiceRepo(corpDB),
 		schedulerConfigRepo:  repository.NewSchedulerConfigRepo(corpDB),
 		EncryptionKeyRepo:    repository.NewEncryptionKeyRepo(globalDB),
 		AppSettingsRepo:      repository.NewAppSettingsRepo(globalDB),
@@ -670,6 +677,15 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		// to AcceptEdits instead of BypassPermissions (DSN_26 Bug A).
 		PermissionMode:       config.ResolvePermissionMode(agentCfg.PermissionMode),
 		DisabledBuiltinTools: disabledBuiltins,
+	}
+
+	// External MCP services assembled onto this agent (DSN_40 §5). Failure
+	// degrades to an empty set — the agent boots with corp tools only.
+	if specs, err := e.ResolveAgentMcp(ctx, agentRec.ID); err != nil {
+		e.logger.Warn("resolve agent mcp services failed; booting without external MCP",
+			"agent", agentRec.Name, "error", err)
+	} else if len(specs) > 0 {
+		opts.MCPServers = specs
 	}
 
 	// Supervised permission mode: inject CanUseTool callback so the Claude

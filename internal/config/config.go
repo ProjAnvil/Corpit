@@ -198,9 +198,19 @@ type AgentConfig struct {
 	// boot rather than silently widening access.
 	WorkspaceScope string `json:"workspace_scope"     yaml:"workspace_scope"`
 	// Aliases are optional @mention aliases for this agent (DSN_31 §3.5.2).
-	// Each entry is matched case-insensitively and must be unique across
-	// the corp to fire. Omit for the default (no aliases).
+	// Each entry is matched case-insensitively and must be unique across the
+	// corp to fire. Omit for the default (no aliases).
 	Aliases []string `json:"aliases" yaml:"aliases"`
+
+	// MCPServices is the agent's explicit MCP service whitelist (service
+	// names from the corp mcp_services registry). Only consulted when
+	// AllowAllMCP is explicitly false (DSN_40 §4.2).
+	MCPServices []string `json:"mcp_services,omitempty" yaml:"mcp_services,omitempty"`
+	// AllowAllMCP gates the MCP assembly mode: nil or true → the agent may
+	// use every enabled MCP service (the default, per DSN_40's "MCP 默认全员
+	// 可用"); explicit false → only MCPServices entries. Pointer so the
+	// absent field keeps the default-on semantics.
+	AllowAllMCP *bool `json:"allow_all_mcp,omitempty" yaml:"allow_all_mcp,omitempty"`
 }
 
 type PersonalityConfig struct {

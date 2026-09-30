@@ -1438,6 +1438,9 @@ type agentSettingsDTO struct {
 	ToolMode             string         `json:"tool_mode"`
 	DisabledBuiltinTools []string       `json:"disabled_builtin_tools"`
 	PermissionMode       string         `json:"permission_mode"`
+	// MCP assembly (DSN_40): allow_all_mcp omitted = true (default).
+	MCPServices []string `json:"mcp_services,omitempty"`
+	AllowAllMCP *bool    `json:"allow_all_mcp,omitempty"`
 }
 
 type personalityDTO struct {
@@ -1472,6 +1475,8 @@ func (h *Handler) GetAgentSettings(c fiber.Ctx) error {
 		ToolMode:             cfg.ToolMode,
 		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
 		PermissionMode:       cfg.PermissionMode,
+		MCPServices:          cfg.MCPServices,
+		AllowAllMCP:          cfg.AllowAllMCP,
 	})
 }
 
@@ -1487,6 +1492,8 @@ type agentConfigJSON struct {
 	ToolMode             string   `json:"tool_mode"`
 	DisabledBuiltinTools []string `json:"disabled_builtin_tools"`
 	PermissionMode       string   `json:"permission_mode"`
+	MCPServices          []string `json:"mcp_services,omitempty"`
+	AllowAllMCP          *bool    `json:"allow_all_mcp,omitempty"`
 	Partner              string   `json:"partner,omitempty"`
 }
 
@@ -1501,6 +1508,8 @@ type updateAgentSettingsReq struct {
 	ToolMode             *string         `json:"tool_mode,omitempty"`
 	DisabledBuiltinTools *[]string       `json:"disabled_builtin_tools,omitempty"`
 	PermissionMode       *string         `json:"permission_mode,omitempty"`
+	MCPServices          *[]string       `json:"mcp_services,omitempty"`
+	AllowAllMCP          *bool           `json:"allow_all_mcp,omitempty"`
 }
 
 // UpdateAgentSettings updates an agent's prompt/skill configuration.
@@ -1535,6 +1544,12 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 	}
 	if req.ExternalSkills != nil {
 		cfg.ExternalSkills = *req.ExternalSkills
+	}
+	if req.MCPServices != nil {
+		cfg.MCPServices = *req.MCPServices
+	}
+	if req.AllowAllMCP != nil {
+		cfg.AllowAllMCP = req.AllowAllMCP
 	}
 	if req.ToolMode != nil {
 		mode := *req.ToolMode
@@ -1621,6 +1636,8 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		ToolMode:             cfg.ToolMode,
 		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
 		PermissionMode:       cfg.PermissionMode,
+		MCPServices:          cfg.MCPServices,
+		AllowAllMCP:          cfg.AllowAllMCP,
 	})
 }
 

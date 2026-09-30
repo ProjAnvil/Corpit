@@ -99,6 +99,13 @@ func (s *Server) setupRoutes() {
 	api.Post("/agents/:id/skills/:skill", h.AttachAgentSkill)
 	api.Delete("/agents/:id/skills/:skill", h.DetachAgentSkill)
 
+	// MCP services (DSN_40)
+	api.Get("/mcp/services", h.ListMcpServices)
+	api.Post("/mcp/services", h.CreateMcpService)
+	api.Patch("/mcp/services/:id", h.UpdateMcpService)
+	api.Delete("/mcp/services/:id", h.DeleteMcpService)
+	api.Post("/mcp/services/:id/test", h.TestMcpService)
+
 	// Rooms
 	api.Get("/rooms", h.ListRoomsWithUnread)
 	api.Get("/rooms/:id", h.GetRoom)

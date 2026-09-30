@@ -1,8 +1,14 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -74,6 +80,15 @@ func TestScriptWhitelist_OnlyFetchUrlText(t *testing.T) {
 	// silently removing fetch_url_text is the failure mode this guards.
 	assert.True(t, scriptWhitelist["fetch_url_text"],
 		"fetch_url_text MUST remain whitelisted (DSN_32 §4.2.3)")
+}
+
+// TestScriptWhitelist_HelloWorldRegistered pins the second pre-registered
+// script, hello_world (the TC-S1 scenario smoke target). Adding it to the
+// whitelist is a Go-source change per DSN_32 §6.1 — this test fails until the
+// map entry lands.
+func TestScriptWhitelist_HelloWorldRegistered(t *testing.T) {
+	assert.True(t, scriptWhitelist["hello_world"],
+		"hello_world MUST be whitelisted (TC-S1 scenario script)")
 }
 
 func TestGetScriptWhitelistEnum_ReturnsSortedWhitelist(t *testing.T) {
@@ -166,6 +181,23 @@ func TestHandleRunPythonScript_MissingArgsDefaultsToEmptyObject(t *testing.T) {
 		"missing args must default to an empty JSON object so scripts always receive valid JSON")
 }
 
+// TestHandleRunPythonScript_AcceptsHelloWorld verifies hello_world passes the
+// whitelist and reaches RunScript with its args marshalled verbatim (TC-S1).
+func TestHandleRunPythonScript_AcceptsHelloWorld(t *testing.T) {
+	uv := &fakeUvBridge{
+		runScriptRes: &uvbridge.ScriptResult{ExitCode: 0},
+	}
+	s := newPythonToolServer(uv)
+
+	_, err := s.handleRunPythonScript(context.Background(), nil, map[string]any{
+		"script_name": "hello_world",
+		"args":        map[string]any{"name": "World"},
+	})
+	require.NoError(t, err, "hello_world is whitelisted; the call must be forwarded")
+	assert.Equal(t, "hello_world", uv.runScriptName)
+	assert.JSONEq(t, `{"name":"World"}`, uv.runScriptArgs)
+}
+
 // --- security: whitelist rejection ---
 
 func TestHandleRunPythonScript_RejectsNonWhitelistedScript(t *testing.T) {
@@ -197,6 +229,13 @@ func TestHandleRunPythonScript_RejectsPathTraversal(t *testing.T) {
 		"FETCH_URL_TEXT",
 		" fetch_url_text",
 		"fetch_url_text ",
+		// hello_world variants: the whitelist key is the bare name only —
+		// suffixed / path-joined / spaced forms must all stay rejected so
+		// registering hello_world does not widen the surface.
+		"hello_world.py",
+		"hello_world/../../etc/passwd",
+		"./hello_world",
+		"hello_world ",
 	} {
 		_, err := s.handleRunPythonScript(context.Background(), nil, map[string]any{
 			"script_name": evil,
@@ -268,6 +307,8 @@ func TestRegisterPythonTools_SchemaHasEnum(t *testing.T) {
 	enum, ok := sn["enum"].([]string)
 	require.True(t, ok, "script_name MUST declare an enum so the LLM sees the whitelist")
 	assert.Contains(t, enum, "fetch_url_text")
+	assert.Contains(t, enum, "hello_world",
+		"hello_world must be surfaced in the schema enum once whitelisted")
 }
 
 // --- args non-JSON-serializable ---
@@ -282,4 +323,62 @@ func TestHandleRunPythonScript_RejectsNonSerializableArgs(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid args")
+}
+
+// --- hello_world script I/O contract ---
+
+// repoPyscriptsDir resolves the absolute path of internal/mcp/pyscripts from
+// this test file's location (runtime.Caller), NOT from the process CWD — go
+// test runs with CWD set to the package directory, and PyscriptsDir() is
+// CWD-relative by design. This mirrors the uvbridge test fix for shared-path
+// conflicts.
+func repoPyscriptsDir(t *testing.T) string {
+	t.Helper()
+	_, thisFile, _, ok := runtime.Caller(0)
+	require.True(t, ok, "runtime.Caller failed")
+	// thisFile = <repo>/internal/mcp/tools_python_test.go
+	return filepath.Join(filepath.Dir(filepath.Dir(thisFile)), "mcp", "pyscripts")
+}
+
+// TestHelloWorldScript_Contract executes the real hello_world.py with the
+// system python3 and pins the fetch_url_text I/O contract:
+//   - args arrive via a single --json-args argv element;
+//   - stdout is a single JSON object;
+//   - the greeting "Hello, World!" is present (default and explicit name).
+//
+// Skipped when python3 is unavailable — the only permitted skip in this task.
+func TestHelloWorldScript_Contract(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available on PATH; hello_world contract requires a real interpreter")
+	}
+
+	scriptPath := filepath.Join(repoPyscriptsDir(t), "hello_world.py")
+	_, statErr := os.Stat(scriptPath)
+	require.NoError(t, statErr, "hello_world.py must ship in internal/mcp/pyscripts")
+
+	run := func(argsJSON string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(py, scriptPath, "--json-args", argsJSON)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		require.NoError(t, err, "hello_world.py stderr: %s", stderr.String())
+
+		var parsed map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &parsed),
+			"stdout must be a single JSON object, got: %q", stdout.String())
+		return parsed
+	}
+
+	// Default (empty args) → "Hello, World!".
+	got := run(`{}`)
+	assert.Contains(t, got["message"], "Hello, World!",
+		"default invocation must greet the world: %v", got)
+
+	// Explicit name passthrough (args plumbing end-to-end).
+	got = run(`{"name":"Corpit"}`)
+	assert.Equal(t, "Hello, Corpit!", got["message"])
+	assert.Nil(t, got["error"])
 }

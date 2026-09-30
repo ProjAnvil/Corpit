@@ -76,11 +76,24 @@ type ScriptSource struct {
 	mu     sync.RWMutex
 	rules  []ScriptedRule
 	agents map[string]bool // known agent display names (for identity resolution)
+	// results captures what the real MCP handlers returned for every scripted
+	// tool invocation (the agent-side view of the tool response). Metrics use
+	// it to assert on tool OUTPUT, not just invocation.
+	results *ToolResultRecorder
 }
 
 // NewScriptSource creates an empty rule registry.
 func NewScriptSource() *ScriptSource {
-	return &ScriptSource{agents: make(map[string]bool)}
+	return &ScriptSource{
+		agents:  make(map[string]bool),
+		results: NewToolResultRecorder(),
+	}
+}
+
+// Results exposes the shared tool-result recorder. Wire it into EvalDeps so
+// output-based metrics can read it through the trace.
+func (s *ScriptSource) Results() *ToolResultRecorder {
+	return s.results
 }
 
 // Add appends a rule (call from Given, before the trigger fires).
@@ -229,10 +242,17 @@ func (p *ScriptedProvider) QuerySync(ctx context.Context, prompt string, opts *p
 		if args == nil {
 			args = map[string]any{}
 		}
-		if _, err := handler(ctx, args); err != nil {
+		toolRes, err := handler(ctx, args)
+		if err != nil {
 			slog.Error("scripted tool call failed", "agent", p.agentName, "tool", tu.Tool, "args", args, "error", err)
+			// Record the failure too — an errored call must not silently look
+			// like success in output-based metrics.
+			p.source.results.RecordNow(p.agentName, tu.Tool, args, nil, err.Error())
 			return nil, fmt.Errorf("scripted tool call %s: %w", tu.Tool, err)
 		}
+		// Record what the REAL handler returned (agent-side view). This is
+		// observation only — the value comes from the production bridge.
+		p.source.results.RecordNow(p.agentName, tu.Tool, args, toolRes, "")
 		useBlocks = append(useBlocks, provider.ContentBlock{
 			Type:     provider.ContentToolUse,
 			ToolName: tu.Tool,

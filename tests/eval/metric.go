@@ -76,6 +76,13 @@ const (
 type EvalDeps struct {
 	AgentNameToID map[string]string // agent display name -> agent ID
 	Registry      *engine.AgentRegistry
+
+	// ToolResults, when non-nil, exposes the tool OUTPUT log recorded by the
+	// ScriptedProvider (what the real MCP handlers returned to the agent).
+	// Only scripted mode populates it; real-LLM mode leaves it nil and
+	// output-based metrics report a clear "not recorded" failure instead of a
+	// false pass. See ToolOutputContainsMetric (TC-S1).
+	ToolResults *ToolResultRecorder
 }
 
 // EvalTrace records everything observable during a single Case run

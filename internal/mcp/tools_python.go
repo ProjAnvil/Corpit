@@ -25,6 +25,7 @@ import (
 //     line — the script is responsible for json.loads-ing the payload.
 var scriptWhitelist = map[string]bool{
 	"fetch_url_text": true,
+	"hello_world":    true,
 	// Future pre-registered scripts go here. Each addition MUST be code-
 	// reviewed: scripts ship with Corpit and execute with the agent's
 	// privileges, so they are part of the trust boundary.

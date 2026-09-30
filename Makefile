@@ -24,10 +24,15 @@ test-integration-provider:
 test-e2e:
 	go test -tags=e2e -v -timeout 120s ./tests/e2e/
 
-# 确定性（无 LLM/无 API key）OPC 工具调用评估自检：ScriptedProvider
-# 扮演理想 agent，验证评测观测层/断言层/pass^k 打分本身正确。CI 可跑。
+# 确定性（无 LLM/无 API key）评估自检，CI 可跑：
+#   - TestScriptedOPCHarness:      ScriptedProvider 扮演理想 agent 跑 OPC
+#     case 集，验证观测层/断言层/pass^k 打分本身正确；
+#   - TestScriptedScenarioHarness: TC-S1 端到端 scenario——SeedCorpFromWizard
+#     IT 公司模板 → HireAndBoot（role template）→ 授技能 → 设权限 → 建房
+#     发指令 → agent 经真实 MCP 工具链调 corpit_run_python_script，由系统
+#     python3 执行真实 hello_world.py（FakeUv 替身，无 uv/无网络）。
 test-eval-harness:
-	go test -tags=eval -run TestScriptedOPCHarness ./tests/eval/ -v -timeout 600s
+	go test -tags=eval -run 'TestScripted(OPC|Scenario)Harness' ./tests/eval/ -v -timeout 600s
 
 lint:
 	go vet ./...

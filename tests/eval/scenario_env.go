@@ -164,12 +164,9 @@ func setupScenarioEnv(t *testing.T, source *ScriptSource) *EvalEnv {
 	eng.SetCorpInfo(corps[0].Name, corps[0].Mission)
 
 	// --- author the CEO's workspace skill BEFORE boot ---
-	// seedITCorp leaves WorkspaceDir unpersisted on the DB record (it only
-	// sets the in-memory field after CreateAgent), which would make the
-	// boot-time skill sync skip every seeded agent. Persist the CEO's
-	// workspace path so the PRODUCTION sync path runs end-to-end:
-	// StartWithCorpID → syncSkillRegistry → SkillRegistry.Sync (scans
-	// agents/<name>/skills/) → authorizeAgentSourceSkills (system grant).
+	// (seedITCorp now persists WorkspaceDir itself — DSN_39 fixed the
+	// unpersisted-field bug — but we still re-assert the CEO's workspace path
+	// explicitly so this env keeps working even if seeding changes.)
 	ceoWorkspace := eng.WorkspaceManager.GetWorkspacePath(scenarioCorpName, scenarioSeededAgentNames[0])
 	ceoAg, err := eng.OrgManager.FindAgentByName(ctx, scenarioSeededAgentNames[0])
 	if err != nil {

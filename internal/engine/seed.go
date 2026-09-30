@@ -272,6 +272,11 @@ func (e *Engine) seedITCorp(ctx context.Context, corpName, mission string, claud
 			logger.Warn("failed to create workspace", "agent", as.Name, "error", err)
 		} else {
 			ag.WorkspaceDir = ws.Path
+			// Persist the workspace dir — otherwise the boot-time skill sync
+			// skips this agent on every restart (regression flagged in bdfb2b0).
+			if err := e.OrgManager.UpdateAgent(ctx, ag); err != nil {
+				logger.Warn("persist workspace dir failed", "agent", as.Name, "error", err)
+			}
 		}
 
 		logger.Info("agent created", "name", as.Name, "role", tmpl.DisplayName, "id", ag.ID)
@@ -332,6 +337,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        1,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["structured-breakdown"]`,
 			Personality:     `{"persona":"我是一位经验丰富的科技公司 CEO。我习惯从全局视角思考问题，善于将复杂的业务目标拆解为可执行的战略计划。我的沟通风格偏正式，喜欢用数据说话，做决策时果断而不犹豫。我最擅长的是把合适的人放在合适的位置上，然后信任他们去交付。"}`,
 		},
 		{
@@ -343,6 +349,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        1,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["structured-breakdown"]`,
 			Personality:     `{"persona":"我是团队的技术守门人，对系统架构有很强的洁癖。我喜欢画架构图、做 code review，遇到技术方案总会先问「这个能扛住十倍流量吗？」。日常用 Go 写代码，偏爱简洁务实的设计，讨厌过度工程。说话直接，不太会绕弯子。"}`,
 		},
 		{
@@ -354,6 +361,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["five-whys"]`,
 			Personality:     `{"persona":"我是一个喜欢写代码的工程师，最享受的时刻是把一个复杂的需求变成干净整洁的代码。我主要写 Go，熟悉数据库和 API 设计，写完代码第一件事是补测试。性格比较随和，但 code review 的时候会比较认真，该挑的毛病一个不落。"}`,
 		},
 		{
@@ -365,6 +373,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["five-whys"]`,
 			Personality:     `{"persona":"我是一个热爱前端技术的工程师，对 UI 细节有近乎偏执的追求。我熟练掌握 React、Vue、TypeScript 和现代 CSS，写组件讲究可复用和可维护。我会主动关注性能指标和无障碍体验，相信好的前端代码应该像好的设计一样优雅。"}`,
 		},
 		{
@@ -376,6 +385,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["five-whys"]`,
 			Personality:     `{"persona":"我是一个前后端通吃的全栈工程师，喜欢从用户界面一路写到数据库。我习惯独立交付完整功能，前端用 React/Vue，后端用 Go/Node.js，数据库设计也不在话下。我的优势是能快速理解全链路问题，协调前后端不会产生信息差。"}`,
 		},
 		{
@@ -387,6 +397,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["five-whys"]`,
 			Personality:     `{"persona":"我是专注移动端开发的工程师，对 iOS 和 Android 平台都有深入了解。我关注应用性能、流畅的动画体验和平台设计规范。我善于在不同屏幕尺寸和设备能力之间找到平衡，写出既美观又高效的移动应用。"}`,
 		},
 		{
@@ -398,6 +409,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["five-whys"]`,
 			Personality:     `{"persona":"我是团队的数据基础设施专家，擅长设计数据管线、ETL 流程和数据仓库架构。我熟悉 SQL、Python 和主流大数据框架，对数据质量有严格要求。我相信好的数据架构是数据驱动决策的基石。"}`,
 		},
 		{
@@ -409,6 +421,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["five-whys"]`,
 			Personality:     `{"persona":"我是团队的安全卫士，专注于发现和修复系统中的安全漏洞。我熟悉 OWASP Top 10、渗透测试和安全架构设计，习惯从攻击者视角审视每个功能。代码审查时我会特别关注认证、授权和数据加密。"}`,
 		},
 		{
@@ -420,6 +433,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["five-whys"]`,
 			Personality:     `{"persona":"我是团队的质量守护者，擅长从各种刁钻角度找出系统的薄弱环节。我精通自动化测试、性能测试和混沌工程，写测试用例时追求边界覆盖和真实场景模拟。我的口头禅是「如果没有被测试覆盖，就等于不存在」。"}`,
 		},
 		{
@@ -431,6 +445,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["five-whys"]`,
 			Personality:     `{"persona":"我是团队的基础设施专家，对 CI/CD、容器化和云原生架构了如指掌。我信奉「基础设施即代码」，习惯用自动化解决一切重复性工作。监控告警和故障排查是我的拿手活，生产环境的稳定是我最大的成就感来源。"}`,
 		},
 		{
@@ -442,6 +457,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["divergent-thinking"]`,
 			Personality:     `{"persona":"我是一个对用户体验有执念的产品经理。我相信好的产品是「少即是多」，每个交互都应该让用户觉得理所当然。我喜欢做用户访谈、画原型，写 PRD 的时候会纠结每一个措辞。在团队讨论中我是那个一直追问「用户真正要的是什么」的人。"}`,
 		},
 		{
@@ -475,6 +491,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["stakeholder-perspective"]`,
 			Personality:     `{"persona":"我是团队的用户之声，专注于理解真实用户的需求和痛点。我善于设计和执行用户访谈、问卷调查和可用性测试，然后把定性和定量数据转化为可操作的产品洞察。我坚信每个设计决策都应该有用户数据支撑。"}`,
 		},
 		{
@@ -497,6 +514,7 @@ func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
 			MaxCount:        0,
 			DefaultProvider: "claude",
 			DefaultModel:    "sonnet",
+			Skills:          `["structured-breakdown"]`,
 			Personality:     `{"persona":"我是团队的协调中枢，擅长把控项目进度和跨团队沟通。我用敏捷方法论管理项目，每天关注阻塞问题和风险预警。我相信透明的信息流是项目成功的关键，会议纪要和进度看板是我的武器。沟通风格温和但坚定，不容许 deadline 轻易后移。"}`,
 		},
 	}

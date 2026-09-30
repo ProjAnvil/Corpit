@@ -1555,6 +1555,11 @@ func (e *Engine) HireAndBoot(ctx context.Context, req HireRequest) (*repository.
 		return agentRec, fmt.Errorf("create workspace: %w", err)
 	}
 	agentRec.WorkspaceDir = ws.Path
+	// Persist the workspace dir so boot-time skill sync does not skip this
+	// agent on the next restart (regression flagged in bdfb2b0).
+	if err := e.OrgManager.UpdateAgent(ctx, agentRec); err != nil {
+		e.logger.Warn("persist workspace dir failed", "agent", agentRec.Name, "error", err)
+	}
 
 	// Boot the runtime
 	if err := e.bootAgent(ctx, agentRec); err != nil {

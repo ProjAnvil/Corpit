@@ -67,8 +67,58 @@ func (e *Engine) syncSkillRegistry(ctx context.Context, corpID string) {
 		e.authorizeAgentSourceSkills(ctx, ag, syncLogger)
 	}
 
+	// 4. Role-template default skills: grant every agent the skills its role
+	// template declares, as pinned non-detachable rows (DSN_39 §5.2).
+	e.applyRoleDefaultSkills(ctx, agents, syncLogger)
+
 	syncLogger.Info("skill registry sync complete",
 		"corp_id", corpID, "agents", len(agents))
+}
+
+// applyRoleDefaultSkills grants each agent the default skills declared by the
+// role template matching its Role (DisplayName == Role, the same convention
+// CreateAgent uses for MaxCount enforcement). Grants are pinned
+// (granted_by='builtin') and idempotent; an existing explicit row always wins
+// untouched, so a manual user attach is never upgraded into a locked default.
+// Bundled skills must already be registered (Sync step 3 runs before this).
+// Individual failures are logged and skipped, matching sync's philosophy.
+func (e *Engine) applyRoleDefaultSkills(
+	ctx context.Context, agents []*repository.Agent, logger *slog.Logger,
+) {
+	templates, err := e.CorpManager.ListRoleTemplates(ctx, e.corpID)
+	if err != nil {
+		logger.Warn("list role templates for default skills failed", "error", err)
+		return
+	}
+	byRole := make(map[string]*repository.RoleTemplate, len(templates))
+	for _, t := range templates {
+		byRole[t.DisplayName] = t
+	}
+
+	for _, ag := range agents {
+		tmpl, ok := byRole[ag.Role]
+		if !ok || tmpl.Skills == "" {
+			continue
+		}
+		var names []string
+		if err := json.Unmarshal([]byte(tmpl.Skills), &names); err != nil {
+			logger.Warn("parse role template skills JSON failed",
+				"agent", ag.Name, "template", tmpl.Name, "error", err)
+			continue
+		}
+		for _, name := range names {
+			skill, err := e.skillRegistryRepo.GetSkillByName(ctx, name)
+			if err != nil {
+				logger.Warn("role default skill missing from registry",
+					"agent", ag.Name, "skill", name, "error", err)
+				continue
+			}
+			if err := e.skillRegistryRepo.GrantAgentSkillPinned(ctx, ag.ID, skill.ID, "builtin"); err != nil {
+				logger.Warn("grant role default skill failed",
+					"agent", ag.Name, "skill", name, "error", err)
+			}
+		}
+	}
 }
 
 // ReauthorizeAgentSkills re-syncs the skill registry and rebuilds a single

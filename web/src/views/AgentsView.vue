@@ -10,6 +10,7 @@ import {
 } from '@/api/client'
 import type { AgentSettings, Temperament, ToolMode, ToolInfo, RoleTemplate, SessionRule, ProviderConfig } from '@/types'
 import AgentSkillsReadonly from '@/components/skills/AgentSkillsReadonly.vue'
+import AgentMcpReadonly from '@/components/mcp/AgentMcpReadonly.vue'
 import { agentColor, roleIcon } from '@/utils/agentColor'
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
@@ -717,7 +718,7 @@ watch(activeSettingsTab, (tab) => {
             <!-- MCP tool permissions -->
             <div>
               <div class="flex items-center gap-2 mb-2">
-                <label class="text-xs text-base-content/40">MCP 工具</label>
+                <label class="text-xs text-base-content/40">内置 MCP 工具</label>
                 <div class="text-xs text-base-content/40 flex items-center gap-1">
                   <Lock class="w-3 h-3" />
                   带锁图标为默认权限，不可取消
@@ -753,6 +754,9 @@ watch(activeSettingsTab, (tab) => {
               </div>
               <div v-else class="text-xs text-base-content/30 py-2">暂无可用工具</div>
             </div>
+
+            <!-- External MCP services (read-only; edit in the assembly center, DSN_40) -->
+            <AgentMcpReadonly :agent-id="agent.id" :provider="agent.provider" />
           </template>
 
           <!-- Skills (read-only; editing converged into the skills center, DSN_39) -->

@@ -10,6 +10,7 @@ import type {
   Room,
   RoomMember,
   SkillLibraryItem,
+  McpService,
   Task,
 } from '../src/types'
 
@@ -40,6 +41,10 @@ export interface World {
   skillLibrary: SkillLibraryItem[]
   /** agentId → 已装配技能（GET/POST/DELETE /agents/:id/skills） */
   agentSkills: Record<string, AgentSkillAttachment[]>
+  /** MCP 服务注册表（DSN_40）与各 agent 的 settings 侧 mcp 状态 */
+  mcpServices: McpService[]
+  /** agentId → { mcp_services, allow_all_mcp }（GET/PUT settings 的可变部分） */
+  agentMcp: Record<string, { mcp_services: string[]; allow_all_mcp?: boolean }>
   _idSeq: number
 }
 
@@ -57,9 +62,9 @@ export function makeWorld(): World {
       { id: 'dept-prod', name: '产品部', description: '产品规划', head_agent_id: 'agent-bella', created_at: T0 },
     ],
     agents: [
-      { id: 'agent-ada', name: '艾达', role: 'CEO', level: 'CEO', dept_id: 'dept-eng', reports_to: undefined, provider: 'demo', model: 'demo-large', status: 'thinking', created_at: T0 },
-      { id: 'agent-xiao', name: '小明', role: '工程师', level: 'IC', dept_id: 'dept-eng', reports_to: 'agent-ada', provider: 'demo', model: 'demo-large', status: 'idle', created_at: T0 },
-      { id: 'agent-bella', name: '贝拉', role: '产品经理', level: 'Manager', dept_id: 'dept-prod', reports_to: 'agent-ada', provider: 'demo', model: 'demo-large', status: 'idle', created_at: T0 },
+      { id: 'agent-ada', name: '艾达', role: 'CEO', level: 'CEO', dept_id: 'dept-eng', reports_to: undefined, provider: 'claude', model: 'sonnet', status: 'thinking', created_at: T0 },
+      { id: 'agent-xiao', name: '小明', role: '工程师', level: 'IC', dept_id: 'dept-eng', reports_to: 'agent-ada', provider: 'claude', model: 'sonnet', status: 'idle', created_at: T0 },
+      { id: 'agent-bella', name: '贝拉', role: '产品经理', level: 'Manager', dept_id: 'dept-prod', reports_to: 'agent-ada', provider: 'claude', model: 'sonnet', status: 'idle', created_at: T0 },
     ],
     rooms: [
       {
@@ -141,6 +146,12 @@ export function makeWorld(): World {
       { id: 'log-2', agent_id: 'agent-ada', action: 'message_sent', detail: { room: 'room-general' }, created_at: '2026-09-01T11:00:00+08:00' },
     ],
     createRoomRequests: [],
+    mcpServices: [
+      { id: 'mcp-1', name: 'github', transport: 'stdio', command: 'npx', args: ['-y', 'github-mcp'], url: '', env_configured: false, headers_configured: false, enabled: true, used_by_count: 3, created_at: T0 },
+      { id: 'mcp-2', name: 'docs', transport: 'http', command: '', args: [], url: 'https://docs.example/mcp', env_configured: false, headers_configured: true, enabled: true, used_by_count: 3, created_at: T0 },
+      { id: 'mcp-3', name: 'legacy-sse', transport: 'sse', command: '', args: [], url: 'https://sse.example', env_configured: false, headers_configured: false, enabled: false, used_by_count: 0, created_at: T0 },
+    ],
+    agentMcp: {},
     skillLibrary: [
       { name: 'divergent-thinking', description: '发散思维引导：先发散后收敛，产出多方案对比', source: 'bundled', enabled: true },
       { name: 'structured-breakdown', description: 'MECE 结构化拆解到可执行任务', source: 'bundled', enabled: true },
@@ -222,7 +233,7 @@ function resolve(
       role: String(body.role ?? 'IC'),
       level: String(body.level ?? 'IC'),
       dept_id: String(body.dept_id ?? ''),
-      provider: String(body.provider ?? 'demo'),
+      provider: String(body.provider ?? 'claude'),
       model: String(body.model ?? 'demo-large'),
       status: 'idle',
       created_at: nowIso(),
@@ -232,7 +243,18 @@ function resolve(
   }
   if (method === 'GET' && path === '/role-templates') return { body: { templates: [] } }
   if ((m = path.match(/^\/agents\/([^/]+)\/settings$/))) {
-    return { body: { ...AGENT_SETTINGS } }
+    if (method === 'GET') {
+      const ov = world.agentMcp[m[1]!]
+      return { body: { ...AGENT_SETTINGS, mcp_services: ov?.mcp_services ?? [], allow_all_mcp: ov?.allow_all_mcp } }
+    }
+    if (method === 'PUT' || method === 'PATCH') {
+      const body = requestBody()
+      const ov = world.agentMcp[m[1]!] ?? { mcp_services: [] }
+      if (body.mcp_services !== undefined) ov.mcp_services = body.mcp_services as string[]
+      if (body.allow_all_mcp !== undefined) ov.allow_all_mcp = !!body.allow_all_mcp
+      world.agentMcp[m[1]!] = ov
+      return { body: { ...AGENT_SETTINGS, mcp_services: ov.mcp_services, allow_all_mcp: ov.allow_all_mcp } }
+    }
   }
   if (method === 'GET' && path === '/skills') return { body: { skills: world.skillLibrary } }
   if ((m = path.match(/^\/agents\/([^/]+)\/skills$/))) {
@@ -263,6 +285,70 @@ function resolve(
       world.agentSkills[agentId] = existing.filter((sk) => sk.name !== skillName)
       return { body: { skills: world.agentSkills[agentId] } }
     }
+  }
+  // --- MCP services (DSN_40) ---
+  if (method === 'GET' && path === '/mcp/services') {
+    return { body: { services: world.mcpServices.map((svc) => ({ ...svc })) } }
+  }
+  if (method === 'POST' && path === '/mcp/services') {
+    const body = requestBody()
+    const name = String(body.name ?? '')
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
+      return { status: 400, body: { error: { code: 'bad_request', message: 'invalid name' } } }
+    }
+    if (world.mcpServices.some((x) => x.name === name)) {
+      return { status: 409, body: { error: { code: 'conflict', message: 'duplicate name' } } }
+    }
+    const svc: McpService = {
+      id: nextId(world, 'mcp'),
+      name,
+      transport: (body.transport ?? 'stdio') as McpService['transport'],
+      command: String(body.command ?? ''),
+      args: (body.args as string[]) ?? [],
+      url: String(body.url ?? ''),
+      env_configured: !!body.env,
+      headers_configured: !!body.headers,
+      enabled: body.enabled === undefined ? true : !!body.enabled,
+      used_by_count: 0,
+      created_at: nowIso(),
+    }
+    world.mcpServices.push(svc)
+    return { status: 201, body: svc }
+  }
+  if ((m = path.match(/^\/mcp\/services\/([^/]+)$/))) {
+    const id = m[1]!
+    const idx = world.mcpServices.findIndex((x) => x.id === id)
+    if (idx < 0) return { status: 404, body: { error: { code: 'not_found', message: 'service not found' } } }
+    if (method === 'PATCH') {
+      const body = requestBody()
+      const svc = { ...world.mcpServices[idx]! }
+      if (body.command !== undefined) svc.command = String(body.command)
+      if (body.args !== undefined) svc.args = body.args as string[]
+      if (body.url !== undefined) svc.url = String(body.url)
+      if (body.enabled !== undefined) svc.enabled = !!body.enabled
+      if (body.env) svc.env_configured = true
+      if (body.remove_env) svc.env_configured = body.remove_env.length > 0 && svc.env_configured
+      if (body.headers) svc.headers_configured = true
+      if (body.remove_headers) svc.headers_configured = body.remove_headers.length > 0 && svc.headers_configured
+      world.mcpServices[idx] = svc
+      return { body: svc }
+    }
+    if (method === 'DELETE') {
+      const [gone] = world.mcpServices.splice(idx, 1)
+      // Prune whitelist references (server-side behavior).
+      for (const list of Object.values(world.agentMcp)) {
+        list.mcp_services = list.mcp_services.filter((n) => n !== gone!.name)
+      }
+      return { body: { ok: true } }
+    }
+  }
+  if ((m = path.match(/^\/mcp\/services\/([^/]+)\/test$/))) {
+    const svc = world.mcpServices.find((x) => x.id === m![1])
+    if (!svc) return { status: 404, body: { error: { code: 'not_found', message: 'service not found' } } }
+    if (svc.transport === 'sse') return { body: { ok: false, message: 'SSE 传输暂不支持自动测试' } }
+    // Deterministic mock: stdio with command 'false' fails, everything else ok.
+    const ok = svc.transport === 'http' || svc.command !== 'false'
+    return { body: { ok, message: ok ? `连接正常（${svc.name} 1.0）` : '启动失败' } }
   }
   if ((m = path.match(/^\/agents\/([^/]+)\/memories$/))) return { body: { memories: [] } }
   if ((m = path.match(/^\/agents\/([^/]+)\/trusted-zones$/))) {

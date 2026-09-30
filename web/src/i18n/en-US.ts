@@ -363,6 +363,7 @@ export default {
       goto: 'Edit in Assembly Center',
       empty: 'No external MCP services assembled',
       providerHint: 'This engine does not support external MCP yet',
+      builtinMcp: 'Built-in MCP tools',
     },
   },
 }

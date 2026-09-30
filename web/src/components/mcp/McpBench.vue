@@ -322,7 +322,7 @@ defineExpose({ refreshServices })
     />
 
     <ConfirmDialog
-      :open="!!deleteTarget"
+      v-if="deleteTarget"
       :title="t('mcp.service.deleteTitle', { name: deleteTarget?.name ?? '' })"
       :message="t('mcp.service.deleteBody')"
       :confirm-text="t('mcp.service.deleteConfirm')"

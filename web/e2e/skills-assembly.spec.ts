@@ -21,7 +21,7 @@ test.describe('技能中心装配台', () => {
     await expect(installed.getByText('默认')).toBeVisible()
 
     // 产品经理（贝拉）切换后显示 divergent-thinking。
-    await page.getByTestId('agent-pick-list').locator('[data-agent-item="贝拉"]').click()
+    await page.getByTestId('assembly-bench').getByTestId('agent-pick-list').locator('[data-agent-item="贝拉"]').click()
     await expect(installed).toContainText('divergent-thinking')
   })
 

@@ -364,6 +364,7 @@ export default {
       goto: '前往装配中心编辑',
       empty: '尚未装配外部 MCP 服务',
       providerHint: '该引擎暂不支持外部 MCP',
+      builtinMcp: '内置 MCP 工具',
     },
   },
 }

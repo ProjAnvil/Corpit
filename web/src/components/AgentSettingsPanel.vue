@@ -2,8 +2,9 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useCorpStore } from '@/stores/corp'
-import { getAgentSettings, updateAgentSettings, listExternalSkills, listTools, listProviders } from '@/api/client'
-import type { AgentSettings, Temperament, ToolMode, PermissionTier, PermissionMode, ExternalSkill, ToolInfo, ProviderConfig } from '@/types'
+import AgentSkillsReadonly from '@/components/skills/AgentSkillsReadonly.vue'
+import { getAgentSettings, updateAgentSettings, listTools, listProviders } from '@/api/client'
+import type { AgentSettings, Temperament, ToolMode, PermissionTier, PermissionMode, ToolInfo, ProviderConfig } from '@/types'
 import { X, Save, Check, Bot, Wrench, Brain, Thermometer, FolderSearch, ShieldCheck, ShieldOff, ShieldAlert, Eye, EyeOff, Lock, Unlock } from 'lucide-vue-next'
 import { agentColor, roleIcon } from '@/utils/agentColor'
 
@@ -147,8 +148,6 @@ const builtinTools: { name: string; label: string; desc: string }[] = [
 ]
 
 // External skills
-const availableExternalSkills = ref<ExternalSkill[]>([])
-const selectedExternalSkills = ref<string[]>([])
 
 // Available tools
 const availableTools = ref<ToolInfo[]>([])
@@ -163,14 +162,12 @@ async function loadSettings() {
   loading.value = true
   error.value = ''
   try {
-    const [settingsRes, skillsRes, toolsRes, providersRes] = await Promise.all([
+    const [settingsRes, toolsRes, providersRes] = await Promise.all([
       getAgentSettings(props.agentId),
-      listExternalSkills(),
       listTools(),
       listProviders(),
     ])
     settings.value = settingsRes
-    availableExternalSkills.value = skillsRes.skills ?? []
     availableTools.value = toolsRes.tools ?? []
     availableTypes.value = providersRes.available_types ?? []
     providerConfigs.value = providersRes.providers ?? []
@@ -182,7 +179,6 @@ async function loadSettings() {
     model.value = settingsRes.model ?? ''
     partner.value = settingsRes.partner ?? ''
     temperament.value = settingsRes.personality?.temperament || 'balanced'
-    selectedExternalSkills.value = settingsRes.external_skills ?? []
     toolMode.value = settingsRes.tool_mode || 'restricted'
     disabledBuiltinTools.value = settingsRes.disabled_builtin_tools ?? []
     // Normalize the stored permission_mode to a canonical DSN_26 tier. The
@@ -206,15 +202,6 @@ async function loadSettings() {
     error.value = (e as Error).message
   } finally {
     loading.value = false
-  }
-}
-
-function toggleExternalSkill(name: string) {
-  const idx = selectedExternalSkills.value.indexOf(name)
-  if (idx >= 0) {
-    selectedExternalSkills.value.splice(idx, 1)
-  } else {
-    selectedExternalSkills.value.push(name)
   }
 }
 
@@ -303,7 +290,6 @@ async function handleSave() {
       // partner is only meaningful for langchain; clear it otherwise so the
       // backend never sees a stale partner on a non-langchain provider.
       partner: provider.value === 'langchain' ? partner.value : '',
-      external_skills: selectedExternalSkills.value,
       tool_mode: toolMode.value,
       disabled_builtin_tools: disabledBuiltinTools.value,
       // Always send the canonical tier. Even if the stored value was the
@@ -543,37 +529,8 @@ watch(() => props.agentId, () => {
         <div v-else class="text-xs text-base-content/30 py-2">暂无可用工具</div>
       </div>
 
-      <!-- External Skills section -->
-      <div v-if="availableExternalSkills.length > 0">
-        <div class="flex items-center gap-1.5 mb-2">
-          <FolderSearch class="w-3.5 h-3.5 text-secondary" />
-          <span class="text-xs font-semibold uppercase tracking-wider text-base-content/50">外部技能</span>
-        </div>
-        <div class="text-[10px] text-base-content/40 mb-1.5">
-          勾选要加载的 Claude Code 技能（需先在设置中扫描）
-        </div>
-        <div class="flex flex-col gap-0.5 max-h-[180px] overflow-y-auto">
-          <div
-            v-for="sk in availableExternalSkills"
-            :key="sk.name"
-            class="flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-colors"
-            :class="selectedExternalSkills.includes(sk.name) ? 'bg-primary/10' : 'hover:bg-base-300'"
-            @click="toggleExternalSkill(sk.name)"
-          >
-            <input
-              type="checkbox"
-              class="checkbox checkbox-primary checkbox-xs"
-              :checked="selectedExternalSkills.includes(sk.name)"
-              @click.stop
-              @change="toggleExternalSkill(sk.name)"
-            />
-            <div class="flex-1 min-w-0">
-              <div class="text-xs font-medium truncate">{{ sk.name }}</div>
-              <div class="text-[10px] text-base-content/40 truncate">{{ sk.description || '无描述' }}</div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <!-- Skills (read-only; editing converged into the skills center, DSN_39) -->
+      <AgentSkillsReadonly :agent-id="agentId" />
 
       <!-- Model section -->
       <div>

@@ -4,16 +4,17 @@ import { useRoute, useRouter } from 'vue-router'
 import { useCorpStore } from '@/stores/corp'
 import { useAgentActions } from '@/composables/useAgentActions'
 import {
-  getAgentSettings, updateAgentSettings, listExternalSkills, listTools, listProviders,
+  getAgentSettings, updateAgentSettings, listTools, listProviders,
   createAgent, deleteAgent, batchDeleteAgents, listRoleTemplates,
   listApprovalRules, removeApprovalRule,
 } from '@/api/client'
-import type { AgentSettings, Temperament, ToolMode, ExternalSkill, ToolInfo, RoleTemplate, SessionRule, ProviderConfig } from '@/types'
+import type { AgentSettings, Temperament, ToolMode, ToolInfo, RoleTemplate, SessionRule, ProviderConfig } from '@/types'
+import AgentSkillsReadonly from '@/components/skills/AgentSkillsReadonly.vue'
 import { agentColor, roleIcon } from '@/utils/agentColor'
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
   Users, Brain, Wrench, Bot, Thermometer, Save, Check,
-  FolderSearch, Lock, Plus, Trash2, X, ShieldCheck, ShieldOff, User, ShieldAlert,
+  Puzzle, Lock, Plus, Trash2, X, ShieldCheck, ShieldOff, User, ShieldAlert,
 } from 'lucide-vue-next'
 
 const route = useRoute()
@@ -39,7 +40,6 @@ const provider = ref('')
 const model = ref('')
 const partner = ref('')
 const temperament = ref<Temperament>('balanced')
-const selectedExternalSkills = ref<string[]>([])
 const toolMode = ref<ToolMode>('restricted')
 const disabledBuiltinTools = ref<string[]>([])
 
@@ -108,7 +108,6 @@ type SettingsTab = 'profile' | 'personality' | 'tools' | 'skills' | 'model' | 'p
 const activeSettingsTab = ref<SettingsTab>('profile')
 
 // Available resources
-const availableExternalSkills = ref<ExternalSkill[]>([])
 const availableTools = ref<ToolInfo[]>([])
 
 // Permission approval rules
@@ -139,14 +138,12 @@ async function loadSettings() {
   loading.value = true
   error.value = ''
   try {
-    const [settingsRes, skillsRes, toolsRes, providersRes] = await Promise.all([
+    const [settingsRes, toolsRes, providersRes] = await Promise.all([
       getAgentSettings(agentId.value),
-      listExternalSkills(),
       listTools(),
       listProviders(),
     ])
     settings.value = settingsRes
-    availableExternalSkills.value = skillsRes.skills ?? []
     availableTools.value = toolsRes.tools ?? []
     availableTypes.value = providersRes.available_types ?? []
     providerConfigs.value = providersRes.providers ?? []
@@ -157,7 +154,6 @@ async function loadSettings() {
     model.value = settingsRes.model ?? ''
     partner.value = settingsRes.partner ?? ''
     temperament.value = settingsRes.personality?.temperament || 'balanced'
-    selectedExternalSkills.value = settingsRes.external_skills ?? []
     toolMode.value = settingsRes.tool_mode ?? 'restricted'
     disabledBuiltinTools.value = settingsRes.disabled_builtin_tools ?? []
   } catch (e) {
@@ -177,28 +173,6 @@ function toggleTool(name: string) {
   }
 }
 
-function toggleExternalSkill(name: string) {
-  const idx = selectedExternalSkills.value.indexOf(name)
-  if (idx >= 0) {
-    selectedExternalSkills.value.splice(idx, 1)
-  } else {
-    selectedExternalSkills.value.push(name)
-  }
-}
-
-const allSkillsSelected = computed(() =>
-  availableExternalSkills.value.length > 0 &&
-  availableExternalSkills.value.every((sk) => selectedExternalSkills.value.includes(sk.name)),
-)
-
-function toggleAllSkills() {
-  if (allSkillsSelected.value) {
-    selectedExternalSkills.value = []
-  } else {
-    selectedExternalSkills.value = availableExternalSkills.value.map((sk) => sk.name)
-  }
-}
-
 async function handleSave() {
   if (!agentId.value) return
   saving.value = true
@@ -213,7 +187,6 @@ async function handleSave() {
       model: model.value,
       // partner is only meaningful for langchain; clear it for other providers.
       partner: provider.value === 'langchain' ? partner.value : '',
-      external_skills: selectedExternalSkills.value,
       tool_mode: toolMode.value,
       disabled_builtin_tools: disabledBuiltinTools.value,
     })
@@ -581,7 +554,7 @@ watch(activeSettingsTab, (tab) => {
             { key: 'profile', label: '简介', icon: User },
             { key: 'personality', label: '性格特征', icon: Brain },
             { key: 'tools', label: '工具权限', icon: Wrench },
-            { key: 'skills', label: '外部技能', icon: FolderSearch },
+            { key: 'skills', label: '技能', icon: Puzzle },
             { key: 'model', label: '模型设置', icon: Bot },
             { key: 'permissions', label: '权限审批', icon: ShieldAlert },
           ] as const)"
@@ -782,42 +755,9 @@ watch(activeSettingsTab, (tab) => {
             </div>
           </template>
 
-          <!-- External skills -->
+          <!-- Skills (read-only; editing converged into the skills center, DSN_39) -->
           <template v-if="activeSettingsTab === 'skills'">
-            <div class="flex items-center justify-between mb-4">
-              <div class="flex items-center gap-2">
-                <FolderSearch class="w-5 h-5 text-secondary" />
-                <h3 class="font-semibold">外部技能</h3>
-              </div>
-              <button v-if="availableExternalSkills.length > 0" class="btn btn-ghost btn-xs text-secondary" @click="toggleAllSkills">
-                {{ allSkillsSelected ? '取消全选' : '全选' }}
-              </button>
-            </div>
-            <div v-if="availableExternalSkills.length > 0">
-              <div class="text-xs text-base-content/40 mb-2">勾选要加载的 Claude Code 技能</div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
-                <div
-                  v-for="sk in availableExternalSkills"
-                  :key="sk.name"
-                  class="flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors"
-                  :class="selectedExternalSkills.includes(sk.name) ? 'bg-secondary/10' : 'hover:bg-base-300'"
-                  @click="toggleExternalSkill(sk.name)"
-                >
-                  <input
-                    type="checkbox"
-                    class="checkbox checkbox-secondary checkbox-sm"
-                    :checked="selectedExternalSkills.includes(sk.name)"
-                    @click.stop
-                    @change="toggleExternalSkill(sk.name)"
-                  />
-                  <div class="flex-1 min-w-0">
-                    <div class="text-xs font-medium truncate">{{ sk.name }}</div>
-                    <div class="text-[10px] text-base-content/40 truncate">{{ sk.description || '无描述' }}</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div v-else class="text-xs text-base-content/30 py-2">暂无可用外部技能</div>
+            <AgentSkillsReadonly :agent-id="agent.id" />
           </template>
 
           <!-- Model settings -->

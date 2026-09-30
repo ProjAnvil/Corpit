@@ -26,7 +26,7 @@ test.describe('成员管理', () => {
     await expect(main.getByText('工程部', { exact: true }).first()).toBeVisible()
 
     // 设置页签导航
-    for (const tab of ['简介', '性格特征', '工具权限', '外部技能', '模型设置', '权限审批']) {
+    for (const tab of ['简介', '性格特征', '工具权限', '技能', '模型设置', '权限审批']) {
       await expect(page.getByRole('button', { name: tab, exact: true })).toBeVisible()
     }
   })

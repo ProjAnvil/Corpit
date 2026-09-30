@@ -199,17 +199,7 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 
 	// Wire up CanUseTool callback for supervised mode.
 	if opts.PermissionMode == "supervised" && opts.ToolApprovalCallback != nil {
-		callback := opts.ToolApprovalCallback // capture
-		claudeOpts.CanUseTool = func(toolName string, input map[string]interface{}, ctx claude.ToolPermissionContext) (claude.PermissionResult, error) {
-			allow, err := callback(toolName, input)
-			if err != nil {
-				return &claude.PermissionResultDeny{Message: err.Error()}, nil
-			}
-			if allow {
-				return &claude.PermissionResultAllow{}, nil
-			}
-			return &claude.PermissionResultDeny{Message: "denied by human reviewer"}, nil
-		}
+		claudeOpts.CanUseTool = wrapCanUseTool(opts.ToolApprovalCallback)
 	}
 
 	// Harness hook wiring. The PreToolUse sandbox hook is the mechanical
@@ -227,6 +217,40 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 	return &ClaudeProvider{
 		opts: claudeOpts,
 	}, nil
+}
+
+// wrapCanUseTool adapts a ToolApprovalCallback into the SDK's CanUseToolFunc
+// signature. A callback error denies the call (an approval manager failure
+// must never silently allow a dangerous tool); allow maps to
+// PermissionResultAllow, everything else to a reviewer denial.
+func wrapCanUseTool(callback ToolApprovalCallback) claude.CanUseToolFunc {
+	return func(toolName string, input map[string]interface{}, _ claude.ToolPermissionContext) (claude.PermissionResult, error) {
+		allow, err := callback(toolName, input)
+		if err != nil {
+			return &claude.PermissionResultDeny{Message: err.Error()}, nil
+		}
+		if allow {
+			return &claude.PermissionResultAllow{}, nil
+		}
+		return &claude.PermissionResultDeny{Message: "denied by human reviewer"}, nil
+	}
+}
+
+// applyPerCallToolApproval rebuilds dst.CanUseTool from a per-call
+// ToolApprovalCallback (scheduler-injected, room-scoped). It only engages
+// while the provider runs in supervised mode (SDK PermissionModeDefault —
+// that is the only mode where the CLI consults CanUseTool); in other modes
+// the per-call value is intentionally ignored. A non-nil per-call callback
+// REPLACES the boot-time provider-level wiring for this single call, so the
+// room-scoped callback wins when room context exists.
+func applyPerCallToolApproval(dst *claude.ClaudeAgentOptions, opts *QueryOptions) {
+	if opts == nil || opts.ToolApprovalCallback == nil {
+		return
+	}
+	if dst.PermissionMode != claude.PermissionModeDefault {
+		return
+	}
+	dst.CanUseTool = wrapCanUseTool(opts.ToolApprovalCallback)
 }
 
 // buildHarnessHooks assembles the CLI hook map from the QueryOptions
@@ -395,6 +419,7 @@ func (p *ClaudeProvider) QuerySync(ctx context.Context, prompt string, opts *Que
 
 		queryOpts := *p.opts // shallow copy to avoid mutating shared state
 		mergeSafeOpts(&queryOpts, opts)
+		applyPerCallToolApproval(&queryOpts, opts) // per-call supervised callback wins
 		queryOpts.StderrCallback = func(line string) {
 			stderrMu.Lock()
 			stderrLines = append(stderrLines, line)
@@ -445,6 +470,7 @@ func (p *ClaudeProvider) QueryStream(ctx context.Context, prompt string, opts *Q
 
 		queryOpts := *p.opts // shallow copy to avoid mutating shared state
 		mergeSafeOpts(&queryOpts, opts)
+		applyPerCallToolApproval(&queryOpts, opts) // per-call supervised callback wins
 		queryOpts.StderrCallback = func(line string) {
 			stderrMu.Lock()
 			stderrLines = append(stderrLines, line)

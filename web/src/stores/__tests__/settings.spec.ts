@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
-import { useSettingsStore } from '../settings'
+import { useSettingsStore, currentI18nLocale } from '../settings'
 
 vi.mock('@/api/client', () => ({
   getAISettings: vi.fn(),
@@ -114,7 +114,7 @@ describe('useSettingsStore', () => {
     it('calls API with langchain_partner and updates state', async () => {
       mockUpdateAISettings.mockResolvedValue({
         stream_output: true,
-        agent_backend: 'langchain',
+        agent_backend: 'claude_sdk',
         langchain_partner: 'ollama',
       })
       const store = useSettingsStore()
@@ -128,6 +128,59 @@ describe('useSettingsStore', () => {
       const store = useSettingsStore()
       await expect(store.setLangChainPartner('openai')).rejects.toThrow('fail')
       expect(store.langChainPartner).toBe('anthropic')
+    })
+  })
+
+  describe('language', () => {
+    const languageKey = 'corpit-language'
+
+    it('defaults to zh-CN when nothing is stored', () => {
+      localStorage.removeItem(languageKey)
+      const store = useSettingsStore()
+      expect(store.language).toBe('zh-CN')
+      expect(currentI18nLocale()).toBe('zh-CN')
+    })
+
+    it('falls back to zh-CN when the stored value is not a valid language', () => {
+      localStorage.setItem(languageKey, 'fr-FR')
+      const store = useSettingsStore()
+      expect(store.language).toBe('zh-CN')
+      expect(currentI18nLocale()).toBe('zh-CN')
+    })
+
+    it('falls back to zh-CN when the stored value has the wrong case', () => {
+      localStorage.setItem(languageKey, 'EN-us')
+      const store = useSettingsStore()
+      expect(store.language).toBe('zh-CN')
+      expect(currentI18nLocale()).toBe('zh-CN')
+    })
+
+    it('restores en-US from storage', () => {
+      localStorage.setItem(languageKey, 'en-US')
+      const store = useSettingsStore()
+      expect(store.language).toBe('en-US')
+      expect(currentI18nLocale()).toBe('en-US')
+      expect(document.documentElement.lang).toBe('en-US')
+    })
+
+    it('setLanguage syncs store, storage, document lang and i18n locale', () => {
+      localStorage.removeItem(languageKey)
+      const store = useSettingsStore()
+      store.setLanguage('en-US')
+      expect(store.language).toBe('en-US')
+      expect(localStorage.getItem(languageKey)).toBe('en-US')
+      expect(document.documentElement.lang).toBe('en-US')
+      expect(currentI18nLocale()).toBe('en-US')
+    })
+
+    it('setLanguage switches back to zh-CN from a stored en-US', () => {
+      localStorage.setItem(languageKey, 'en-US')
+      const store = useSettingsStore()
+      store.setLanguage('zh-CN')
+      expect(store.language).toBe('zh-CN')
+      expect(localStorage.getItem(languageKey)).toBe('zh-CN')
+      expect(document.documentElement.lang).toBe('zh-CN')
+      expect(currentI18nLocale()).toBe('zh-CN')
     })
   })
 })

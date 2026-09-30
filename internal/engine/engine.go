@@ -674,12 +674,19 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 
 	// Supervised permission mode: inject CanUseTool callback so the Claude
 	// CLI pauses for human approval before running dangerous tools.
+	//
+	// This boot-time closure is the ROOM-LESS fallback: providers are created
+	// once per agent boot, so no room context exists here. Schedulers override
+	// it per turn with a room-scoped callback via Runtime.SetToolApprovalCallback
+	// (see event/orchestration/auto_chat schedulers); those callbacks publish
+	// approval events carrying RoomID. This baked callback still serves paths
+	// with no room context (topic tracker, sandbox enforcer).
 	if agentCfg.PermissionMode == config.PermissionModeSupervised && e.ToolApproval != nil {
 		agentID := agentRec.ID
 		agentName := agentRec.Name
 		opts.PermissionMode = config.PermissionModeSupervised
 		opts.ToolApprovalCallback = func(toolName string, input map[string]any) (bool, error) {
-			resp := e.ToolApproval.RequestApproval(agentID, agentName, toolName, input)
+			resp := e.ToolApproval.RequestApprovalBoundary("", agentID, agentName, toolName, "", input)
 			switch resp.Decision {
 			case DecisionAllow, DecisionAlwaysAllow:
 				return true, nil
@@ -1362,6 +1369,9 @@ func (e *Engine) StartEventDrivenConversation(ctx context.Context, roomID string
 	// Memory hook (PROD memory roadmap task A P1): episodic writes with
 	// chat:/speaker: attribution on every conversational surface.
 	sched.SetMemoryManager(e.MemoryManager)
+	// Room-scoped approval hook: supervised-mode approvals raised during a
+	// turn carry this room's ID on the pending approval + SSE event.
+	sched.SetToolApprovalManager(e.ToolApproval)
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
@@ -1693,6 +1703,9 @@ func (e *Engine) StartAutoConversation(ctx context.Context, roomID string, cfg A
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}
+	// Room-scoped approval hook: DM rooms resolve to AutoChat, so
+	// supervised-mode approvals in 1-on-1 chats carry the room's ID too.
+	sched.SetToolApprovalManager(e.ToolApproval)
 	// Feature flag (DSN_36 §6.2 B3.0): wire ContextAssembler when the
 	// corp's flag is ON. fetchLimit = 10 (hardcoded in the legacy
 	// generateReply / generateDirectReply / generateDirectReplyStream
@@ -1976,6 +1989,9 @@ func (e *Engine) startOrchestration(ctx context.Context, roomID string) error {
 	}
 	// Memory hook (PROD memory roadmap task A P1).
 	sched.SetMemoryManager(e.MemoryManager)
+	// Room-scoped approval hook: supervised-mode approvals raised during a
+	// turn carry this room's ID on the pending approval + SSE event.
+	sched.SetToolApprovalManager(e.ToolApproval)
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}

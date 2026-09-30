@@ -91,6 +91,19 @@ type roomDTO struct {
 	// Orchestration (DSN_27): default "freeform"; empty config = no overrides.
 	OrchestrationMode   string `json:"orchestration_mode"`
 	OrchestrationConfig any    `json:"orchestration_config,omitempty"`
+
+	// LastMessage is the newest message preview for the room, fetched in one
+	// batched query so clients can seed their preview state from a single
+	// room-listing request instead of one per-room messages call (anti-N+1).
+	// Nil (omitted) for rooms without messages.
+	LastMessage *lastMessageDTO `json:"last_message,omitempty"`
+}
+
+// lastMessageDTO is the per-room preview embedded in room listings.
+type lastMessageDTO struct {
+	Content   string `json:"content"`
+	SenderID  string `json:"sender_id"`
+	CreatedAt string `json:"created_at"`
 }
 
 type messageDTO struct {
@@ -516,6 +529,40 @@ func (h *Handler) UpdateAgent(c fiber.Ctx) error {
 // Rooms
 // ---------------------------------------------------------------------------
 
+func toLastMessageDTO(m *repository.Message) *lastMessageDTO {
+	if m == nil {
+		return nil
+	}
+	return &lastMessageDTO{
+		Content:   m.Content,
+		SenderID:  m.SenderID,
+		CreatedAt: fmtTime(m.CreatedAt),
+	}
+}
+
+// roomDTOsWithLastMessage converts rooms to DTOs and attaches each room's
+// newest-message preview, fetched with ONE batched query (ListLastMessages)
+// rather than a per-room messages call.
+func (h *Handler) roomDTOsWithLastMessage(ctx context.Context, rooms []*repository.ChatRoom) ([]roomDTO, error) {
+	out := make([]roomDTO, 0, len(rooms))
+	ids := make([]string, 0, len(rooms))
+	for _, r := range rooms {
+		out = append(out, toRoomDTO(r))
+		ids = append(ids, r.ID)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	last, err := h.eng.ChatRoomManager.LastMessages(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].LastMessage = toLastMessageDTO(last[out[i].ID])
+	}
+	return out, nil
+}
+
 // ListRooms lists active rooms.
 func (h *Handler) ListRooms(c fiber.Ctx) error {
 	ctx := c.Context()
@@ -526,9 +573,9 @@ func (h *Handler) ListRooms(c fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	out := make([]roomDTO, 0, len(rooms))
-	for _, r := range rooms {
-		out = append(out, toRoomDTO(r))
+	out, err := h.roomDTOsWithLastMessage(ctx, rooms)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 	return c.JSON(fiber.Map{"rooms": out})
 }
@@ -544,9 +591,50 @@ func (h *Handler) GetRoom(c fiber.Ctx) error {
 }
 
 // ListMessages returns messages in a room with cursor pagination.
+//
+// Two modes (mutually exclusive):
+//   - default: the most recent window, paged toward NEWER messages via
+//     Paginate + `cursor` (an item ID from a previous page).
+//   - `before=<msg_id>`: the page of messages strictly OLDER than the
+//     anchor — the "load earlier history" path that can reach past the
+//     recent window. items are ascending (oldest-first), next_cursor is
+//     items[0].id (use it as the next `before` value; omitted when
+//     exhausted) and has_more reports whether older messages remain.
 func (h *Handler) ListMessages(c fiber.Ctx) error {
 	ctx := c.Context()
 	page := ParsePage(c)
+
+	before := c.Query("before")
+	if before != "" {
+		if page.Cursor != "" {
+			return fiber.NewError(fiber.StatusBadRequest, "before and cursor are mutually exclusive")
+		}
+		// Fetch limit+1 so the extra (oldest) row tells us whether older
+		// history exists without a separate count query. The page served is
+		// the limit rows CLOSEST to the anchor, so the lookahead row is
+		// dropped from the front (oldest side) when present.
+		msgs, err := h.eng.ChatRoomManager.GetMessagesBefore(ctx, c.Params("id"), before, page.Limit+1)
+		if err != nil {
+			if errors.Is(err, repository.ErrMessageNotFound) {
+				return fiber.NewError(fiber.StatusBadRequest, "unknown before message id")
+			}
+			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+		}
+		hasMore := len(msgs) > page.Limit
+		if hasMore {
+			msgs = msgs[1:] // drop the lookahead row; keep the page adjacent to the anchor
+		}
+		dtos := make([]messageDTO, 0, len(msgs))
+		for _, m := range msgs {
+			dtos = append(dtos, toMessageDTO(m))
+		}
+		nextCursor := ""
+		if hasMore && len(dtos) > 0 {
+			nextCursor = dtos[0].ID // oldest item of this page = next before anchor
+		}
+		return c.JSON(PageResponse{Items: dtos, NextCursor: nextCursor, HasMore: hasMore})
+	}
+
 	msgs, err := h.eng.ChatRoomManager.GetMessages(ctx, c.Params("id"), page.Limit+1)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
@@ -1236,16 +1324,21 @@ func (h *Handler) ListRoomsWithUnread(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 
+	dtos, err := h.roomDTOsWithLastMessage(ctx, rooms)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+
 	type roomWithUnread struct {
 		roomDTO
 		UnreadCount int `json:"unread_count"`
 	}
 
-	out := make([]roomWithUnread, 0, len(rooms))
-	for _, r := range rooms {
+	out := make([]roomWithUnread, 0, len(dtos))
+	for _, dto := range dtos {
 		out = append(out, roomWithUnread{
-			roomDTO:     toRoomDTO(r),
-			UnreadCount: unread[r.ID],
+			roomDTO:     dto,
+			UnreadCount: unread[dto.ID],
 		})
 	}
 	return c.JSON(fiber.Map{"rooms": out})

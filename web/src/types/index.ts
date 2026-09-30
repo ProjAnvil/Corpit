@@ -78,6 +78,13 @@ export interface OrchestrationConfig {
   handoff_idle_limit?: number
 }
 
+/** 房间列表内嵌的最后一条消息摘要(去 N+1:由 GET /rooms 一次带回)。 */
+export interface RoomLastMessage {
+  content: string
+  sender_id: string
+  created_at: string
+}
+
 export interface Room {
   id: string
   name: string
@@ -93,6 +100,12 @@ export interface Room {
   orchestration_mode: ChatOrchestrationMode
   /** DSN_27: 模式相关配置（按 mode 用不同字段）。省略时表示无配置。 */
   orchestration_config?: OrchestrationConfig
+  /**
+   * 该房最后一条消息的摘要(GET /rooms 响应内嵌,空房省略/null)。
+   * 前端用它一次性种子化 lastMessages 预览,替代旧的每房 listMessages
+   * N+1 拉取;SSE room.message 增量更新照旧。
+   */
+  last_message?: RoomLastMessage | null
 }
 
 export type MessageType = 'text' | 'system' | 'task' | 'decision' | 'artifact' | 'thinking'
@@ -376,6 +389,12 @@ export interface ToolApproval {
   created_at: string
   /** DSN_26: boundary context (normalized target path / command base). Empty for legacy supervised flow. */
   boundary_key?: string
+  /**
+   * 审批产生的房间归属。由 SSE 信封的 room_id 透传(stream.delta 同款字段);
+   * Go 侧审批实体尚无 room 关联(产生处 CanUseTool 回调无房上下文),
+   * 缺省时消费端自行兜底(如按 agent 反查所在房)。
+   */
+  room_id?: string
 }
 
 export type ApprovalDecision = 'allow' | 'deny' | 'always_allow' | 'always_deny'

@@ -2,15 +2,34 @@ import { ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { getAISettings, updateAISettings } from '@/api/client'
 import type { AgentBackend, LangChainPartner } from '@/types'
+import type { Composer } from 'vue-i18n'
 import i18n from '@/i18n'
 
 export type AppLanguage = 'zh-CN' | 'en-US'
 
 const languageKey = 'corpit-language'
+const DEFAULT_LANGUAGE: AppLanguage = 'zh-CN'
+
+export function isAppLanguage(value: unknown): value is AppLanguage {
+  return value === 'zh-CN' || value === 'en-US'
+}
 
 function initialLanguage(): AppLanguage {
   const stored = localStorage.getItem(languageKey)
-  return stored === 'en-US' || stored === 'zh-CN' ? stored : 'zh-CN'
+  return isAppLanguage(stored) ? stored : DEFAULT_LANGUAGE
+}
+
+// The i18n instance runs in composition mode (`legacy: false`), so at runtime
+// `i18n.global` is a `Composer` and `locale` is a writable ref. The `createI18n`
+// call in `@/i18n` leaves its `Legacy` generic at the default `true`, which
+// mis-types `i18n.global` as the legacy `VueI18n` (whose `locale` is a plain
+// string). Narrow once, here, to the actual runtime shape.
+const composer = i18n.global as unknown as Composer<never, never, never, AppLanguage>
+
+/** Current vue-i18n locale, narrowed to a valid app language with a default fallback. */
+export function currentI18nLocale(): AppLanguage {
+  const value = composer.locale.value
+  return isAppLanguage(value) ? value : DEFAULT_LANGUAGE
 }
 
 export const useSettingsStore = defineStore('settings', () => {
@@ -24,8 +43,8 @@ export const useSettingsStore = defineStore('settings', () => {
     language.value = next
     localStorage.setItem(languageKey, next)
     document.documentElement.lang = next
-    // Sync with vue-i18n
-    i18n.global.locale.value = next
+    // Sync with vue-i18n (composition mode: locale is a ref)
+    composer.locale.value = next
   }
 
   async function fetchAISettings() {
@@ -59,7 +78,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   watch(language, (next) => {
     document.documentElement.lang = next
-    i18n.global.locale.value = next
+    composer.locale.value = next
   }, { immediate: true })
 
   return {

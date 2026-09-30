@@ -80,9 +80,10 @@ describe('MentionDropdown', () => {
     })
     const items = wrapper.findAll('[data-active]')
     expect(items.length).toBe(3)
-    await items[1].trigger('mousedown')
-    expect(wrapper.emitted('select')).toBeTruthy()
-    expect(wrapper.emitted('select')![0][0]).toEqual(agents[1])
+    await items[1]!.trigger('mousedown')
+    const selectEvents = wrapper.emitted('select')
+    expect(selectEvents).toBeTruthy()
+    expect(selectEvents![0]![0]).toEqual(agents[1])
   })
 
   it('highlights first item by default', () => {
@@ -90,8 +91,8 @@ describe('MentionDropdown', () => {
       props: { agents, query: '', visible: true },
     })
     const items = wrapper.findAll('[data-active]')
-    expect(items[0].attributes('data-active')).toBe('true')
-    expect(items[1].attributes('data-active')).toBe('false')
+    expect(items[0]!.attributes('data-active')).toBe('true')
+    expect(items[1]!.attributes('data-active')).toBe('false')
   })
 
   describe('keyboard navigation', () => {
@@ -101,20 +102,20 @@ describe('MentionDropdown', () => {
       })
       const vm = wrapper.vm as any
 
-      expect(wrapper.findAll('[data-active]')[0].attributes('data-active')).toBe('true')
+      expect(wrapper.findAll('[data-active]')[0]!.attributes('data-active')).toBe('true')
 
       vm.moveDown()
       await wrapper.vm.$nextTick()
-      expect(wrapper.findAll('[data-active]')[1].attributes('data-active')).toBe('true')
+      expect(wrapper.findAll('[data-active]')[1]!.attributes('data-active')).toBe('true')
 
       vm.moveDown()
       await wrapper.vm.$nextTick()
-      expect(wrapper.findAll('[data-active]')[2].attributes('data-active')).toBe('true')
+      expect(wrapper.findAll('[data-active]')[2]!.attributes('data-active')).toBe('true')
 
       // Wrap around
       vm.moveDown()
       await wrapper.vm.$nextTick()
-      expect(wrapper.findAll('[data-active]')[0].attributes('data-active')).toBe('true')
+      expect(wrapper.findAll('[data-active]')[0]!.attributes('data-active')).toBe('true')
     })
 
     it('moveUp cycles through items in reverse', async () => {
@@ -126,7 +127,7 @@ describe('MentionDropdown', () => {
       // From first, moveUp should wrap to last
       vm.moveUp()
       await wrapper.vm.$nextTick()
-      expect(wrapper.findAll('[data-active]')[2].attributes('data-active')).toBe('true')
+      expect(wrapper.findAll('[data-active]')[2]!.attributes('data-active')).toBe('true')
     })
 
     it('confirm emits select with active agent', () => {
@@ -136,8 +137,9 @@ describe('MentionDropdown', () => {
       const vm = wrapper.vm as any
 
       vm.confirm()
-      expect(wrapper.emitted('select')).toBeTruthy()
-      expect(wrapper.emitted('select')![0][0]).toEqual(agents[0])
+      const selectEvents = wrapper.emitted('select')
+      expect(selectEvents).toBeTruthy()
+      expect(selectEvents![0]![0]).toEqual(agents[0])
     })
 
     it('moveDown/moveUp are no-ops with empty filtered list', () => {
@@ -172,7 +174,46 @@ describe('MentionDropdown', () => {
     // activeIndex should have reset back to 0
     const items = wrapper.findAll('[data-active]')
     if (items.length > 0) {
-      expect(items[0].attributes('data-active')).toBe('true')
+      expect(items[0]!.attributes('data-active')).toBe('true')
     }
+  })
+
+  describe('pinyin matching', () => {
+    const pinyinAgents = [
+      makeAgent({ id: 'a1', name: '设计师小王', role: 'designer' }),
+      makeAgent({ id: 'a2', name: 'Alice', role: 'engineer' }),
+    ]
+
+    it('filters by full pinyin (sheji → 设计师小王)', () => {
+      const wrapper = mount(MentionDropdown, {
+        props: { agents: pinyinAgents, query: 'sheji', visible: true },
+      })
+      expect(wrapper.text()).toContain('设计师小王')
+      expect(wrapper.text()).not.toContain('Alice')
+    })
+
+    it('filters by initials (jsxw → 设计师小王)', () => {
+      const wrapper = mount(MentionDropdown, {
+        props: { agents: pinyinAgents, query: 'jsxw', visible: true },
+      })
+      expect(wrapper.text()).toContain('设计师小王')
+      expect(wrapper.text()).not.toContain('Alice')
+    })
+
+    it('still matches the raw name (小王)', () => {
+      const wrapper = mount(MentionDropdown, {
+        props: { agents: pinyinAgents, query: '小王', visible: true },
+      })
+      expect(wrapper.text()).toContain('设计师小王')
+      expect(wrapper.text()).not.toContain('Alice')
+    })
+
+    it('role matching is preserved', () => {
+      const wrapper = mount(MentionDropdown, {
+        props: { agents: pinyinAgents, query: 'engineer', visible: true },
+      })
+      expect(wrapper.text()).not.toContain('设计师小王')
+      expect(wrapper.text()).toContain('Alice')
+    })
   })
 })

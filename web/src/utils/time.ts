@@ -1,14 +1,15 @@
 /**
- * Relative-time formatting helpers shared across the dashboard and room cards.
+ * Relative-time formatting helpers shared across the dashboard and chat views.
  *
- * Extracted from RoomCard.vue (DSN_29 §8.4) so that ActivityFeed and other
- * dashboard widgets can reuse the exact same boundary semantics.
+ * Originally extracted from the retired RoomCard.vue (DSN_29 §8.4); current
+ * consumers are DashboardView / DashboardHero widgets and MessageBubble
+ * (chat date separators).
  */
 
 /**
  * timeAgo renders a coarse relative-time string for the given ISO timestamp.
  *
- * Buckets (mirroring the original RoomCard implementation):
+ * Buckets:
  *   - < 1 min  → "刚刚"
  *   - < 60 min → "N分钟前"
  *   - < 24 h   → "N小时前"
@@ -26,4 +27,27 @@ export function timeAgo(dateStr: string): string {
   const hours = Math.floor(mins / 60)
   if (hours < 24) return `${hours}小时前`
   return `${Math.floor(hours / 24)}天前`
+}
+
+/**
+ * calendarDayLabel (P2 需求3) renders the chat date-separator label:
+ *   same day   → "今天"
+ *   yesterday  → "昨天"
+ *   same year  → "M月D日"
+ *   other year → "YYYY年M月D日"
+ *
+ * Day boundaries use local calendar days (not 24h deltas) so "昨天" survives
+ * DST shifts. Empty/invalid input returns '' so callers can skip the divider.
+ */
+export function calendarDayLabel(dateStr: string, now: Date = new Date()): string {
+  if (!dateStr) return ''
+  const d = new Date(dateStr)
+  if (isNaN(d.getTime())) return ''
+  const dayKey = (x: Date) => x.getFullYear() * 10000 + (x.getMonth() + 1) * 100 + x.getDate()
+  const diffDays = dayKey(now) - dayKey(d)
+  if (diffDays === 0) return '今天'
+  if (diffDays === 1) return '昨天'
+  const sameYear = d.getFullYear() === now.getFullYear()
+  if (sameYear) return `${d.getMonth() + 1}月${d.getDate()}日`
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
 }

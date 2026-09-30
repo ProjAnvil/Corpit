@@ -70,6 +70,14 @@ type QueryOptions struct {
 	// to use a tool. Only set when PermissionMode is "supervised".
 	// The callback blocks until the human responds. It receives the tool
 	// name and input, and returns (allow bool, err error).
+	//
+	// Per-call contract (same as OnRetry): a non-nil value in the
+	// QueryOptions passed to QuerySync/QueryStream REPLACES the
+	// provider-level (boot-time) callback for that single call — the Claude
+	// provider rebuilds its CanUseTool wrapper from it when the provider runs
+	// in supervised mode. Schedulers use this to inject a room-scoped
+	// approval callback per turn; it is NOT merged via mergeSafeOpts.
+	// Providers without supervised support (langchain) ignore it.
 	ToolApprovalCallback ToolApprovalCallback
 
 	// SandboxEnforcer, when non-nil, evaluates every Claude built-in tool

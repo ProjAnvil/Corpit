@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/ProjAnvil/Corpit/internal/provider"
 )
 
 // ApprovalDecision represents the human user's decision for a tool use request.
@@ -42,6 +44,12 @@ type PendingApproval struct {
 	ToolName  string         `json:"tool_name"`
 	Input     map[string]any `json:"input"`
 	CreatedAt time.Time      `json:"created_at"`
+
+	// RoomID carries the room that triggered this approval request so the
+	// frontend can attribute the approval card without a fallback heuristic.
+	// Empty for room-less paths (sandbox enforcer Ask loop, topic tracker) —
+	// serialized as omitted for those legacy cases.
+	RoomID string `json:"room_id,omitempty"`
 
 	// BoundaryKey (DSN_26) carries the boundary context so Resolve can persist
 	// a boundary-scoped SessionRule when the user picks "always". Empty for the
@@ -118,22 +126,26 @@ func (m *ToolApprovalManager) SetTimeout(d time.Duration) {
 // RequestApproval creates a pending approval and blocks until the human
 // responds or the timeout expires. Returns the decision.
 //
-// This method is intended to be called from within a CanUseTool callback,
-// which runs in the SDK's goroutine. Blocking here pauses the single
-// agent's conversation but does not affect other agents.
+// This is the legacy room-less entry point (sandbox enforcer Ask loop,
+// topic tracker, tests): the published event carries no RoomID. Room-scoped
+// callers (scheduler-injected callbacks) must use RequestApprovalBoundary so
+// the frontend can attribute the approval to its room.
 //
 // The legacy fast path checks matchRule (ToolName-only); for the DSN_26
 // boundary-aware path use RequestApprovalBoundary instead.
 func (m *ToolApprovalManager) RequestApproval(agentID, agentName, toolName string, input map[string]any) ApprovalResponse {
-	return m.RequestApprovalBoundary(agentID, agentName, toolName, "", input)
+	return m.RequestApprovalBoundary("", agentID, agentName, toolName, "", input)
 }
 
-// RequestApprovalBoundary is the DSN_26 boundary-aware variant: it accepts an
-// optional BoundaryKey and consults matchBoundaryRule for the fast path so a
-// rule created for boundary "/outside/A" does NOT auto-allow a request for
-// "/outside/B" (DSN_26 §8.2.1). When boundaryKey is empty it behaves
-// identically to RequestApproval (legacy ToolName-only matching).
-func (m *ToolApprovalManager) RequestApprovalBoundary(agentID, agentName, toolName, boundaryKey string, input map[string]any) ApprovalResponse {
+// RequestApprovalBoundary is the room- and boundary-aware variant: roomID
+// (when non-empty) is stamped on the pending approval and the
+// tool.approval_needed event so clients know which room triggered the
+// request; the optional BoundaryKey is consulted via matchBoundaryRule for
+// the fast path so a rule created for boundary "/outside/A" does NOT
+// auto-allow a request for "/outside/B" (DSN_26 §8.2.1). When roomID and
+// boundaryKey are empty it behaves identically to RequestApproval (legacy
+// ToolName-only matching, no room stamp).
+func (m *ToolApprovalManager) RequestApprovalBoundary(roomID, agentID, agentName, toolName, boundaryKey string, input map[string]any) ApprovalResponse {
 	// 1. Check session rules first (fast path, no blocking).
 	if rule := m.matchBoundaryRule(agentID, toolName, boundaryKey); rule != nil {
 		m.logger.Info("session rule matched",
@@ -149,6 +161,7 @@ func (m *ToolApprovalManager) RequestApprovalBoundary(agentID, agentName, toolNa
 		ToolName:    toolName,
 		Input:       sanitizeInput(input),
 		CreatedAt:   time.Now(),
+		RoomID:      roomID,
 		BoundaryKey: boundaryKey,
 		decision:    make(chan ApprovalResponse, 1),
 	}
@@ -158,9 +171,11 @@ func (m *ToolApprovalManager) RequestApprovalBoundary(agentID, agentName, toolNa
 	timeout := m.timeout
 	m.mu.Unlock()
 
-	// 3. Publish event so SSE clients see the request.
+	// 3. Publish event so SSE clients see the request. RoomID lets the
+	// frontend place the approval card in the right room without a fallback.
 	m.eventBus.Publish(Event{
 		Type:    EventToolApprovalNeeded,
+		RoomID:  roomID,
 		AgentID: agentID,
 		Data: map[string]any{
 			"approval_id":  approval.ID,
@@ -251,6 +266,7 @@ func (m *ToolApprovalManager) ListPending() []PendingApproval {
 			ToolName:    p.ToolName,
 			Input:       p.Input,
 			CreatedAt:   p.CreatedAt,
+			RoomID:      p.RoomID,
 			BoundaryKey: p.BoundaryKey,
 		})
 	}
@@ -409,6 +425,30 @@ func (m *ToolApprovalManager) matchBoundaryRule(agentID, toolName, boundaryKey s
 		return r
 	}
 	return nil
+}
+
+// RoomScopedCallback wraps this manager into a provider.ToolApprovalCallback
+// whose approval requests are attributed to roomID. Schedulers inject it per
+// turn via Runtime.SetToolApprovalCallback, right next to SetRetryCallback,
+// so supervised-mode tool approvals raised during a turn carry the room that
+// triggered it (RoomID on the pending approval and on the
+// tool.approval_needed event). The boot-time provider-level callback baked in
+// Engine.bootAgent stays as the room-less fallback for paths without room
+// context (topic tracker, sandbox enforcer).
+//
+// boundaryKey is always empty here: the CLI-side CanUseTool callback has no
+// boundary semantics (those live in the sandbox enforcer's PreToolUse hook),
+// so the approval degrades to the legacy ToolName-only session-rule match.
+func (m *ToolApprovalManager) RoomScopedCallback(roomID, agentID, agentName string) provider.ToolApprovalCallback {
+	return func(toolName string, input map[string]any) (bool, error) {
+		resp := m.RequestApprovalBoundary(roomID, agentID, agentName, toolName, "", input)
+		switch resp.Decision {
+		case DecisionAllow, DecisionAlwaysAllow:
+			return true, nil
+		default:
+			return false, nil
+		}
+	}
 }
 
 // removePending removes a pending approval by ID without resolving it.

@@ -239,9 +239,10 @@ func (e *SandboxEnforcer) handleAsk(ctx context.Context, toolName string, req Sa
 
 	// 2. L2 miss → RequestApproval blocks (default 5min, test-overridable).
 	// Use the boundary-aware variant so a rule recorded for one boundary does
-	// not leak into another (DSN_26 §8.2.1).
+	// not leak into another (DSN_26 §8.2.1). The enforcer has no room context
+	// (it is baked into the provider at boot), so roomID stays empty.
 	resp := e.approvalMgr.RequestApprovalBoundary(
-		e.agentID, e.agentName, toolName, boundaryKey,
+		"", e.agentID, e.agentName, toolName, boundaryKey,
 		approvalInput(req, result, scope, boundaryKey),
 	)
 

@@ -1,24 +1,86 @@
 <script setup lang="ts">
-import { ref, nextTick, watch, computed, onMounted } from 'vue'
+import { ref, reactive, nextTick, watch, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoomsStore } from '@/stores/rooms'
 import { useCorpStore } from '@/stores/corp'
+import { useToastStore } from '@/stores/toast'
 import MessageBubble from '@/components/MessageBubble.vue'
 import StreamingBubble from '@/components/StreamingBubble.vue'
 import ToolApprovalCard from '@/components/ToolApprovalCard.vue'
 import EmojiPicker from '@/components/EmojiPicker.vue'
 import MentionDropdown from '@/components/MentionDropdown.vue'
+import { useChatScroll } from '@/composables/useChatScroll'
 import { agentColor, senderIcon } from '@/utils/agentColor'
-import { SendHorizontal, Smile, StopCircle } from 'lucide-vue-next'
+import { SendHorizontal, Smile, StopCircle, ArrowDown, ChevronUp } from 'lucide-vue-next'
 import type { ApprovalDecision, ToolApproval } from '@/types'
 
-const { roomId } = defineProps<{
+/**
+ * P2 需求2 — 搜索结果跳转目标。ChatView 点击搜索结果后传入;seq 递增使
+ * 重复点击同一条消息也能重新触发(watch 按 id+seq 比较)。
+ */
+interface JumpTarget {
+  id: string
+  seq: number
+}
+
+const { roomId, jumpTarget } = defineProps<{
   roomId: string
+  jumpTarget?: JumpTarget | null
 }>()
 
 const roomsStore = useRoomsStore()
 const corpStore = useCorpStore()
+const toastStore = useToastStore()
 const input = ref('')
+
+// --- per-room draft isolation (需求6) ---
+// In-session drafts live in this Map; localStorage (`corpit:draft:{roomId}`)
+// makes them survive reloads. Writes to localStorage happen on room switch,
+// unmount and after a send (not per keystroke).
+const DRAFT_KEY_PREFIX = 'corpit:draft:'
+const drafts = reactive(new Map<string, string>())
+
+function loadDraft(id: string): string {
+  const cached = drafts.get(id)
+  if (cached !== undefined) return cached
+  try {
+    return localStorage.getItem(DRAFT_KEY_PREFIX + id) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function persistDraft(id: string) {
+  const text = drafts.get(id) ?? ''
+  try {
+    if (text) localStorage.setItem(DRAFT_KEY_PREFIX + id, text)
+    else localStorage.removeItem(DRAFT_KEY_PREFIX + id)
+  } catch {
+    // storage unavailable (private mode) — in-memory draft still works
+  }
+}
+
+// Keep the in-memory draft of the current room fresh on every edit, and keep
+// the textarea height fitted to its content (P2 需求4, 自适应高度).
+watch(input, (text) => {
+  drafts.set(roomId, text)
+  autoResizeTextarea()
+})
+
+/** P2 需求4 — textarea 高度自适应:先重置 auto 再按 scrollHeight 撑开,封顶 140px。 */
+const TEXTAREA_MAX_HEIGHT = 140
+
+function autoResizeTextarea() {
+  const el = textareaRef.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`
+}
+
+// Restore this room's draft from the last session on mount.
+input.value = loadDraft(roomId)
+
 const messagesEnd = ref<HTMLElement | null>(null)
+const messagesContainer = ref<HTMLElement | null>(null)
 const sending = ref(false)
 const showEmoji = ref(false)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
@@ -28,6 +90,8 @@ const mentionRef = ref<InstanceType<typeof MentionDropdown> | null>(null)
 const mentionVisible = ref(false)
 const mentionQuery = ref('')
 const mentionStartPos = ref(-1) // caret position right after '@'
+/** True between compositionstart and compositionend (IME input in progress). */
+const isComposingInput = ref(false)
 
 /** Agents in the current room (for group chats) */
 const roomAgents = computed(() =>
@@ -38,21 +102,21 @@ const roomAgents = computed(() =>
 
 /** Agents currently thinking, with resolved info */
 const thinkingAgentList = computed(() =>
-  [...roomsStore.thinkingAgents]
+  [...roomsStore.thinkingInRoom(roomId)]
     .map((id) => ({ id, name: corpStore.agentName(id) }))
     .filter((a) => !!a.name),
 )
 
 /** Agents that decided to pass, with resolved info */
 const passedAgentList = computed(() =>
-  [...roomsStore.passedAgents.keys()]
+  [...roomsStore.passedInRoom(roomId).keys()]
     .map((id) => ({ id, name: corpStore.agentName(id) }))
     .filter((a) => !!a.name),
 )
 
 /** Show status indicators when agents are thinking or recently passed */
 const showThinking = computed(() =>
-  roomsStore.waitingForReply || thinkingAgentList.value.length > 0 || passedAgentList.value.length > 0,
+  roomsStore.waitingIn(roomId) || thinkingAgentList.value.length > 0 || passedAgentList.value.length > 0,
 )
 
 /**
@@ -73,24 +137,30 @@ const currentRoomStreamingMessages = computed(() =>
 
 /** True when any agent is actively thinking or streaming in this room */
 const isAgentWorking = computed(() =>
-  thinkingAgentList.value.length > 0 || roomsStore.streamingMessages.size > 0,
+  thinkingAgentList.value.length > 0 || currentRoomStreamingMessages.value.length > 0,
 )
 
 /** All approval cards to show: pending + recently resolved (for current room members) */
 const approvalCards = computed(() => {
   const memberIds = new Set(roomsStore.members.map((m) => m.agent_id))
+  /**
+   * P2 需求9 — 审批归属判定:SSE 信封带 room_id 时按房精确匹配(即使
+   * agent 不在本房成员列表里也显示);无 room_id 的旧事件回退按成员判定。
+   */
+  const belongsToRoom = (approval: ToolApproval): boolean =>
+    approval.room_id ? approval.room_id === roomId : memberIds.has(approval.agent_id)
   const cards: { id: string; approval: ToolApproval; resolved: ApprovalDecision | null }[] = []
 
   // Pending approvals for agents in this room
   for (const [id, approval] of roomsStore.pendingApprovals) {
-    if (memberIds.has(approval.agent_id)) {
+    if (belongsToRoom(approval)) {
       cards.push({ id, approval, resolved: null })
     }
   }
 
   // Recently resolved approvals for agents in this room
   for (const [id, { decision, approval }] of roomsStore.resolvedApprovals) {
-    if (memberIds.has(approval.agent_id)) {
+    if (belongsToRoom(approval)) {
       cards.push({ id, approval, resolved: decision })
     }
   }
@@ -117,34 +187,54 @@ async function handleSend() {
   input.value = ''
   try {
     await roomsStore.send(roomId, text)
+    // P2 需求8 — 插话提示:群聊里、恰有 agent 在思考/流式输出时发送,
+    // 说明这条消息插进了正在进行的讨论 → 用 info toast 明示。
+    if (roomsStore.isGroupChat && isAgentWorking.value) {
+      toastStore.push('消息已发送，已插入当前讨论', 'info')
+    }
     await nextTick()
     scrollToBottom()
+    // The message left the input — the room's draft must not resurrect it.
+    drafts.set(roomId, '')
+    persistDraft(roomId)
   } catch {
     input.value = text
+    toastStore.push('发送失败，消息已恢复到输入框', 'error')
   } finally {
     sending.value = false
   }
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  // When mention dropdown is open, intercept navigation keys
+  // When mention dropdown is open, intercept navigation keys.
+  // IME guard: while composing (or on Safari's post-compositionend keydown
+  // that carries keyCode 229), every intercepted key must fall through to
+  // the browser — the dropdown handler must not confirm/close/navigate and
+  // Enter must not send. The check runs inside EACH branch, not at the top
+  // of the function: Safari fires keyCode 229 for keys unrelated to the
+  // composition after compositionend, and those must keep working.
   if (mentionVisible.value) {
+    const composing = e.isComposing || e.keyCode === 229
     if (e.key === 'ArrowUp') {
+      if (composing) return
       e.preventDefault()
       mentionRef.value?.moveUp()
       return
     }
     if (e.key === 'ArrowDown') {
+      if (composing) return
       e.preventDefault()
       mentionRef.value?.moveDown()
       return
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
+      if (composing) return
       e.preventDefault()
       mentionRef.value?.confirm()
       return
     }
     if (e.key === 'Escape') {
+      if (composing) return
       e.preventDefault()
       closeMention()
       return
@@ -152,12 +242,30 @@ function handleKeydown(e: KeyboardEvent) {
   }
 
   if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.isComposing || e.keyCode === 229) return
     e.preventDefault()
     handleSend()
   }
 }
 
+/**
+ * While an IME composition is active, intermediate input is not meaningful
+ * for mention detection: handleInput skips the mention open/close logic so
+ * the dropdown keeps its current visibility (no flicker while typing
+ * pinyin). On compositionend we re-run the detection once with the final
+ * composed text.
+ */
+function handleCompositionStart() {
+  isComposingInput.value = true
+}
+
+function handleCompositionEnd() {
+  isComposingInput.value = false
+  handleInput()
+}
+
 function handleInput() {
+  if (isComposingInput.value) return
   const el = textareaRef.value
   if (!el) return
   const pos = el.selectionStart
@@ -169,7 +277,10 @@ function handleInput() {
   while (i >= 0 && text[i] !== '@' && text[i] !== ' ' && text[i] !== '\n') {
     i--
   }
-  if (i >= 0 && text[i] === '@' && (i === 0 || /\s/.test(text[i - 1]))) {
+  // '@' 前必须是行首或空白才算提及锚点;noUncheckedIndexedAccess 下索引
+  // 可能是 undefined,取局部变量 + 守卫后再 test。
+  const charBeforeAt = i > 0 ? text[i - 1] : undefined
+  if (i >= 0 && text[i] === '@' && (i === 0 || (charBeforeAt !== undefined && /\s/.test(charBeforeAt)))) {
     mentionStartPos.value = i + 1
     mentionQuery.value = text.slice(i + 1, pos)
     mentionVisible.value = roomsStore.isGroupChat
@@ -198,56 +309,181 @@ function closeMention() {
   mentionStartPos.value = -1
 }
 
-function scrollToBottom() {
-  messagesEnd.value?.scrollIntoView({ behavior: 'smooth' })
-}
-
+/**
+ * P2 需求4 — emoji 在光标处插入(selectionStart 切片拼接),并把光标恢复
+ * 到插入内容之后,而不是追加到末尾。
+ */
 function insertEmoji(emoji: string) {
-  input.value += emoji
+  const el = textareaRef.value
+  if (!el) {
+    input.value += emoji
+  } else {
+    const start = el.selectionStart ?? input.value.length
+    const end = el.selectionEnd ?? start
+    input.value = input.value.slice(0, start) + emoji + input.value.slice(end)
+    nextTick(() => {
+      const pos = start + emoji.length
+      el.setSelectionRange(pos, pos)
+      el.focus()
+    })
+  }
   showEmoji.value = false
-  textareaRef.value?.focus()
 }
 
-// Scroll to bottom when component mounts (room opened with existing messages)
-onMounted(() => {
-  nextTick(() => scrollToBottom())
+// Scroll to bottom when component mounts (room opened with existing messages),
+// on room switch, on new messages (smooth, only if pinned to bottom) and while
+// streaming content grows — all governed by useChatScroll, which also tracks
+// atBottom and the count of unseen new messages.
+const currentRoomStreamingFingerprint = computed(() => {
+  // Track the entry count and the concatenation of this room's streaming
+  // content so that v-for re-renders (from Map.set with new object) also
+  // trigger the scroll watcher.
+  let contentFingerprint = ''
+  for (const [, s] of roomsStore.streamingMessages) {
+    if (s.roomId === roomId) contentFingerprint += s.content.length
+  }
+  return `${currentRoomStreamingMessages.value.length}:${contentFingerprint}`
 })
 
-// Scroll to bottom when roomId prop changes (room switch without remount)
+const { atBottom, newCount, scrollToBottom } = useChatScroll({
+  container: messagesContainer,
+  messagesEnd,
+  messageCount: () => roomsStore.messages.length,
+  streamingCount: () => currentRoomStreamingMessages.value.length,
+  streamingFingerprint: () => currentRoomStreamingFingerprint.value,
+  roomKey: () => roomId,
+})
+
+// ---------------------------------------------------------------------------
+// P2 需求1 — 加载更早:点击按钮调用 store.loadEarlierMessages,并做两件
+// 视口补偿(不绕过 useChatScroll):
+//   1. 前插会把原视口内容向下推 → scrollTop 加上高度差,视觉位置不动;
+//   2. useChatScroll 的 messageCount watcher 会把前插计成"底部未见的新
+//      消息"(newCount += delta)→ 减回去,避免误导性的"N 条新消息"药丸。
+// ---------------------------------------------------------------------------
+async function handleLoadEarlier() {
+  const container = messagesContainer.value
+  const wasAtBottom = atBottom.value
+  const prevHeight = container?.scrollHeight ?? 0
+  const prevTop = container?.scrollTop ?? 0
+  const prevCount = roomsStore.messages.length
+
+  await roomsStore.loadEarlierMessages(roomId)
+  await nextTick()
+
+  const gained = roomsStore.messages.length - prevCount
+  if (gained <= 0 || wasAtBottom) return // 已钉在底部时由 useChatScroll 跟随
+  if (container) {
+    const delta = container.scrollHeight - prevHeight
+    if (delta > 0) container.scrollTop = prevTop + delta
+  }
+  newCount.value = Math.max(0, newCount.value - gained)
+}
+
+// ---------------------------------------------------------------------------
+// P2 需求2 — 搜索跳转与高亮:消息容器带 id="msg-{id}" 锚点;jumpTarget 变
+// 化时滚到目标(auto/center)并加 ~2s 的 ring 高亮。
+// ---------------------------------------------------------------------------
+const highlightId = ref('')
+const HIGHLIGHT_DURATION_MS = 2000
+let highlightTimer: ReturnType<typeof setTimeout> | undefined
+
+watch(
+  () => jumpTarget,
+  async (target) => {
+    if (!target) return
+    // 目标消息可能刚由 loadEarlierMessages 前插进来 — 等一拍再找锚点。
+    // 在消息容器内查找(组件可能未挂到 document,getElementById 不可靠)。
+    await nextTick()
+    const el = messagesContainer.value?.querySelector(`[id="msg-${target.id}"]`)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'auto', block: 'center' })
+    if (highlightTimer) clearTimeout(highlightTimer)
+    highlightId.value = target.id
+    highlightTimer = setTimeout(() => {
+      highlightId.value = ''
+    }, HIGHLIGHT_DURATION_MS)
+  },
+)
+
+// ---------------------------------------------------------------------------
+// P2 需求5 — aria 状态区:role="log" 的消息区 + sr-only aria-live="polite"
+// 状态。只在「整条新消息」或「流结束」时更新简述 —— 绝不在 stream.delta
+// 更新,避免屏幕阅读器被 token 流轰炸。
+// ---------------------------------------------------------------------------
+const srStatus = ref('')
+
+watch(
+  () => [roomsStore.messages.length, roomId] as const,
+  ([count, room], [prevCount, prevRoom]) => {
+    if (room !== prevRoom) return // 切房首屏载入不算"新消息"
+    if (count <= prevCount) return
+    const last = roomsStore.messages[count - 1]
+    if (!last) return
+    if (last.sender_id === 'user' || last.sender_id === 'human') {
+      srStatus.value = '消息已发送'
+    } else if (last.sender_id === 'system' || last.type === 'system') {
+      return // 系统消息不播报
+    } else {
+      srStatus.value = `${corpStore.agentName(last.sender_id)} 回复了`
+    }
+  },
+)
+
+watch(
+  () => [currentRoomStreamingMessages.value.length, roomId] as const,
+  ([count, room], [prevCount, prevRoom]) => {
+    if (room !== prevRoom) return
+    if (count >= prevCount) return
+    srStatus.value = '回复完成'
+  },
+)
+
+// ---------------------------------------------------------------------------
+// Viewport linkage (需求3): report to the rooms store which room is rendered,
+// whether it is pinned to the bottom and whether the page is visible. The
+// store gates per-room markRead on this state — without this linkage
+// viewport.roomId stays '' and current-room markRead never fires.
+// ---------------------------------------------------------------------------
+function reportViewport() {
+  roomsStore.setViewport({
+    roomId,
+    atBottom: atBottom.value,
+    visible: document.visibilityState === 'visible',
+  })
+}
+
+watch(atBottom, reportViewport)
+watch(() => roomId, reportViewport)
+onMounted(reportViewport)
+
+// Draft handling on room switch: persist the old room's draft, load the new
+// room's draft and reset transient mention state.
 watch(
   () => roomId,
-  () => {
-    nextTick(() => scrollToBottom())
+  (newId, oldId) => {
+    if (oldId && oldId !== newId) persistDraft(oldId)
+    input.value = loadDraft(newId)
+    closeMention()
   },
 )
 
-// Scroll to bottom when new messages arrive
-watch(
-  () => roomsStore.messages.length,
-  () => {
-    if (document.visibilityState === 'visible') {
-      nextTick(() => scrollToBottom())
-    }
-  },
-)
+onBeforeUnmount(() => {
+  persistDraft(roomId)
+  // P2 需求4 — 还原 textarea 高度(供复用/测试断言);P2 需求2 — 清理高亮计时器。
+  if (textareaRef.value) textareaRef.value.style.height = ''
+  if (highlightTimer) clearTimeout(highlightTimer)
+})
 
-// Scroll to bottom when streaming messages appear, disappear, or content grows
-watch(
-  () => {
-    // Track both the Map size and the concatenation of all streaming content
-    // so that v-for re-renders (from Map.set with new object) also trigger scroll.
-    let contentFingerprint = ''
-    for (const [, s] of roomsStore.streamingMessages) {
-      contentFingerprint += s.content.length
-    }
-    return `${roomsStore.streamingMessages.size}:${contentFingerprint}`
-  },
-  () => {
-    if (document.visibilityState === 'visible') {
-      nextTick(() => scrollToBottom())
-    }
-  },
-)
+function handleVisibilityChange() {
+  reportViewport()
+}
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+})
 
 /**
  * handleStreamingRetry is the manual-retry click handler wired to
@@ -270,13 +506,38 @@ async function handleStreamingRetry(agentId: string) {
 <template>
   <div class="flex flex-col h-full">
     <!-- Messages area -->
-    <div class="flex-1 overflow-y-auto px-6 py-4">
+    <div
+      ref="messagesContainer"
+      data-testid="messages-container"
+      role="log"
+      class="flex-1 overflow-y-auto px-6 py-4"
+    >
       <div class="flex flex-col gap-3">
-        <MessageBubble
-          v-for="msg in roomsStore.messages"
+        <!-- P2 需求1 — 加载更早按钮(仅还有更早消息时显示) -->
+        <button
+          v-if="roomsStore.hasMoreMessages"
+          data-testid="load-earlier"
+          class="btn btn-ghost btn-xs mx-auto text-base-content/50 gap-1"
+          :disabled="roomsStore.loadingEarlier"
+          @click="handleLoadEarlier"
+        >
+          <span v-if="roomsStore.loadingEarlier" class="loading loading-spinner loading-xs"></span>
+          <ChevronUp v-else class="w-3.5 h-3.5" />
+          {{ roomsStore.loadingEarlier ? '加载中...' : '加载更早' }}
+        </button>
+
+        <div
+          v-for="(msg, i) in roomsStore.messages"
           :key="msg.id"
-          :message="msg"
-        />
+          :id="`msg-${msg.id}`"
+          class="rounded-2xl transition-shadow"
+          :class="msg.id === highlightId ? 'msg-highlight' : ''"
+        >
+          <MessageBubble
+            :message="msg"
+            :prev-message="i > 0 ? roomsStore.messages[i - 1] : undefined"
+          />
+        </div>
 
         <!-- Streaming messages (filtered to current room — see currentRoomStreamingMessages) -->
         <StreamingBubble
@@ -349,8 +610,23 @@ async function handleStreamingRetry(agentId: string) {
       </div>
     </div>
 
+    <!-- P2 需求5 — 屏幕阅读器状态简报:仅在整条新消息 / 流结束时更新,
+         绝不跟随 stream.delta(防 token 流轰炸)。 -->
+    <div class="sr-only" aria-live="polite">{{ srStatus }}</div>
+
     <!-- Input area -->
-    <div class="border-t border-base-300 bg-base-100 p-4">
+    <div class="border-t border-base-300 bg-base-100 p-4 relative">
+      <!-- New messages pill: floating above the input area, centered -->
+      <button
+        v-if="!atBottom && newCount > 0"
+        data-testid="new-messages-pill"
+        class="btn btn-sm shadow-lg absolute left-1/2 -translate-x-1/2 -top-5 z-40 rounded-full"
+        @click="scrollToBottom()"
+      >
+        <ArrowDown class="w-3.5 h-3.5" />
+        <span>{{ newCount }} 条新消息</span>
+        <span class="badge badge-sm badge-primary">{{ newCount }}</span>
+      </button>
       <div class="flex gap-3 items-end relative">
         <div class="relative">
           <button
@@ -381,6 +657,8 @@ async function handleStreamingRetry(agentId: string) {
             rows="1"
             @keydown="handleKeydown"
             @input="handleInput"
+            @compositionstart="handleCompositionStart"
+            @compositionend="handleCompositionEnd"
             @focus="showEmoji = false"
           ></textarea>
         </div>
@@ -407,6 +685,23 @@ async function handleStreamingRetry(agentId: string) {
 </template>
 
 <style scoped>
+/* P2 需求2 — 搜索跳转高亮:~2s 的 ring 呈现 + 渐隐(由 highlightId 驱动) */
+.msg-highlight {
+  animation: msg-highlight-ring 2s ease-out;
+}
+
+@keyframes msg-highlight-ring {
+  0%,
+  55% {
+    box-shadow: 0 0 0 2px rgb(59 130 246 / 0.65);
+    background-color: rgb(59 130 246 / 0.08);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+    background-color: transparent;
+  }
+}
+
 /* Pass check-mark draw animation */
 .pass-check-path {
   stroke-dasharray: 24;

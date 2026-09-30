@@ -206,6 +206,62 @@ func TestMessageRepo_ListByRoomAfter(t *testing.T) {
 	assert.Equal(t, "second", after[0].Content)
 }
 
+func TestMessageRepo_ListLastMessages(t *testing.T) {
+	db := setupTestDB(t)
+	corpRepo := repository.NewCorpRepo(db.DB)
+	roomRepo := repository.NewRoomRepo(db.DB)
+	msgRepo := repository.NewMessageRepo(db.DB)
+	ctx := context.Background()
+
+	corp := &repository.Corp{Name: "C", Mission: "M", Config: "{}"}
+	require.NoError(t, corpRepo.Create(ctx, corp))
+
+	r1 := &repository.ChatRoom{CorpID: corp.ID, Name: "one", CreatedBy: "sys"}
+	r2 := &repository.ChatRoom{CorpID: corp.ID, Name: "two", CreatedBy: "sys"}
+	r3 := &repository.ChatRoom{CorpID: corp.ID, Name: "empty", CreatedBy: "sys"}
+	require.NoError(t, roomRepo.CreateRoom(ctx, r1))
+	require.NoError(t, roomRepo.CreateRoom(ctx, r2))
+	require.NoError(t, roomRepo.CreateRoom(ctx, r3))
+
+	// r1: three messages (created within the same second — the rowid
+	// tie-break in ListLastMessages must pick the newest insertion).
+	for _, c := range []string{"r1-old", "r1-mid", "r1-latest"} {
+		require.NoError(t, msgRepo.Create(ctx, &repository.Message{
+			RoomID: r1.ID, SenderID: "a1", Content: c,
+		}))
+	}
+	// r2: one message only.
+	require.NoError(t, msgRepo.Create(ctx, &repository.Message{
+		RoomID: r2.ID, SenderID: "a2", Content: "r2-only",
+	}))
+	// r3: no messages at all.
+
+	last, err := msgRepo.ListLastMessages(ctx, []string{r1.ID, r2.ID, r3.ID})
+	require.NoError(t, err)
+
+	// Multi-message room → only the latest message is returned.
+	require.Len(t, last, 2, "rooms without messages must be absent from the result")
+	m1, ok := last[r1.ID]
+	require.True(t, ok)
+	assert.Equal(t, "r1-latest", m1.Content)
+	assert.Equal(t, "a1", m1.SenderID)
+	assert.False(t, m1.CreatedAt.IsZero())
+
+	// Single-message room → that message.
+	m2, ok := last[r2.ID]
+	require.True(t, ok)
+	assert.Equal(t, "r2-only", m2.Content)
+
+	// Empty room → no entry.
+	_, ok = last[r3.ID]
+	assert.False(t, ok)
+
+	// Empty input → empty map, no error, no query.
+	empty, err := msgRepo.ListLastMessages(ctx, nil)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+}
+
 func TestMessageRepo_Types(t *testing.T) {
 	db := setupTestDB(t)
 	corpRepo := repository.NewCorpRepo(db.DB)

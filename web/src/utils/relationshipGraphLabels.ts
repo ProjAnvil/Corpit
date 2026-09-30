@@ -22,7 +22,11 @@ export const EDGE_TYPE_LABELS: Record<AppLanguage, Record<EdgeType, string>> = {
   },
 }
 
-export const DEPARTMENT_LABELS: Record<AppLanguage, Record<string, string>> = {
+export interface DepartmentLabels extends Record<string, string> {
+  unassigned: string
+}
+
+export const DEPARTMENT_LABELS: Record<AppLanguage, DepartmentLabels> = {
   'zh-CN': {
     engineering: '工程',
     product: '产品',

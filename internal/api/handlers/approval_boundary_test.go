@@ -30,7 +30,7 @@ func TestListPendingApprovals_IncludesBoundaryKey(t *testing.T) {
 	go func() {
 		defer close(done)
 		env.eng.ToolApproval.RequestApprovalBoundary(
-			"agent-1", "Alice", "Write", "/outside/A",
+			"", "agent-1", "Alice", "Write", "/outside/A",
 			map[string]any{"command": "rm -rf /outside/A/x"},
 		)
 	}()
@@ -66,7 +66,7 @@ func TestResolveToolApproval_AlwaysAllow_PersistsBoundaryKey(t *testing.T) {
 	go func() {
 		defer close(done)
 		env.eng.ToolApproval.RequestApprovalBoundary(
-			"agent-2", "Bob", "Write", "/outside/B",
+			"", "agent-2", "Bob", "Write", "/outside/B",
 			map[string]any{"path": "/outside/B/file.txt"},
 		)
 	}()

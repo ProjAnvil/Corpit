@@ -148,13 +148,25 @@ export function getRoom(id: string): Promise<Room> {
   return request<Room>(`/rooms/${encodeURIComponent(id)}`)
 }
 
+/**
+ * 列出房间消息(时间升序)。
+ *
+ * 分页参数:
+ *  - `cursor`:朝"更新"方向的游标(取该项之后的消息);
+ *  - `before`:朝"更早"方向的游标(取**严格早于**该消息的紧邻 limit 条,
+ *    has_more = 是否还有更早,next_cursor = items[0].id 即下一页的 before 值)。
+ *
+ * `before` 与 `cursor` 互斥 —— 由调用方保证,此处不做互斥校验。
+ */
 export function listMessages(
   roomId: string,
   cursor?: string,
   limit?: number,
+  before?: string,
 ): Promise<PaginatedResponse<Message>> {
   const params = new URLSearchParams()
   if (cursor) params.set('cursor', cursor)
+  if (before) params.set('before', before)
   if (limit) params.set('limit', String(limit))
   const qs = params.toString()
   return request<PaginatedResponse<Message>>(

@@ -7,6 +7,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useThemeStore } from '@/stores/theme'
 import NavRail from '@/components/NavRail.vue'
 import AppSidebar from '@/components/AppSidebar.vue'
+import ToastHost from '@/components/ToastHost.vue'
 
 const corpStore = useCorpStore()
 const roomsStore = useRoomsStore()
@@ -55,6 +56,9 @@ onUnmounted(() => {
         </div>
       </div>
     </Transition>
+
+    <!-- Global toast notifications -->
+    <ToastHost />
   </div>
 </template>
 

@@ -78,11 +78,25 @@ type OrchestrationScheduler struct {
 	// P1); wired by Engine.startOrchestration. nil keeps the legacy
 	// no-memory behaviour.
 	memMgr *memory.Manager
+
+	// toolApproval is the optional room-scoped approval hook; wired by
+	// Engine.startOrchestration. When non-nil, both invoke paths inject a
+	// per-turn ToolApprovalCallback (via Runtime.SetToolApprovalCallback) so
+	// supervised-mode approvals carry this room's ID. nil keeps the room-less
+	// boot-time provider callback.
+	toolApproval *ToolApprovalManager
 }
 
 // SetMemoryManager wires the episodic-write hook (see memMgr).
 func (s *OrchestrationScheduler) SetMemoryManager(m *memory.Manager) {
 	s.memMgr = m
+}
+
+// SetToolApprovalManager wires the room-scoped tool-approval hook (see
+// toolApproval). Engine.startOrchestration is the only production caller;
+// nil (or never called) keeps the room-less boot-time callback.
+func (s *OrchestrationScheduler) SetToolApprovalManager(m *ToolApprovalManager) {
+	s.toolApproval = m
 }
 
 // OrchestrationSchedulerDeps groups the dependencies required to build an OrchestrationScheduler.
@@ -562,6 +576,12 @@ func (s *OrchestrationScheduler) invokeAgentSequentialWithMsgID(ctx context.Cont
 	// streamingMessages keyed by retryMsgID).
 	rt.SetRetryCallback(s.buildOrchRetryCallback(agentID, retryMsgID))
 	defer rt.SetRetryCallback(nil)
+	// Room-scoped approval callback (supervised mode): approvals carry this
+	// room's ID. Ignored by providers not in supervised mode.
+	if s.toolApproval != nil {
+		rt.SetToolApprovalCallback(s.toolApproval.RoomScopedCallback(s.roomID, agentID, s.chatMgr.AgentDisplayName(ctx, agentID)))
+	}
+	defer rt.SetToolApprovalCallback(nil)
 	reply, err := rt.Chat(thinkCtx, prompt)
 	if err != nil {
 		s.handleOrchFailure(agentID, retryMsgID, err, false)
@@ -871,6 +891,12 @@ func (s *OrchestrationScheduler) generateFanoutReplyWithMsgID(ctx context.Contex
 	// one-shot). Same wiring as invokeAgentSequential.
 	rt.SetRetryCallback(s.buildOrchRetryCallback(agentID, retryMsgID))
 	defer rt.SetRetryCallback(nil)
+	// Room-scoped approval callback (supervised mode), same as the
+	// central-loop path.
+	if s.toolApproval != nil {
+		rt.SetToolApprovalCallback(s.toolApproval.RoomScopedCallback(s.roomID, agentID, s.chatMgr.AgentDisplayName(ctx, agentID)))
+	}
+	defer rt.SetToolApprovalCallback(nil)
 	reply, err := rt.Chat(thinkCtx, prompt)
 	if err != nil {
 		s.handleOrchFailure(agentID, retryMsgID, err, false)

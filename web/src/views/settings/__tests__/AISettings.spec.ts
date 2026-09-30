@@ -37,8 +37,8 @@ describe('AISettings', () => {
     store.loaded = true
     const wrapper = mount(AISettings)
     const radios = wrapper.findAll('input[name="output-mode"]')
-    expect((radios[0].element as HTMLInputElement).checked).toBe(true)
-    expect((radios[1].element as HTMLInputElement).checked).toBe(false)
+    expect((radios[0]!.element as HTMLInputElement).checked).toBe(true)
+    expect((radios[1]!.element as HTMLInputElement).checked).toBe(false)
   })
 
   it('whole-output radio is checked when streamOutput is false', () => {
@@ -47,8 +47,8 @@ describe('AISettings', () => {
     store.loaded = true
     const wrapper = mount(AISettings)
     const radios = wrapper.findAll('input[name="output-mode"]')
-    expect((radios[0].element as HTMLInputElement).checked).toBe(false)
-    expect((radios[1].element as HTMLInputElement).checked).toBe(true)
+    expect((radios[0]!.element as HTMLInputElement).checked).toBe(false)
+    expect((radios[1]!.element as HTMLInputElement).checked).toBe(true)
   })
 
   it('shows recommended badge on streaming option', () => {
@@ -64,7 +64,7 @@ describe('AISettings', () => {
     const wrapper = mount(AISettings)
     const radios = wrapper.findAll('input[name="output-mode"]')
     // Click the whole-output radio
-    await radios[1].trigger('change')
+    await radios[1]!.trigger('change')
     await flushPromises()
     expect(spy).toHaveBeenCalledWith(false)
   })
@@ -80,8 +80,8 @@ describe('AISettings', () => {
     expect(wrapper.text()).toContain('默认')
     const radios = wrapper.findAll('input[name="agent-backend"]')
     expect(radios.length).toBe(2)
-    expect((radios[0].element as HTMLInputElement).checked).toBe(true)
-    expect((radios[1].element as HTMLInputElement).checked).toBe(false)
+    expect((radios[0]!.element as HTMLInputElement).checked).toBe(true)
+    expect((radios[1]!.element as HTMLInputElement).checked).toBe(false)
   })
 
   it('hides partner cards unless langchain is selected', () => {
@@ -104,7 +104,7 @@ describe('AISettings', () => {
     expect(wrapper.text()).toContain('Anthropic')
     expect(wrapper.text()).toContain('OpenAI')
     expect(wrapper.text()).toContain('Ollama')
-    expect((radios[1].element as HTMLInputElement).checked).toBe(true)
+    expect((radios[1]!.element as HTMLInputElement).checked).toBe(true)
   })
 
   it('calls setAgentBackend when selecting langchain', async () => {
@@ -114,7 +114,7 @@ describe('AISettings', () => {
     const spy = vi.spyOn(store, 'setAgentBackend').mockResolvedValue()
     const wrapper = mount(AISettings)
     const radios = wrapper.findAll('input[name="agent-backend"]')
-    await radios[1].trigger('change')
+    await radios[1]!.trigger('change')
     await flushPromises()
     expect(spy).toHaveBeenCalledWith('langchain')
   })
@@ -127,7 +127,7 @@ describe('AISettings', () => {
     const spy = vi.spyOn(store, 'setLangChainPartner').mockResolvedValue()
     const wrapper = mount(AISettings)
     const radios = wrapper.findAll('input[name="langchain-partner"]')
-    await radios[2].trigger('change')
+    await radios[2]!.trigger('change')
     await flushPromises()
     expect(spy).toHaveBeenCalledWith('ollama')
   })
@@ -139,13 +139,13 @@ describe('AISettings', () => {
     store.loaded = true
     const wrapper = mount(AISettings)
     const backendRadios = wrapper.findAll('input[name="agent-backend"]')
-    await backendRadios[1].trigger('change')
+    await backendRadios[1]!.trigger('change')
     await flushPromises()
     expect(updateAISettings).toHaveBeenCalledWith({ agent_backend: 'langchain' })
     // Partner group now visible; select a partner
     const partnerRadios = wrapper.findAll('input[name="langchain-partner"]')
     expect(partnerRadios.length).toBe(3)
-    await partnerRadios[2].trigger('change')
+    await partnerRadios[2]!.trigger('change')
     await flushPromises()
     expect(updateAISettings).toHaveBeenCalledWith({ langchain_partner: 'ollama' })
   })

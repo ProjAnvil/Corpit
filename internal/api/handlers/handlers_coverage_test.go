@@ -369,6 +369,50 @@ func TestHCMarkRoomRead_AndUnreadCounts(t *testing.T) {
 	}
 }
 
+// TestHCListRooms_LastMessageSummary pins the anti-N+1 contract for the room
+// listing endpoints: every room carries a last_message preview
+// {content, sender_id, created_at} so the frontend can seed its preview map
+// from ONE request instead of one listMessages call per room. Rooms without
+// messages omit the field entirely.
+func TestHCListRooms_LastMessageSummary(t *testing.T) {
+	env := hcSetupEnv(t)
+	ctx := context.Background()
+	busy := hcNewRoom(t, env, "busy-room")
+	quiet := hcNewRoom(t, env, "quiet-room")
+
+	_, err := env.eng.ChatRoomManager.SendMessage(ctx, busy.ID, "user", "older note", repository.MessageTypeText)
+	require.NoError(t, err)
+	_, err = env.eng.ChatRoomManager.SendMessage(ctx, busy.ID, "agent-9", "latest note", repository.MessageTypeText)
+	require.NoError(t, err)
+
+	for _, path := range []string{"/api/v1/rooms", "/api/v1/hc/rooms-unread"} {
+		t.Run(path, func(t *testing.T) {
+			resp := doGet(t, env.app, path)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			var busyRoom, quietRoom map[string]any
+			for _, r := range readBody(t, resp)["rooms"].([]any) {
+				rm := r.(map[string]any)
+				switch rm["id"] {
+				case busy.ID:
+					busyRoom = rm
+				case quiet.ID:
+					quietRoom = rm
+				}
+			}
+			require.NotNil(t, busyRoom, "busy room must be listed")
+			require.NotNil(t, quietRoom, "quiet room must be listed")
+
+			lm, ok := busyRoom["last_message"].(map[string]any)
+			require.True(t, ok, "room with messages must carry a last_message object, got %v", busyRoom["last_message"])
+			assert.Equal(t, "latest note", lm["content"], "only the newest message may be returned")
+			assert.Equal(t, "agent-9", lm["sender_id"])
+			assert.NotEmpty(t, lm["created_at"])
+
+			assert.Nil(t, quietRoom["last_message"], "room without messages must omit/null last_message")
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Message search
 // ---------------------------------------------------------------------------

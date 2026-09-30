@@ -96,8 +96,8 @@ type AutoChatScheduler struct {
 	// (FeaturesConfig.ContextAssemblerEnabled) is true (DSN_36 §6.2 B3.0).
 	// When contextAssembler == nil, generateReply / generateDirectReply /
 	// generateDirectReplyStream fall back to their legacy inlined prompt
-	// builders — preserving the byte-equal contract (feature flag OFF ⇒
-	// zero change).
+	// builders — preserving the byte-equal contract (feature flag OFF ⇒ zero
+	// change).
 	//
 	// The sceneSpec holds the base fields fixed at construction time
 	// (ResolveSenderNames=false, IncludeTimestamp=true,
@@ -109,6 +109,35 @@ type AutoChatScheduler struct {
 	//     room.IsDirect(), matching the legacy branching.
 	contextAssembler *ctxasm.ContextAssemblerImpl
 	sceneSpec        ctxasm.SceneSpec
+
+	// toolApproval is the optional room-scoped approval hook; wired by
+	// Engine.StartAutoConversation. When non-nil, the reply paths inject a
+	// per-turn ToolApprovalCallback (via Runtime.SetToolApprovalCallback) so
+	// supervised-mode approvals carry this room's ID (DM rooms resolve to
+	// AutoChat, so this covers 1-on-1 approval prompts too). nil keeps the
+	// room-less boot-time provider callback.
+	toolApproval *ToolApprovalManager
+}
+
+// SetToolApprovalManager wires the room-scoped tool-approval hook (see
+// toolApproval). Engine.StartAutoConversation is the only production caller;
+// nil (or never called) keeps the room-less boot-time callback.
+func (s *AutoChatScheduler) SetToolApprovalManager(m *ToolApprovalManager) {
+	s.toolApproval = m
+}
+
+// injectRoomApprovalCallback arms the room-scoped tool-approval callback for
+// one provider call. Call clearRoomApprovalCallback (deferred or right after
+// the call) so the callback cannot leak into the next turn.
+func (s *AutoChatScheduler) injectRoomApprovalCallback(ctx context.Context, rt *agent.Runtime, agentID string) {
+	if s.toolApproval == nil {
+		return
+	}
+	rt.SetToolApprovalCallback(s.toolApproval.RoomScopedCallback(s.roomID, agentID, s.chatMgr.AgentDisplayName(ctx, agentID)))
+}
+
+func (s *AutoChatScheduler) clearRoomApprovalCallback(rt *agent.Runtime) {
+	rt.SetToolApprovalCallback(nil)
 }
 
 // NewAutoChatScheduler creates a new AutoChatScheduler.
@@ -674,8 +703,10 @@ func (s *AutoChatScheduler) handleReplyNow(ctx context.Context, rt *agent.Runtim
 	replyStart := time.Now()
 	replyMsgID := repository.NewID()
 	rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, replyMsgID))
+	s.injectRoomApprovalCallback(ctx, rt, agentID)
 	reply, genErr := s.generateReply(ctx, rt, msg)
 	rt.SetRetryCallback(nil)
+	s.clearRoomApprovalCallback(rt)
 	replyElapsed := time.Since(replyStart)
 	if genErr != nil {
 		s.logger.Error("failed to generate reply", "agent", rt.Profile.Name, "error", genErr)
@@ -790,10 +821,12 @@ func (s *AutoChatScheduler) handleDirectReplyWithMsgID(ctx context.Context, rt *
 
 	if s.config.StreamOutput {
 		// DSN_30 §5.2.2: inject retry callback so provider retries surface
-		// as agent.retry events; defer-cleared after the chat returns.
+		// as agent.retry; defer-cleared after the chat returns.
 		rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, streamMsgID))
+		s.injectRoomApprovalCallback(ctx, rt, agentID)
 		reply, err = s.generateDirectReplyStream(ctx, rt, msg, agentID, streamMsgID)
 		rt.SetRetryCallback(nil)
+		s.clearRoomApprovalCallback(rt)
 		if err != nil {
 			s.logger.Error("failed to generate direct reply (stream)", "agent", rt.Profile.Name, "error", err)
 			s.logCorp(slog.LevelError, "direct_reply_error", "agent", rt.Profile.Name, "error", err.Error())
@@ -831,8 +864,10 @@ func (s *AutoChatScheduler) handleDirectReplyWithMsgID(ctx context.Context, rt *
 		// DSN_30 §5.2.2: pre-allocate a retryMsgID for the one-shot path so
 		// the frontend can still correlate agent.retry / agent.failed events.
 		rt.SetRetryCallback(s.buildAutoRetryCallback(agentID, oneShotMsgID))
+		s.injectRoomApprovalCallback(ctx, rt, agentID)
 		reply, err = s.generateDirectReply(ctx, rt, msg)
 		rt.SetRetryCallback(nil)
+		s.clearRoomApprovalCallback(rt)
 		if err != nil {
 			s.logger.Error("failed to generate direct reply", "agent", rt.Profile.Name, "error", err)
 			s.logCorp(slog.LevelError, "direct_reply_error", "agent", rt.Profile.Name, "error", err.Error())

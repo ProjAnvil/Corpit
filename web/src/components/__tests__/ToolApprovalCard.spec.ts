@@ -4,6 +4,7 @@ import { setActivePinia, createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import ToolApprovalCard from '../ToolApprovalCard.vue'
 import { useCorpStore } from '@/stores/corp'
+import { useToastStore } from '@/stores/toast'
 import zhCN from '@/i18n/zh-CN'
 import enUS from '@/i18n/en-US'
 import type { ToolApproval, ApprovalDecision } from '@/types'
@@ -156,5 +157,63 @@ describe('ToolApprovalCard — DSN_26 four-button layout', () => {
     const primaryBtn = wrapper.find('button.btn-primary')
     expect(primaryBtn.exists()).toBe(true)
     expect(primaryBtn.text()).toContain('允许并记住')
+  })
+})
+
+describe('ToolApprovalCard — 决议提交失败提示 (P0)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    const corpStore = useCorpStore()
+    corpStore.agents = [
+      { id: 'a1', name: 'Alice', role: '工程师', level: 'IC', dept_id: 'd1', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '' },
+    ]
+    vi.clearAllMocks()
+  })
+
+  function mountPendingCard() {
+    const i18n = makeI18n('zh-CN')
+    return mount(ToolApprovalCard, {
+      props: { approval: makeApproval(), resolved: null },
+      global: { plugins: [i18n] },
+    })
+  }
+
+  it('pushes an error toast when resolveToolApproval rejects, and keeps the card retryable', async () => {
+    mockResolve.mockRejectedValueOnce(new Error('network down'))
+    const wrapper = mountPendingCard()
+    await flushPromises()
+
+    const btn = wrapper.findAll('button').find((b) => b.text().includes('允许本次'))!
+    await btn.trigger('click')
+    await flushPromises()
+
+    const toast = useToastStore()
+    expect(toast.toasts).toHaveLength(1)
+    expect(toast.toasts[0]!.type).toBe('error')
+    expect(toast.toasts[0]!.message).toBe('审批提交失败，请重试')
+
+    // 卡片保持 pending:不 emit resolved,按钮恢复可点
+    expect(wrapper.emitted('resolved')).toBeUndefined()
+    expect(btn.attributes('disabled')).toBeUndefined()
+
+    // 重试成功路径:再次点击 → 再次调 API 并 emit resolved
+    mockResolve.mockResolvedValueOnce({ ok: true })
+    await btn.trigger('click')
+    await flushPromises()
+    expect(mockResolve).toHaveBeenCalledTimes(2)
+    expect(wrapper.emitted('resolved')).toBeDefined()
+  })
+
+  it('does not push an error toast on success', async () => {
+    mockResolve.mockResolvedValue({ ok: true })
+    const wrapper = mountPendingCard()
+    await flushPromises()
+
+    const btn = wrapper.findAll('button').find((b) => b.text().includes('拒绝本次'))!
+    await btn.trigger('click')
+    await flushPromises()
+
+    expect(useToastStore().toasts).toHaveLength(0)
+    expect(wrapper.emitted('resolved')).toBeDefined()
   })
 })

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick } from 'vue'
 import type { Agent } from '@/types'
+import { matchPinyin } from '@/utils/pinyinMatch'
 
 const props = defineProps<{
   agents: Agent[]
@@ -17,10 +18,13 @@ const activeIndex = ref(0)
 const listRef = ref<HTMLElement | null>(null)
 
 const filtered = computed(() => {
-  const q = props.query.toLowerCase()
+  const q = props.query.trim().toLowerCase()
   if (!q) return props.agents
   return props.agents.filter(
-    (a) => a.name.toLowerCase().includes(q) || a.role.toLowerCase().includes(q),
+    (a) =>
+      a.name.toLowerCase().includes(q) ||
+      a.role.toLowerCase().includes(q) ||
+      matchPinyin(a.name, q),
   )
 })
 
@@ -47,8 +51,9 @@ function moveDown() {
 }
 
 function confirm() {
-  if (filtered.value.length > 0) {
-    emit('select', filtered.value[activeIndex.value])
+  const agent = filtered.value[activeIndex.value]
+  if (agent) {
+    emit('select', agent)
   }
 }
 

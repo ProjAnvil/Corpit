@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useCorpStore } from '@/stores/corp'
 import { useRoomsStore } from '@/stores/rooms'
+import { useToastStore } from '@/stores/toast'
 import { useAgentActions } from '@/composables/useAgentActions'
 import CreateRoomDialog from '@/components/CreateRoomDialog.vue'
-import { Plus, UsersRound, Search, Trash2, X } from 'lucide-vue-next'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import { Plus, UsersRound, Search, Trash2, X, AlertCircle } from 'lucide-vue-next'
 import { agentColor, roleIcon } from '@/utils/agentColor'
+import { roomAttention, attributedRooms, type RoomAttentionContext } from '@/utils/roomAttention'
 
 const route = useRoute()
 const router = useRouter()
 const corpStore = useCorpStore()
 const roomsStore = useRoomsStore()
+const toastStore = useToastStore()
 const showCreateRoom = ref(false)
 const searchQuery = ref('')
 
@@ -92,6 +96,92 @@ function isActiveRoom(roomId: string) {
   return route.params.id === roomId
 }
 
+// ---------------------------------------------------------------------
+// 房间 attention 指示(需求2):把 rooms store 的瞬态状态投影成
+// utils/roomAttention 的纯函数上下文,直聊与群聊条目共用同一份归属逻辑。
+// ---------------------------------------------------------------------
+
+/** 直聊房成员可从 purpose 推出;当前房成员来自 store.members(仅当前房有)。 */
+const membersByRoom = computed(() => {
+  const map = new Map<string, string[]>()
+  for (const room of roomsStore.rooms) {
+    if (room.room_type === 'direct' && room.purpose?.startsWith('direct:')) {
+      map.set(room.id, [room.purpose.slice('direct:'.length)])
+    }
+  }
+  if (roomsStore.currentRoom) {
+    map.set(roomsStore.currentRoom.id, roomsStore.members.map((m) => m.agent_id))
+  }
+  return map
+})
+
+/** streamingMessages 派生:roomId → 正在流式输出的 agent 集合。 */
+const streamingByRoom = computed(() => {
+  const map = new Map<string, Set<string>>()
+  for (const entry of roomsStore.streamingMessages.values()) {
+    if (!entry.agentId) continue
+    let set = map.get(entry.roomId)
+    if (!set) {
+      set = new Set()
+      map.set(entry.roomId, set)
+    }
+    set.add(entry.agentId)
+  }
+  return map
+})
+
+const attentionCtx = computed<RoomAttentionContext>(() => ({
+  pendingApprovals: roomsStore.pendingApprovals,
+  thinkingByRoom: roomsStore.thinkingByRoom,
+  streamingByRoom: streamingByRoom.value,
+  membersByRoom: membersByRoom.value,
+  streamingMessages: roomsStore.streamingMessages,
+}))
+
+type AttentionKind = 'pending' | 'failures' | 'active' | null
+
+/** 单个房间的 attention 指示:pending 红点 > failures 叹号 > active spinner,只显示一个。 */
+function attentionKind(roomId: string | undefined): AttentionKind {
+  if (!roomId) return null
+  const a = roomAttention(roomId, attentionCtx.value)
+  if (a.pendingApprovals > 0) return 'pending'
+  if (a.failures > 0) return 'failures'
+  if (a.active) return 'active'
+  return null
+}
+
+/** Agent 直聊房 id(无直聊房时无指示)。 */
+function directRoomId(agentId: string): string | undefined {
+  return roomsStore.findDirectRoom(agentId)?.id
+}
+
+// ---------------------------------------------------------------------
+// 非当前房间审批 toast(需求3):常驻的 AppSidebar watch
+// pendingApprovals,新增条目若不归属当前房 → info toast。同一 id 只提示一次。
+// ---------------------------------------------------------------------
+
+const notifiedApprovalIds = new Set<string>()
+// 挂载时已存在的审批视为"已见过"(如断线重连对账重建),不补发 toast。
+for (const id of roomsStore.pendingApprovals.keys()) notifiedApprovalIds.add(id)
+
+watch(
+  () => roomsStore.pendingApprovals,
+  (pending) => {
+    for (const [id, approval] of pending) {
+      if (notifiedApprovalIds.has(id)) continue
+      notifiedApprovalIds.add(id)
+      // 已决的审批再次出现(SSE 竞态/重连)不需要提示
+      if (roomsStore.resolvedApprovals.has(id)) continue
+      const rooms = attributedRooms(approval, attentionCtx.value)
+      const currentId = roomsStore.currentRoom?.id
+      if (currentId && rooms.includes(currentId)) continue
+      const name = approval.agent_name || corpStore.agentName(approval.agent_id)
+      toastStore.push(`${name} 请求批准使用 ${approval.tool_name}`, 'info')
+    }
+  },
+  { deep: true },
+)
+
 function isActiveAgent(agentId: string) {
   return isAgentsRoute.value && route.params.id === agentId
 }
@@ -106,9 +196,21 @@ function onRoomCreated(roomId: string) {
   router.push(`/chat/${roomId}`)
 }
 
-async function handleDeleteRoom(roomId: string, e: Event) {
+// ---------------------------------------------------------------------
+// 删群聊确认 modal(需求5):原生 confirm() → daisyUI ConfirmDialog。
+// ---------------------------------------------------------------------
+
+const deleteTargetRoomId = ref<string | null>(null)
+
+function handleDeleteRoom(roomId: string, e: Event) {
   e.stopPropagation()
-  if (!confirm('确定要删除这个群聊吗？')) return
+  deleteTargetRoomId.value = roomId
+}
+
+async function confirmDeleteRoom() {
+  const roomId = deleteTargetRoomId.value
+  if (!roomId) return
+  deleteTargetRoomId.value = null
   await roomsStore.deleteRoom(roomId)
   if (route.params.id === roomId) {
     router.push('/')
@@ -211,6 +313,27 @@ async function handleDeleteRoom(roomId: string, e: Event) {
                 {{ agentUnread(agent.id) > 99 ? '99+' : agentUnread(agent.id) }}
               </span>
             </div>
+            <!-- attention 指示:pending 红点 > failures 叹号 > active spinner -->
+            <span
+              v-if="attentionKind(directRoomId(agent.id)) === 'pending'"
+              data-testid="attention-pending"
+              class="w-2 h-2 rounded-full bg-error shrink-0"
+              title="有待审批请求"
+            ></span>
+            <span
+              v-else-if="attentionKind(directRoomId(agent.id)) === 'failures'"
+              data-testid="attention-failures"
+              class="badge badge-warning badge-xs shrink-0 p-1"
+              title="有失败的消息"
+            >
+              <AlertCircle class="w-3 h-3" />
+            </span>
+            <span
+              v-else-if="attentionKind(directRoomId(agent.id)) === 'active'"
+              data-testid="attention-active"
+              class="loading loading-xs loading-spinner text-info shrink-0"
+              title="工作中"
+            ></span>
             <div class="flex-1 min-w-0">
               <div class="text-sm font-medium truncate">{{ agent.name }}</div>
               <div class="text-[10px] text-base-content/40 truncate">{{ agentPreview(agent.id) || agent.role }}</div>
@@ -230,12 +353,18 @@ async function handleDeleteRoom(roomId: string, e: Event) {
               <Plus class="w-3.5 h-3.5" />
             </button>
           </div>
-          <button
+          <!-- 外层用 div[role=button] 而非 button:行内嵌删除按钮,button 嵌套
+               button 是非法 HTML(vite 编译告警),div 挂键盘事件保留可达性。 -->
+          <div
             v-for="room in roomsStore.groupRooms"
             :key="room.id"
-            class="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg transition-colors text-left group"
+            role="button"
+            tabindex="0"
+            class="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg transition-colors text-left group cursor-pointer"
             :class="isActiveRoom(room.id) ? 'bg-primary/10 text-primary' : 'hover:bg-base-300'"
             @click="router.push(`/chat/${room.id}`)"
+            @keydown.enter.prevent="router.push(`/chat/${room.id}`)"
+            @keydown.space.prevent="router.push(`/chat/${room.id}`)"
           >
             <div class="avatar placeholder shrink-0 relative">
               <div class="w-8 rounded-full bg-accent/20 text-accent flex items-center justify-center">
@@ -248,6 +377,27 @@ async function handleDeleteRoom(roomId: string, e: Event) {
                 {{ room.unread_count > 99 ? '99+' : room.unread_count }}
               </span>
             </div>
+            <!-- attention 指示:pending 红点 > failures 叹号 > active spinner -->
+            <span
+              v-if="attentionKind(room.id) === 'pending'"
+              data-testid="attention-pending"
+              class="w-2 h-2 rounded-full bg-error shrink-0"
+              title="有待审批请求"
+            ></span>
+            <span
+              v-else-if="attentionKind(room.id) === 'failures'"
+              data-testid="attention-failures"
+              class="badge badge-warning badge-xs shrink-0 p-1"
+              title="有失败的消息"
+            >
+              <AlertCircle class="w-3 h-3" />
+            </span>
+            <span
+              v-else-if="attentionKind(room.id) === 'active'"
+              data-testid="attention-active"
+              class="loading loading-xs loading-spinner text-info shrink-0"
+              title="工作中"
+            ></span>
             <div class="flex-1 min-w-0">
               <div class="text-sm font-medium truncate">{{ room.name }}</div>
               <div class="text-[10px] text-base-content/40 truncate">{{ previewText(room.id) || room.purpose }}</div>
@@ -259,7 +409,7 @@ async function handleDeleteRoom(roomId: string, e: Event) {
             >
               <Trash2 class="w-3 h-3" />
             </button>
-          </button>
+          </div>
           <div v-if="roomsStore.groupRooms.length === 0" class="text-xs text-base-content/20 px-2 py-2 text-center">
             暂无群聊
           </div>
@@ -302,6 +452,15 @@ async function handleDeleteRoom(roomId: string, e: Event) {
       v-if="showCreateRoom"
       @close="showCreateRoom = false"
       @created="onRoomCreated"
+    />
+
+    <ConfirmDialog
+      v-if="deleteTargetRoomId"
+      title="删除群聊"
+      message="将删除该群聊及其全部历史消息，此操作不可恢复。"
+      confirm-text="删除"
+      @cancel="deleteTargetRoomId = null"
+      @confirm="confirmDeleteRoom"
     />
   </aside>
 </template>

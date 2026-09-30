@@ -198,7 +198,10 @@ describe('rooms store — DSN_30 retry / failed UX', () => {
     expect(entry?.category).toBe('max_turns')
   })
 
-  it('agent.retry / agent.failed events from other rooms are ignored', async () => {
+  // 重构(per-room 化):后台房的 retry / failed 不再被忽略,而是按事件
+  // 的 room_id 写入,条目自带 roomId 供渲染层过滤 —— 这样切回后台房时
+  // 状态仍在。
+  it('agent.retry / agent.failed events from background rooms are recorded with their roomId', async () => {
     const store = useRoomsStore()
     await selectRoom(store)
 
@@ -217,16 +220,21 @@ describe('rooms store — DSN_30 retry / failed UX', () => {
     dispatch({
       type: 'agent.failed',
       room_id: 'other-room',
-      agent_id: 'a1',
+      agent_id: 'a2',
       data: {
-        message_id: 'm1',
+        message_id: 'm2',
         category: 'unknown',
         message: 'oops',
         retryable: true,
       },
     } as SSEEvent)
 
-    expect(store.streamingMessages.size).toBe(0)
+    const retrying = store.streamingMessages.get('m1')
+    expect(retrying?.roomId).toBe('other-room')
+    expect(retrying?.status).toBe('retrying')
+    const failed = store.streamingMessages.get('m2')
+    expect(failed?.roomId).toBe('other-room')
+    expect(failed?.status).toBe('failed')
   })
 
   it('stream.end on cancelled path silently deletes the entry (G8)', async () => {
@@ -257,7 +265,13 @@ describe('rooms store — DSN_30 retry / failed UX', () => {
     const store = useRoomsStore()
     await selectRoom(store)
 
-    store.thinkingAgents.add('a1')
+    // per-room 化后 thinkingAgents 是只读 shim,经 SSE 事件种下状态
+    dispatch({
+      type: 'agent.thinking',
+      room_id: 'r1',
+      agent_id: 'a1',
+      data: { agent_id: 'a1', room_id: 'r1' },
+    } as SSEEvent)
     expect(store.thinkingAgents.has('a1')).toBe(true)
 
     dispatch({

@@ -68,11 +68,25 @@ type EventDrivenScheduler struct {
 	// P1); wired by Engine.StartEventDrivenConversation. nil keeps the
 	// legacy no-memory behaviour.
 	memMgr *memory.Manager
+
+	// toolApproval is the optional room-scoped approval hook; wired by
+	// Engine.StartEventDrivenConversation. When non-nil, invokeAgentWithMsgID
+	// injects a per-turn ToolApprovalCallback (via Runtime.SetToolApprovalCallback)
+	// so supervised-mode approvals carry this room's ID. nil keeps the
+	// room-less boot-time provider callback.
+	toolApproval *ToolApprovalManager
 }
 
 // SetMemoryManager wires the episodic-write hook (see memMgr).
 func (s *EventDrivenScheduler) SetMemoryManager(m *memory.Manager) {
 	s.memMgr = m
+}
+
+// SetToolApprovalManager wires the room-scoped tool-approval hook (see
+// toolApproval). Engine.StartEventDrivenConversation is the only production
+// caller; nil (or never called) keeps the room-less boot-time callback.
+func (s *EventDrivenScheduler) SetToolApprovalManager(m *ToolApprovalManager) {
+	s.toolApproval = m
 }
 
 // EventDrivenConfig holds configuration for the event-driven scheduler.
@@ -683,6 +697,13 @@ func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID
 	var response string
 	rt.SetRetryCallback(s.buildRetryCallback(agentID, streamMsgID))
 	defer rt.SetRetryCallback(nil)
+	// Room-scoped approval callback (supervised mode): publishes approval
+	// requests carrying this room's ID. Ignored by providers not in
+	// supervised mode; the defer-clear prevents leaking into the next turn.
+	if s.toolApproval != nil {
+		rt.SetToolApprovalCallback(s.toolApproval.RoomScopedCallback(s.roomID, agentID, s.chatMgr.AgentDisplayName(ctx, agentID)))
+	}
+	defer rt.SetToolApprovalCallback(nil)
 	if s.streamOutput {
 		onDelta := func(delta string, blockType string) {
 			s.eventBus.Publish(Event{

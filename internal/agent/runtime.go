@@ -49,6 +49,16 @@ type Runtime struct {
 	// version in TestEventDrivenScheduler_ConcurrentEvents.
 	retryCB atomic.Pointer[provider.RetryCallback]
 
+	// toolApprovalCB is a per-call provider ToolApprovalCallback injected by
+	// the scheduler before Chat/ChatStream/ChatWithDetails so supervised-mode
+	// tool approvals raised during a turn are attributed to the triggering
+	// room (the callback routes through ToolApprovalManager.RequestApprovalBoundary
+	// with the room ID; the boot-time provider-level callback is room-less).
+	// Same per-call invariant as retryCB: scheduler sets it, runtime reads it
+	// via buildQueryOptions, scheduler defers cleanup to nil. atomic.Pointer
+	// for the same race-detector reasons as retryCB.
+	toolApprovalCB atomic.Pointer[provider.ToolApprovalCallback]
+
 	// toolMsgSent is set to 1 when the agent sends a message via a tool during Chat().
 	// Schedulers should check this to avoid posting a duplicate response.
 	toolMsgSent atomic.Int32
@@ -384,17 +394,43 @@ func (r *Runtime) SetRetryCallback(cb provider.RetryCallback) {
 	r.retryCB.Store(&cb)
 }
 
-// buildQueryOptions constructs per-call provider QueryOptions. Only OnRetry is
-// populated today; the rest of the QueryOptions surface is set at provider
-// construction time (per the mergeSafeOpts convention in claude.go /
-// langchain.go). Returns nil when no per-call state is needed, preserving the
-// pre-DSN_30 calling convention (providers handle nil opts as no-op).
+// SetToolApprovalCallback sets a per-call provider ToolApprovalCallback. Pass
+// nil to clear. The scheduler must call this BEFORE Chat/ChatStream/
+// ChatWithDetails and clear it via defer (same lifecycle as
+// SetRetryCallback) so the room-scoped callback does not leak into the next
+// invocation. Providers ignore the callback when not in supervised
+// permission mode, so schedulers can set it unconditionally.
+//
+// Backed by atomic.Pointer so concurrent defer-cleanup + next-invocation
+// sequences don't trip the race detector (mirrors SetRetryCallback).
+func (r *Runtime) SetToolApprovalCallback(cb provider.ToolApprovalCallback) {
+	if cb == nil {
+		r.toolApprovalCB.Store(nil)
+		return
+	}
+	r.toolApprovalCB.Store(&cb)
+}
+
+// buildQueryOptions constructs per-call provider QueryOptions. Only OnRetry
+// and ToolApprovalCallback are populated today (both per-call state,
+// intentionally NOT part of the mergeSafeOpts surface); the rest of the
+// QueryOptions surface is set at provider construction time. Returns nil
+// when no per-call state is needed, preserving the pre-DSN_30 calling
+// convention (providers handle nil opts as no-op).
 func (r *Runtime) buildQueryOptions() *provider.QueryOptions {
-	cbPtr := r.retryCB.Load()
-	if cbPtr == nil {
+	retryPtr := r.retryCB.Load()
+	taPtr := r.toolApprovalCB.Load()
+	if retryPtr == nil && taPtr == nil {
 		return nil
 	}
-	return &provider.QueryOptions{OnRetry: *cbPtr}
+	opts := &provider.QueryOptions{}
+	if retryPtr != nil {
+		opts.OnRetry = *retryPtr
+	}
+	if taPtr != nil {
+		opts.ToolApprovalCallback = *taPtr
+	}
+	return opts
 }
 
 // CreateMemoryTools returns MCP tool definitions for memory operations.

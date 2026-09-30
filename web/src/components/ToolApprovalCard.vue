@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ToolApproval, ApprovalDecision } from '@/types'
 import { useCorpStore } from '@/stores/corp'
+import { useToastStore } from '@/stores/toast'
 import { agentColor, senderIcon } from '@/utils/agentColor'
 import { resolveToolApproval } from '@/api/client'
 import { ShieldAlert, Check, X, ShieldCheck, ShieldOff } from 'lucide-vue-next'
@@ -18,6 +19,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const corpStore = useCorpStore()
+const toastStore = useToastStore()
 const submitting = ref(false)
 
 const senderName = computed(() => props.approval.agent_name || corpStore.agentName(props.approval.agent_id))
@@ -55,7 +57,10 @@ async function handleDecision(decision: ApprovalDecision) {
     await resolveToolApproval(props.approval.id, decision)
     emit('resolved', props.approval.id, decision)
   } catch {
-    // Silently fail — the SSE event will still arrive if backend resolved
+    // 决议提交失败:明示用户(P0)。卡片保持 pending,submitting 在
+    // finally 复位后按钮可再次点击重试;若后端实际已受理,随后的
+    // tool.approval_resolved SSE 事件仍会把卡片标记为已决。
+    toastStore.push('审批提交失败，请重试', 'error')
   } finally {
     submitting.value = false
   }

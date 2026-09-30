@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import MessageBubble from '../MessageBubble.vue'
@@ -229,5 +229,160 @@ describe('MessageBubble', () => {
       },
     })
     expect(wrapper.text()).toContain('产物')
+  })
+
+  // --- Timestamp visibility (P2: always visible, not hover-gated) ---
+
+  function findTimeSpan(wrapper: ReturnType<typeof mount>) {
+    return wrapper.findAll('span').find((s) => /\d{1,2}:\d{2}/.test(s.text()))
+  }
+
+  it('shows agent timestamp without hover-dependent opacity', () => {
+    const wrapper = mount(MessageBubble, {
+      props: { message: makeMessage({ sender_id: 'agent-1' }) },
+    })
+    const timeSpan = findTimeSpan(wrapper)
+    expect(timeSpan).toBeDefined()
+    expect(timeSpan!.classes()).not.toContain('opacity-0')
+    expect(timeSpan!.classes()).not.toContain('group-hover:opacity-100')
+  })
+
+  it('shows user timestamp without hover-dependent opacity', () => {
+    const wrapper = mount(MessageBubble, {
+      props: { message: makeMessage({ sender_id: 'user' }) },
+    })
+    const timeSpan = findTimeSpan(wrapper)
+    expect(timeSpan).toBeDefined()
+    expect(timeSpan!.classes()).not.toContain('opacity-0')
+    expect(timeSpan!.classes()).not.toContain('group-hover:opacity-100')
+  })
+
+  // --- Copy raw markdown (P1: hover copy button on agent messages) ---
+
+  describe('copy raw markdown', () => {
+    const RAW_MD = '# 标题\n\n**加粗** 与 `code`:\n- 项目一\n- 项目二\n'
+
+    function stubClipboard(writeText?: (text: string) => Promise<void>) {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: writeText ? { writeText } : undefined,
+        configurable: true,
+        writable: true,
+      })
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, 'clipboard')
+      Reflect.deleteProperty(document, 'execCommand')
+    })
+
+    it('shows a hover-revealed copy button with btn-xs hit area on agent messages', () => {
+      const wrapper = mount(MessageBubble, {
+        props: { message: makeMessage({ sender_id: 'agent-1' }) },
+      })
+      const btn = wrapper.find('button[aria-label="复制 Markdown 原文"]')
+      expect(btn.exists()).toBe(true)
+      expect(btn.classes()).toContain('btn-xs')
+      expect(btn.classes()).toContain('opacity-0')
+      expect(btn.classes()).toContain('group-hover:opacity-100')
+    })
+
+    it.each(['task', 'decision', 'artifact'])(
+      'shows copy button on %s message bubbles',
+      (type) => {
+        const wrapper = mount(MessageBubble, {
+          props: { message: makeMessage({ type: type as Message['type'] }) },
+        })
+        expect(wrapper.find('button[aria-label="复制 Markdown 原文"]').exists()).toBe(true)
+      },
+    )
+
+    it('does not show copy button on user messages', () => {
+      const wrapper = mount(MessageBubble, {
+        props: { message: makeMessage({ sender_id: 'user' }) },
+      })
+      expect(wrapper.find('button[aria-label="复制 Markdown 原文"]').exists()).toBe(false)
+    })
+
+    it('does not show copy button on system messages', () => {
+      const wrapper = mount(MessageBubble, {
+        props: { message: makeMessage({ sender_id: 'system', type: 'system' }) },
+      })
+      expect(wrapper.find('button[aria-label="复制 Markdown 原文"]').exists()).toBe(false)
+    })
+
+    it('copies the raw markdown string via clipboard API on click', async () => {
+      const writeText = vi.fn(() => Promise.resolve())
+      stubClipboard(writeText)
+      const wrapper = mount(MessageBubble, {
+        props: { message: makeMessage({ content: RAW_MD }) },
+      })
+
+      await wrapper.find('button[aria-label="复制 Markdown 原文"]').trigger('click')
+      await Promise.resolve()
+
+      expect(writeText).toHaveBeenCalledTimes(1)
+      expect(writeText).toHaveBeenCalledWith(RAW_MD)
+      // Button switches to the copied (Check) state
+      expect(wrapper.find('button[aria-label="已复制"]').exists()).toBe(true)
+      expect(wrapper.find('button[aria-label="复制 Markdown 原文"]').exists()).toBe(false)
+    })
+
+    it('reverts the copied indicator after 1.5s', async () => {
+      vi.useFakeTimers()
+      try {
+        stubClipboard(vi.fn(() => Promise.resolve()))
+        const wrapper = mount(MessageBubble, {
+          props: { message: makeMessage({ content: RAW_MD }) },
+        })
+        await wrapper.find('button[aria-label="复制 Markdown 原文"]').trigger('click')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(wrapper.find('button[aria-label="已复制"]').exists()).toBe(true)
+
+        await vi.advanceTimersByTimeAsync(1500)
+        expect(wrapper.find('button[aria-label="复制 Markdown 原文"]').exists()).toBe(true)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('falls back to hidden textarea + execCommand when clipboard is unavailable', async () => {
+      stubClipboard(undefined)
+      let captured = ''
+      document.execCommand = vi.fn(() => {
+        const ta = document.querySelector('textarea')
+        captured = ta ? (ta as HTMLTextAreaElement).value : ''
+        return true
+      })
+      const wrapper = mount(MessageBubble, {
+        props: { message: makeMessage({ content: RAW_MD }) },
+      })
+
+      await wrapper.find('button[aria-label="复制 Markdown 原文"]').trigger('click')
+      await Promise.resolve()
+
+      expect(document.execCommand).toHaveBeenCalledWith('copy')
+      expect(captured).toBe(RAW_MD)
+      // Fallback textarea is cleaned up after copying
+      expect(document.querySelector('textarea')).toBe(null)
+      expect(wrapper.find('button[aria-label="已复制"]').exists()).toBe(true)
+    })
+
+    it('does not crash when clipboard is unavailable and execCommand fails', async () => {
+      stubClipboard(undefined)
+      document.execCommand = vi.fn(() => {
+        throw new Error('copy denied')
+      })
+      const wrapper = mount(MessageBubble, {
+        props: { message: makeMessage({ content: RAW_MD }) },
+      })
+
+      await wrapper.find('button[aria-label="复制 Markdown 原文"]').trigger('click')
+      await Promise.resolve()
+
+      expect(wrapper.exists()).toBe(true)
+      // Stays in the idle (Copy) state instead of crashing
+      expect(wrapper.find('button[aria-label="复制 Markdown 原文"]').exists()).toBe(true)
+      expect(wrapper.find('button[aria-label="已复制"]').exists()).toBe(false)
+    })
   })
 })

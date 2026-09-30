@@ -189,6 +189,36 @@ describe('useRoomsStore', () => {
       expect(store.rooms).toEqual(rooms)
     })
 
+    // 去 N+1:lastMessages 预览改由 listRooms 响应内嵌的 last_message 一次
+    // 种子化,不再对每个房发起一次 listMessages(RED:旧实现逐房调用)。
+    it('seeds lastMessages from the embedded last_message payload', async () => {
+      const rooms = [
+        {
+          ...makeRoom({ id: 'r1' }),
+          last_message: {
+            content: '最新一条',
+            sender_id: 'agent-7',
+            created_at: '2024-06-01T00:00:00Z',
+          },
+        },
+        // 空房:last_message 缺省,预览 Map 中不落 key
+        makeRoom({ id: 'r2' }),
+      ]
+      mockListRooms.mockResolvedValue({ rooms })
+      mockListMessages.mockResolvedValue({ items: [], has_more: false })
+      const store = useRoomsStore()
+      await store.fetchRooms()
+
+      expect(store.lastMessages.get('r1')).toEqual({
+        content: '最新一条',
+        sender_id: 'agent-7',
+        created_at: '2024-06-01T00:00:00Z',
+      })
+      expect(store.lastMessages.has('r2')).toBe(false)
+      // N+1 已删除:任何房都不再触发逐房 listMessages
+      expect(mockListMessages).not.toHaveBeenCalled()
+    })
+
     it('handles API error silently', async () => {
       mockListRooms.mockRejectedValue(new Error('network'))
       const store = useRoomsStore()
@@ -220,22 +250,27 @@ describe('useRoomsStore', () => {
       expect(store.rooms[0]!.unread_count).toBe(0)
     })
 
-    it('clears thinking and waiting state', async () => {
-      mockGetRoom.mockResolvedValue(makeRoom())
+    it('preserves per-room thinking/waiting state across room switches', async () => {
+      mockGetRoom.mockResolvedValue(makeRoom({ id: 'r1' }))
       mockListMessages.mockResolvedValue({ items: [], has_more: false })
       mockListRoomMembers.mockResolvedValue({ members: [] })
       mockMarkRoomRead.mockResolvedValue({ ok: true })
 
       const store = useRoomsStore()
-      store.thinkingAgents.add('a1')
-      store.passedAgents.set('a2', Date.now())
-      store.waitingForReply = true
+      // 旧实现在此清空全局 thinking/passed/waiting;per-room 化后,切房只
+      // 切换 shim 视图,任何房的状态都不丢。
+      store.thinkingByRoom.set('r1', new Set(['a1']))
+      store.passedByRoom.set('r1', new Map([['a2', Date.now()]]))
+      store.waitingRooms.add('r1')
 
       await store.selectRoom('r1')
 
-      expect(store.thinkingAgents.size).toBe(0)
-      expect(store.passedAgents.size).toBe(0)
-      expect(store.waitingForReply).toBe(false)
+      expect(store.thinkingInRoom('r1').has('a1')).toBe(true)
+      expect(store.passedInRoom('r1').has('a2')).toBe(true)
+      expect(store.waitingIn('r1')).toBe(true)
+      // shim 是当前房(r1)视图
+      expect(store.thinkingAgents.has('a1')).toBe(true)
+      expect(store.waitingForReply).toBe(true)
     })
 
     it('handles null items from listMessages', async () => {
@@ -249,10 +284,10 @@ describe('useRoomsStore', () => {
       expect(store.messages).toEqual([])
     })
 
-    // Bug fix: failed streaming entries persist until manual retry. Without
-    // per-room scoping, a failed card from room A would leak into room B's
-    // chat panel. selectRoom must drop entries that belong to other rooms.
-    it('removes streaming entries from other rooms when switching rooms', async () => {
+    // 重构(per-room 化):曾经的"切房删其他房 streaming 条目"修复不再
+    // 需要 —— 条目自带 roomId,渲染层(ChatPanel)按 roomId 过滤。保留
+    // 所有房的条目正是后台房流式/失败状态不丢失的前提。
+    it('keeps streaming entries from all rooms when switching rooms', async () => {
       mockGetRoom.mockResolvedValue(makeRoom({ id: 'r1' }))
       mockListMessages.mockResolvedValue({ items: [], has_more: false })
       mockListRoomMembers.mockResolvedValue({ members: [] })
@@ -278,38 +313,8 @@ describe('useRoomsStore', () => {
 
       await store.selectRoom('r1')
 
-      // Room r1's entry preserved; room r2's entry removed.
+      // 两个房的条目都保留:切换只是视图切换,不是数据清理。
       expect(store.streamingMessages.has('m-failed')).toBe(true)
-      expect(store.streamingMessages.has('m-streaming')).toBe(false)
-    })
-
-    it('preserves target room entries when switching into it', async () => {
-      mockGetRoom.mockResolvedValue(makeRoom({ id: 'r2' }))
-      mockListMessages.mockResolvedValue({ items: [], has_more: false })
-      mockListRoomMembers.mockResolvedValue({ members: [] })
-      mockMarkRoomRead.mockResolvedValue({ ok: true })
-
-      const store = useRoomsStore()
-      store.streamingMessages.set('m-failed', {
-        agentId: 'a1',
-        roomId: 'r1',
-        content: 'partial',
-        thinking: '',
-        status: 'failed',
-        retryable: false,
-      })
-      store.streamingMessages.set('m-streaming', {
-        agentId: 'a2',
-        roomId: 'r2',
-        content: 'live',
-        thinking: '',
-        status: 'streaming',
-      })
-
-      await store.selectRoom('r2')
-
-      // Room r1's entry removed; room r2's entry preserved.
-      expect(store.streamingMessages.has('m-failed')).toBe(false)
       expect(store.streamingMessages.has('m-streaming')).toBe(true)
     })
   })
@@ -324,7 +329,9 @@ describe('useRoomsStore', () => {
 
       expect(mockSendMessage).toHaveBeenCalledWith('r1', 'user', 'test')
       expect(store.messages).toContainEqual(msg)
-      expect(store.waitingForReply).toBe(true)
+      // waiting 状态 per-room 化:该测试未选房(shim 为当前房视图),
+      // 断言 per-room 访问器
+      expect(store.waitingIn('r1')).toBe(true)
     })
 
     it('avoids duplicate messages from SSE', async () => {

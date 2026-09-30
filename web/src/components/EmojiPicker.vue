@@ -38,7 +38,9 @@ const displayEmojis = computed(() => {
     // When searching, flatten all categories
     return categories.flatMap((c) => c.emojis)
   }
-  return categories[activeCategory.value].emojis
+  // activeCategory is only ever set to a valid tab index; the empty fallback
+  // merely satisfies noUncheckedIndexedAccess for an unreachable state.
+  return categories[activeCategory.value]?.emojis ?? []
 })
 
 function selectEmoji(emoji: string) {

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { timeAgo } from '../time'
+import { timeAgo, calendarDayLabel } from '../time'
 
 describe('timeAgo', () => {
   beforeEach(() => {
@@ -52,5 +52,44 @@ describe('timeAgo', () => {
     // We accept any non-crashing result; the key contract is no throw.
     const result = timeAgo('not-a-date')
     expect(typeof result).toBe('string')
+  })
+})
+
+describe('calendarDayLabel (P2 需求3 — 聊天日期分隔条)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 2, 15, 10, 0, 0)) // 2026-03-15 10:00 local
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('returns "今天" for a timestamp later today', () => {
+    expect(calendarDayLabel(new Date(2026, 2, 15, 18, 30).toISOString())).toBe('今天')
+  })
+
+  it('returns "昨天" for the previous calendar day', () => {
+    expect(calendarDayLabel(new Date(2026, 2, 14, 23, 59).toISOString())).toBe('昨天')
+  })
+
+  it('returns "M月D日" within the same year', () => {
+    expect(calendarDayLabel(new Date(2026, 2, 1, 9, 0).toISOString())).toBe('3月1日')
+    expect(calendarDayLabel(new Date(2026, 0, 5, 9, 0).toISOString())).toBe('1月5日')
+  })
+
+  it('returns "YYYY年M月D日" across years', () => {
+    expect(calendarDayLabel(new Date(2025, 11, 31, 9, 0).toISOString())).toBe('2025年12月31日')
+  })
+
+  it('returns "" for empty or invalid input', () => {
+    expect(calendarDayLabel('')).toBe('')
+    expect(calendarDayLabel('not-a-date')).toBe('')
+  })
+
+  it('honors an injected "now" (deterministic without fake timers)', () => {
+    const now = new Date(2026, 2, 15, 10, 0, 0)
+    expect(calendarDayLabel(new Date(2026, 2, 15, 0, 5).toISOString(), now)).toBe('今天')
+    // 前天(差 2 天)落入"今年"分支
+    expect(calendarDayLabel(new Date(2026, 2, 13, 23, 0).toISOString(), now)).toBe('3月13日')
   })
 })

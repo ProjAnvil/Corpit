@@ -3,9 +3,16 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
+
+// ErrMessageNotFound is returned when an anchor message ID passed as a
+// pagination cursor does not exist. Callers (API handlers) map it to a 400
+// so clients learn their cursor is stale instead of a 500.
+var ErrMessageNotFound = errors.New("message not found")
 
 // MessageType defines the type of a chat message.
 type MessageType string
@@ -122,6 +129,55 @@ func (r *MessageRepo) ListByRoomAfter(ctx context.Context, roomID, afterID strin
 	return scanMessages(rows)
 }
 
+// ListByRoomBefore returns up to limit messages strictly earlier than the
+// given message ID, in ascending (chronological) order — the page immediately
+// preceding the anchor. It backs the API's "load older" pagination: the
+// anchor is the oldest message of the page the client already has, and the
+// returned slice is the next older page (oldest-first so clients can prepend
+// directly).
+//
+// Ordering uses the same comparator as ListByRoomAfter: insertion order via
+// rowid. created_at (indexed with idx_messages_room) has only second
+// granularity in SQLite, so bursts of messages share a timestamp and rowid
+// is the tie-break; rowid order therefore equals (created_at, rowid) order
+// for all rows written by this process.
+//
+// An unknown beforeMessageID returns ErrMessageNotFound (wrapped), matching
+// ListByRoomAfter's error behavior for unknown cursors.
+func (r *MessageRepo) ListByRoomBefore(ctx context.Context, roomID, beforeID string, limit int) ([]*Message, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var beforeRowID int64
+	err := r.db.QueryRowContext(ctx,
+		`SELECT rowid FROM messages WHERE id = ?`, beforeID).Scan(&beforeRowID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("get before message rowid: %w", ErrMessageNotFound)
+		}
+		return nil, fmt.Errorf("get before message rowid: %w", err)
+	}
+
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, room_id, sender_id, type, content, metadata, reply_to, created_at
+		 FROM messages WHERE room_id = ? AND rowid < ?
+		 ORDER BY rowid DESC LIMIT ?`, roomID, beforeRowID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list messages before: %w", err)
+	}
+	defer rows.Close()
+
+	msgs, err := scanMessages(rows)
+	if err != nil {
+		return nil, err
+	}
+	// Reverse to chronological order.
+	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+		msgs[i], msgs[j] = msgs[j], msgs[i]
+	}
+	return msgs, nil
+}
+
 // ListBySender returns messages by a specific sender in a room.
 func (r *MessageRepo) ListBySender(ctx context.Context, roomID, senderID string, limit int) ([]*Message, error) {
 	if limit <= 0 {
@@ -156,6 +212,50 @@ func (r *MessageRepo) CountByRoom(ctx context.Context, roomID string) (int, erro
 		return 0, fmt.Errorf("count messages: %w", err)
 	}
 	return count, nil
+}
+
+// ListLastMessages returns the most recent message for each of the given
+// rooms in a single query (per-room TOP-1 via a ROW_NUMBER window over
+// idx_messages_room). Rooms without messages are simply absent from the
+// result map. Ties on created_at (SQLite CURRENT_TIMESTAMP has second
+// granularity, so bursts of messages share a timestamp) are broken by
+// rowid DESC — the latest insertion wins.
+func (r *MessageRepo) ListLastMessages(ctx context.Context, roomIDs []string) (map[string]*Message, error) {
+	result := make(map[string]*Message, len(roomIDs))
+	if len(roomIDs) == 0 {
+		return result, nil
+	}
+	placeholders := make([]string, len(roomIDs))
+	args := make([]any, 0, len(roomIDs))
+	for i, id := range roomIDs {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	query := fmt.Sprintf(`
+		SELECT id, room_id, sender_id, type, content, metadata, reply_to, created_at
+		FROM (
+			SELECT m.id, m.room_id, m.sender_id, m.type, m.content, m.metadata, m.reply_to, m.created_at,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY m.room_id
+			           ORDER BY m.created_at DESC, m.rowid DESC
+			       ) AS rn
+			FROM messages m
+			WHERE m.room_id IN (%s)
+		)
+		WHERE rn = 1`, strings.Join(placeholders, ","))
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list last messages: %w", err)
+	}
+	defer rows.Close()
+	msgs, err := scanMessages(rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range msgs {
+		result[m.RoomID] = m
+	}
+	return result, nil
 }
 
 func scanMessages(rows *sql.Rows) ([]*Message, error) {

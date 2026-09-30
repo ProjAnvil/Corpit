@@ -259,6 +259,30 @@ func (m *ChatRoomManager) GetMessages(ctx context.Context, roomID string, limit 
 	return m.messageRepo.ListByRoom(ctx, roomID, limit)
 }
 
+// GetMessagesBefore returns up to limit messages strictly earlier than the
+// given message, in ascending (chronological) order. Used by the API layer's
+// "load older" pagination path; see MessageRepo.ListByRoomBefore.
+func (m *ChatRoomManager) GetMessagesBefore(ctx context.Context, roomID, beforeMessageID string, limit int) ([]*repository.Message, error) {
+	return m.messageRepo.ListByRoomBefore(ctx, roomID, beforeMessageID, limit)
+}
+
+// AgentDisplayName resolves an agent's display name, falling back to the raw
+// ID when the record cannot be read. Used by scheduler-injected approval
+// callbacks that only hold an agent ID.
+func (m *ChatRoomManager) AgentDisplayName(ctx context.Context, agentID string) string {
+	if ag, err := m.agentRepo.GetByID(ctx, agentID); err == nil {
+		return ag.Name
+	}
+	return agentID
+}
+
+// LastMessages returns the most recent message for each of the given rooms in
+// a single query (anti-N+1 for room listings; see MessageRepo.ListLastMessages).
+// Rooms without messages are absent from the map.
+func (m *ChatRoomManager) LastMessages(ctx context.Context, roomIDs []string) (map[string]*repository.Message, error) {
+	return m.messageRepo.ListLastMessages(ctx, roomIDs)
+}
+
 // GetMessageCount returns the total message count in a room.
 func (m *ChatRoomManager) GetMessageCount(ctx context.Context, roomID string) (int, error) {
 	return m.messageRepo.CountByRoom(ctx, roomID)

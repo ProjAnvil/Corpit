@@ -30,7 +30,7 @@ describe('EmojiPicker', () => {
     // Click on second category tab
     const categoryButtons = wrapper.findAll('.border-b button')
     expect(categoryButtons.length).toBeGreaterThan(1)
-    await categoryButtons[1].trigger('click')
+    await categoryButtons[1]!.trigger('click')
 
     // Emojis should change
     const newEmojis = wrapper.findAll('.grid button').map((b) => b.text())
@@ -51,14 +51,15 @@ describe('EmojiPicker', () => {
   it('highlights active category', async () => {
     const wrapper = mount(EmojiPicker)
     const categoryButtons = wrapper.findAll('.border-b button')
+    expect(categoryButtons.length).toBeGreaterThan(1)
 
     // First category should be active by default
-    expect(categoryButtons[0].classes()).toContain('text-primary')
+    expect(categoryButtons[0]!.classes()).toContain('text-primary')
 
     // Click second category
-    await categoryButtons[1].trigger('click')
-    expect(categoryButtons[1].classes()).toContain('text-primary')
-    expect(categoryButtons[0].classes()).not.toContain('text-primary')
+    await categoryButtons[1]!.trigger('click')
+    expect(categoryButtons[1]!.classes()).toContain('text-primary')
+    expect(categoryButtons[0]!.classes()).not.toContain('text-primary')
   })
 
   it('clears search when switching category', async () => {
@@ -67,7 +68,7 @@ describe('EmojiPicker', () => {
     await searchInput.setValue('test')
 
     const categoryButtons = wrapper.findAll('.border-b button')
-    await categoryButtons[2].trigger('click')
+    await categoryButtons[2]!.trigger('click')
 
     expect((searchInput.element as HTMLInputElement).value).toBe('')
   })

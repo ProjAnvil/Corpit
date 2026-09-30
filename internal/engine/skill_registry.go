@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,11 +15,13 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/config"
+	"github.com/ProjAnvil/Corpit/internal/skills"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
 // SkillSource identifies where a skill originated. Values must match the
-// CHECK constraint on the skills.source column ("workspace" | "claude").
+// CHECK constraint on the skills.source column ("workspace" | "claude" |
+// "bundled").
 type SkillSource string
 
 const (
@@ -27,6 +31,19 @@ const (
 	// SkillSourceClaude marks skills discovered from external coding CLI
 	// directories (e.g. ~/.claude/skills/).
 	SkillSourceClaude SkillSource = "claude"
+	// SkillSourceBundled marks skills compiled into the binary (DSN_39 §5.1).
+	// Deliberately the lowest priority: same-named workspace/claude skills
+	// shadow it (DSN_34 §8.1).
+	SkillSourceBundled SkillSource = "bundled"
+)
+
+var (
+	// ErrSkillPinned: the skill is a role-template default attached as a
+	// pinned, non-detachable grant (DSN_39 §5.4). Maps to HTTP 409.
+	ErrSkillPinned = errors.New("skill is pinned (role default) and cannot be detached")
+	// ErrSkillNotAttached: the agent has no explicit grant for this skill.
+	// Maps to HTTP 404.
+	ErrSkillNotAttached = errors.New("skill is not attached to this agent")
 )
 
 // SkillCandidate is a skill loaded from disk but not yet authorization-checked.
@@ -183,6 +200,28 @@ func (sr *SkillRegistry) Sync(ctx context.Context, corpID string) error {
 		}
 	}
 
+	// 3. Bundled skills compiled into the binary (DSN_39 §5.2). Read straight
+	// from the embedded FS — file_path is a virtual, display-only path and
+	// ReadContent resolves bundled skills back through the embed FS.
+	if bundled, err := skills.List(); err != nil {
+		sr.logger.Warn("sync: load bundled skills failed", "error", err)
+	} else {
+		for _, bs := range bundled {
+			skill := &repository.Skill{
+				CorpID:      corpID,
+				Name:        bs.Name,
+				Source:      string(SkillSourceBundled),
+				Description: bs.Description,
+				FilePath:    skills.VirtualPath(bs.Name),
+				Enabled:     true,
+				ContentHash: computeContentHash(bs.Content),
+			}
+			if err := sr.repo.UpsertSkill(ctx, skill); err != nil {
+				sr.logger.Warn("sync: upsert bundled skill failed", "skill", bs.Name, "error", err)
+			}
+		}
+	}
+
 	sr.logger.Info("skill registry sync complete", "corp_id", corpID)
 	return nil
 }
@@ -285,6 +324,17 @@ func (sr *SkillRegistry) ReadContent(ctx context.Context, name, subPath string) 
 	if err != nil {
 		return "", fmt.Errorf("read content: skill %q not found: %w", name, err)
 	}
+
+	// Bundled skills live in the embedded FS, not on disk — file_path is a
+	// virtual path (DSN_39 §5.2). They are single-file packages: no Level-2
+	// bundled resources exist.
+	if skill.Source == string(SkillSourceBundled) {
+		if subPath != "" {
+			return "", fmt.Errorf("read content: bundled skill %q has no bundled resources", name)
+		}
+		return skills.Content(skill.Name)
+	}
+
 	if skill.FilePath == "" {
 		return "", fmt.Errorf("read content: skill %q has no file_path", name)
 	}
@@ -500,6 +550,78 @@ func (sr *SkillRegistry) checkPromoteScope(ctx context.Context, callerID string,
 	default:
 		return fmt.Errorf("level %s cannot promote skills", caller.Level)
 	}
+}
+
+// --- Attach / Detach (DSN_39 §5.4, human-facing assembly ops) ---
+
+// AttachSkill attaches a library skill to an agent as an explicit human grant
+// (granted_by='human', pinned=0). Idempotent: attaching an already-attached
+// skill (including a pinned default) is a no-op success. The caller is the
+// human operator via HTTP — org-hierarchy scope checks do not apply (the human
+// outranks every agent), which matches UpdateAgentSettings's authority model.
+func (sr *SkillRegistry) AttachSkill(ctx context.Context, agentID, skillName string) error {
+	skill, err := sr.repo.GetSkillByName(ctx, skillName)
+	if err != nil {
+		return fmt.Errorf("attach: skill %q not found: %w", skillName, err)
+	}
+	if err := sr.repo.GrantAgentSkill(ctx, agentID, skill.ID, "human"); err != nil {
+		return fmt.Errorf("attach: write agent_skills: %w", err)
+	}
+	sr.auditSkill(ctx, agentID, "skill.attached", skillName, "by=human")
+	sr.logger.Info("skill attached", "skill", skillName, "agent", agentID)
+	return nil
+}
+
+// DetachSkill removes an agent's explicit grant for a skill. Pinned
+// role-default grants are rejected with ErrSkillPinned; a missing explicit
+// grant returns ErrSkillNotAttached. Only the explicit agent_skills row is
+// removed — role-default (skill_role_defaults) access, if any, is untouched.
+func (sr *SkillRegistry) DetachSkill(ctx context.Context, agentID, skillName string) error {
+	skill, err := sr.repo.GetSkillByName(ctx, skillName)
+	if err != nil {
+		return fmt.Errorf("detach: skill %q not found: %w", skillName, err)
+	}
+	row, err := sr.repo.GetAgentSkillRow(ctx, agentID, skill.ID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSkillNotAttached
+		}
+		return fmt.Errorf("detach: lookup grant: %w", err)
+	}
+	if row.Pinned {
+		sr.auditSkill(ctx, agentID, "skill.detach_denied", skillName, "pinned")
+		return ErrSkillPinned
+	}
+	if err := sr.repo.RevokeAgentSkill(ctx, agentID, skill.ID); err != nil {
+		return fmt.Errorf("detach: revoke: %w", err)
+	}
+	sr.auditSkill(ctx, agentID, "skill.detached", skillName, "by=human")
+	sr.logger.Info("skill detached", "skill", skillName, "agent", agentID)
+	return nil
+}
+
+// ListAttachments returns the agent's explicit skill attachments with
+// provenance (pinned flag + granted_by) for the assembly bench UI.
+func (sr *SkillRegistry) ListAttachments(ctx context.Context, agentID string) ([]repository.AgentSkillAttachment, error) {
+	return sr.repo.ListAgentSkillAttachments(ctx, agentID)
+}
+
+// Library returns every registered skill (all sources) for the skill library
+// listing endpoint.
+func (sr *SkillRegistry) Library(ctx context.Context) ([]*repository.Skill, error) {
+	return sr.repo.ListAll(ctx)
+}
+
+// LookupSkill resolves a skill by name using the cross-source priority
+// (workspace > claude > bundled).
+func (sr *SkillRegistry) LookupSkill(ctx context.Context, name string) (*repository.Skill, error) {
+	return sr.repo.GetSkillByName(ctx, name)
+}
+
+// CountGrants counts explicit skill grants per agent ID (agents with none are
+// absent from the map).
+func (sr *SkillRegistry) CountGrants(ctx context.Context, ids []string) (map[string]int, error) {
+	return sr.repo.CountGrantsByAgentIDs(ctx, ids)
 }
 
 // --- helpers ---

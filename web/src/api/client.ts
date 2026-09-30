@@ -14,6 +14,9 @@ import type {
   ExternalSkill,
   SkillLibraryItem,
   AgentSkillAttachment,
+  McpService,
+  McpServicePayload,
+  McpTestResult,
   ToolInfo,
   RoleTemplate,
   ProviderConfig,
@@ -333,6 +336,34 @@ export function detachAgentSkill(id: string, skill: string): Promise<{ skills: A
     `/agents/${encodeURIComponent(id)}/skills/${encodeURIComponent(skill)}`,
     { method: 'DELETE' },
   )
+}
+
+// --- MCP services (DSN_40) ---
+
+export function listMcpServices(): Promise<{ services: McpService[] }> {
+  return request<{ services: McpService[] }>('/mcp/services')
+}
+
+export function createMcpService(payload: McpServicePayload): Promise<McpService> {
+  return request<McpService>('/mcp/services', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateMcpService(id: string, payload: McpServicePayload): Promise<McpService> {
+  return request<McpService>(`/mcp/services/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteMcpService(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/mcp/services/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function testMcpService(id: string): Promise<McpTestResult> {
+  return request<McpTestResult>(`/mcp/services/${encodeURIComponent(id)}/test`, { method: 'POST' })
 }
 
 // --- Available Tools ---

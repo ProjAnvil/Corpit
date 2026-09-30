@@ -234,6 +234,10 @@ export interface AgentSettings {
   tool_mode: ToolMode
   disabled_builtin_tools: string[]
   permission_mode: PermissionMode
+  /** MCP assembly whitelist (only when allow_all_mcp === false). */
+  mcp_services?: string[]
+  /** Absent = true (default: agent may use all enabled MCP services). */
+  allow_all_mcp?: boolean
 }
 
 export interface ExternalSkill {
@@ -263,6 +267,46 @@ export interface AgentSkillAttachment {
   pinned: boolean
   /** builtin | human | system | <agentID> */
   origin: string
+}
+
+// --- MCP services (DSN_40) ---
+
+export type McpTransport = 'stdio' | 'sse' | 'http'
+
+/** A registered external MCP service (GET /mcp/services). Secret values are
+ *  masked: only *_configured booleans ever leave the backend. */
+export interface McpService {
+  id: string
+  name: string
+  transport: McpTransport
+  command: string
+  args: string[]
+  url: string
+  env_configured: boolean
+  headers_configured: boolean
+  enabled: boolean
+  used_by_count: number
+  created_at: string
+}
+
+/** Create/update payload. env/headers use merge semantics; remove_* deletes
+ *  explicitly; unmentioned secret keys keep their stored values. */
+export interface McpServicePayload {
+  name?: string
+  transport?: McpTransport
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  headers?: Record<string, string>
+  enabled?: boolean
+  remove_env?: string[]
+  remove_headers?: string[]
+}
+
+export interface McpTestResult {
+  ok: boolean
+  message: string
 }
 
 export interface ToolInfo {

@@ -12,7 +12,8 @@
 ### 核心设计（章节 1-13）
 
 | 章节 | 文件 | 内容概要 |
-|------|------|---------|
+|------| 39 | [DSN_39_skill_assembly.md](DSN_39_skill_assembly.md) | 技能装配机制：内置软技能 + 角色默认不可拆卸 + 装配台——**部分取代 DSN_34**（继承：`bundled` 第三来源/表重建迁移/`workspace > claude > bundled` 优先级；偏离：embed 直读不落盘——pinned 系统默认须与二进制字节一致；默认授权从"全 OrgLevel"改为"按角色模板 pinned"）。**交付**：(1) `internal/skills` embed 4 个软技能包（divergent-thinking/structured-breakdown/five-whys/stakeholder-perspective，frontmatter 遵循 agentskills.io 开放规范，description=第三人称触发器+正负向触发）；(2) `ddlCorpV16`：skills 表重建 CHECK 扩容 + `agent_skills.pinned`（不可拆卸唯一事实源；三迁移坑：legacy_alter_table 管 RENAME 引用改写、foreign_keys=OFF 管 DROP 隐式 DELETE、索引须在 DROP 旧表后重建）；(3) `role_templates.Skills`（存而未用列）→ boot sync `applyRoleDefaultSkills` 幂等 pinned 装配（冲突 DO NOTHING，手动装配永不升级；PM=divergent-thinking/工程师=five-whys/CEO+架构+项目经理=structured-breakdown/用户研究员=stakeholder-perspective）；(4) Attach/Detach（ErrSkillPinned→409/未装配→404）+ 4 条 HTTP 路由 + agents DTO skills_count；(5) `/settings/skills` 技能中心三栏装配台（DnD+点击键盘双回退 WCAG 2.5.7，乐观更新回滚，pinned 锁徽标；AgentsView/AgentSettingsPanel tab 只读化消除双写）；(6) 修复 bdfb2b0 标记的 WorkspaceDir 持久化 bug。契约见 DSN_39_appendix_ui_spec.md。**状态：已实施完成（2026-10-01，e331ec5..dd2648b）**——make test 全绿/type-check 0 错/vitest 627(+19)/Playwright 28(+5) |
+|------|---------|
 | 1 | [DSN_1_project_vision.md](DSN_1_project_vision.md) | 项目愿景、核心概念、关键特性、用户场景 |
 | 2 | [DSN_2_memory_research.md](DSN_2_memory_research.md) | 外置 Memory 调研（Mem0、Letta、CAMEL-AI、AutoGen） |
 | 3 | [DSN_3_system_architecture.md](DSN_3_system_architecture.md) | 系统架构设计、高层架构图、核心组件职责、消息流转、调度模型 |

@@ -31,6 +31,7 @@ var migrations = []Migration{
 	{Version: 15, SQL: ddlMemoriesFTSTrigramRebuild}, // DSN_37: trigram tokenizer rebuild
 	{Version: 16, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
 	{Version: 17, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
+	{Version: 18, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -57,6 +58,7 @@ var corpMigrations = []Migration{
 	{Version: 14, SQL: ddlMemoriesFTSTrigramRebuild}, // DSN_37: trigram tokenizer rebuild
 	{Version: 15, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
 	{Version: 16, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
+	{Version: 17, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -847,6 +849,46 @@ ALTER TABLE scheduler_configs ADD COLUMN langchain_partner TEXT NOT NULL DEFAULT
 // JSON array of paths relative to the agent's working scope.
 const ddlCorpV15 = `
 ALTER TABLE tasks ADD COLUMN expected_artifacts TEXT NOT NULL DEFAULT '[]';
+`
+
+// ddlCorpV16 extends the skills.source CHECK to allow 'bundled' (DSN_34 §10 /
+// DSN_39 §4) and adds agent_skills.pinned — the non-detachable flag for role
+// default skills. SQLite cannot ALTER a CHECK constraint, so skills is rebuilt
+// with the standard rename→create→copy→drop dance. Two traps, both verified
+// against sqlite3 (see DSN_39 §4):
+//   - foreign_keys=OFF wraps the dance: with FK on, RENAME rewrites the
+//     agent_skills references to the renamed table and DROP then trips the
+//     foreign-key check (legacy_alter_table does NOT prevent this). The
+//     trailing ON restores the per-connection DSN default (both Open and
+//     OpenMemory enable it). The pragma is a no-op inside a transaction, and
+//     applyMigrations executes each migration as autocommit statements, so it
+//     takes effect here.
+//   - the source index is created AFTER dropping the old table: RENAME carries
+//     indexes along, so an earlier CREATE INDEX IF NOT EXISTS would silently
+//     skip (the name still lives on the renamed table) and then vanish with it.
+// The copy lists columns explicitly (never SELECT *) to survive column drift.
+const ddlCorpV16 = `
+PRAGMA foreign_keys=OFF;
+ALTER TABLE skills RENAME TO skills_old_v13;
+CREATE TABLE skills (
+    id           TEXT PRIMARY KEY,
+    corp_id      TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    source       TEXT NOT NULL CHECK(source IN ('workspace','claude','bundled')),
+    description  TEXT NOT NULL DEFAULT '',
+    file_path    TEXT,
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    content_hash TEXT,
+    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(corp_id, name, source)
+);
+INSERT INTO skills (id, corp_id, name, source, description, file_path, enabled, content_hash, created_at, updated_at)
+SELECT id, corp_id, name, source, description, file_path, enabled, content_hash, created_at, updated_at FROM skills_old_v13;
+DROP TABLE skills_old_v13;
+PRAGMA foreign_keys=ON;
+CREATE INDEX IF NOT EXISTS idx_skills_source ON skills(source);
+ALTER TABLE agent_skills ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
 `
 
 // ddlMemoriesFTSTrigramRebuild rebuilds the memories_fts virtual table with

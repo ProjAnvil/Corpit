@@ -17,6 +17,21 @@ const (
 // ContentType is the type of a content block.
 type ContentType string
 
+// MCPServerSpec describes one external MCP service assembled onto an agent
+// (DSN_40 §5). Transport selects the endpoint shape: "stdio" uses Command/
+// Args/Env, "sse" and "http" use URL/Headers. Only providers with a real MCP
+// client consume these (claude via the SDK's MCPServers option); others
+// ignore them.
+type MCPServerSpec struct {
+	Name      string // MCP server key; tools appear as mcp__<Name>__<tool>
+	Transport string
+	Command   string
+	Args      []string
+	Env       map[string]string
+	URL       string
+	Headers   map[string]string
+}
+
 const (
 	ContentText       ContentType = "text"
 	ContentToolUse    ContentType = "tool_use"
@@ -47,14 +62,15 @@ type QueryOptions struct {
 	WorkingDir              string
 	AllowedTools            []string
 	Temperature             float64
-	ToolMode                string   // "restricted" (default) or "open"
-	DisabledBuiltinTools    []string // built-in tools to exclude in restricted mode
-	DisallowedWritePatterns []string // glob patterns for directories the agent cannot write to
-	AddDirs                 []string // additional directories the agent can access beyond CWD
-	APIKey                  string   // runtime-decrypted API key, takes priority over env vars
-	BaseURL                 string   // custom API endpoint (e.g. for proxies)
-	Partner                 string   // langchain-only: which partner backend ("anthropic" / "openai" / "ollama"); ignored by other providers
-	PermissionMode          string   // "default" or "supervised"
+	ToolMode                string          // "restricted" (default) or "open"
+	DisabledBuiltinTools    []string        // built-in tools to exclude in restricted mode
+	DisallowedWritePatterns []string        // glob patterns for directories the agent cannot write to
+	AddDirs                 []string        // additional directories the agent can access beyond CWD
+	APIKey                  string          // runtime-decrypted API key, takes priority over env vars
+	BaseURL                 string          // custom API endpoint (e.g. for proxies)
+	Partner                 string          // langchain-only: which partner backend ("anthropic" / "openai" / "ollama"); ignored by other providers
+	PermissionMode          string          // "default" or "supervised"
+	MCPServers              []MCPServerSpec // external MCP services assembled onto the agent (DSN_40; claude provider only)
 
 	// OnRetry, if non-nil, is invoked by the provider before each retry
 	// backoff and once on final exhaustion. See RetryCallback for the full

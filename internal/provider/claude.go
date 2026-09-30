@@ -32,6 +32,76 @@ type ClaudeProvider struct {
 // defaultBuiltinTools are the Claude CLI built-in tools enabled in restricted mode.
 var defaultBuiltinTools = []string{"Read", "Write", "Edit", "Bash"}
 
+// buildClaudeToolConfig assembles the SDK MCP server map and the restricted-
+// mode allowlist from the converted corp tools and query options.
+//
+// The map always carries the in-process corp server (key MCPServerKey) plus,
+// since DSN_40, every external MCP service assembled onto the agent via
+// opts.MCPServers — the CLI spawns stdio processes / dials HTTP endpoints
+// itself, so this is the entire external-MCP wiring for the claude provider.
+//
+// Allowlist semantics by ToolMode:
+//   - open:      nil (CLI allows everything, including external MCP)
+//   - restricted: builtins (minus DisabledBuiltinTools) + opts.AllowedTools
+//     + per-tool mcp__corp__<tool> entries + server-level mcp__<name> grants
+//     for each external service
+func buildClaudeToolConfig(sdkTools []claude.SdkMcpTool, opts *QueryOptions) (map[string]claude.MCPServerConfig, []string) {
+	mcpServers := make(map[string]claude.MCPServerConfig)
+	var allowed []string
+
+	if len(sdkTools) > 0 {
+		mcpServers[MCPServerKey] = claude.CreateSdkMcpServer("corpit", "1.0.0", sdkTools)
+	}
+
+	for _, spec := range opts.MCPServers {
+		switch spec.Transport {
+		case "stdio":
+			mcpServers[spec.Name] = &claude.MCPStdioServerConfig{
+				Command: spec.Command,
+				Args:    spec.Args,
+				Env:     spec.Env,
+			}
+		case "sse":
+			mcpServers[spec.Name] = &claude.MCPSSEServerConfig{
+				Type:    "sse",
+				URL:     spec.URL,
+				Headers: spec.Headers,
+			}
+		case "http":
+			mcpServers[spec.Name] = &claude.MCPHTTPServerConfig{
+				Type:    "http",
+				URL:     spec.URL,
+				Headers: spec.Headers,
+			}
+		}
+	}
+
+	if opts.ToolMode != "open" {
+		disabled := make(map[string]bool, len(opts.DisabledBuiltinTools))
+		for _, t := range opts.DisabledBuiltinTools {
+			disabled[t] = true
+		}
+		var builtins []string
+		for _, t := range defaultBuiltinTools {
+			if !disabled[t] {
+				builtins = append(builtins, t)
+			}
+		}
+
+		allowed = make([]string, 0, len(builtins)+len(opts.AllowedTools)+len(sdkTools)+len(opts.MCPServers))
+		allowed = append(allowed, builtins...)
+		allowed = append(allowed, opts.AllowedTools...)
+		for _, t := range sdkTools {
+			allowed = append(allowed, fmt.Sprintf("mcp__%s__%s", MCPServerKey, t.Name))
+		}
+		for _, spec := range opts.MCPServers {
+			allowed = append(allowed, "mcp__"+spec.Name)
+		}
+	}
+
+	return mcpServers, allowed
+}
+
 // DefaultClaudeModel is the fallback model alias used when an agent has no
 // model configured (opts.Model == ""). This mirrors the DefaultModel in
 // internal/engine/seed.go defaultRoleTemplates.
@@ -88,38 +158,7 @@ var claudeQueryFn = claude.Query
 // NewClaudeProvider creates a new Claude provider instance.
 func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, error) {
 	sdkTools := convertToClaudeTools(tools)
-
-	mcpServers := make(map[string]claude.MCPServerConfig)
-	var allowed []string
-
-	if len(sdkTools) > 0 {
-		mcpServer := claude.CreateSdkMcpServer("corpit", "1.0.0", sdkTools)
-		mcpServers[MCPServerKey] = mcpServer
-	}
-
-	// Build allowed tools list based on ToolMode.
-	// Open mode: allowed stays nil → Claude CLI allows all tools.
-	// Restricted mode (default): explicit allowlist of built-in + MCP tools.
-	if opts.ToolMode != "open" {
-		// Determine enabled built-in tools
-		disabled := make(map[string]bool, len(opts.DisabledBuiltinTools))
-		for _, t := range opts.DisabledBuiltinTools {
-			disabled[t] = true
-		}
-		var builtins []string
-		for _, t := range defaultBuiltinTools {
-			if !disabled[t] {
-				builtins = append(builtins, t)
-			}
-		}
-
-		allowed = make([]string, 0, len(builtins)+len(opts.AllowedTools)+len(sdkTools))
-		allowed = append(allowed, builtins...)
-		allowed = append(allowed, opts.AllowedTools...)
-		for _, t := range sdkTools {
-			allowed = append(allowed, fmt.Sprintf("mcp__%s__%s", MCPServerKey, t.Name))
-		}
-	}
+	mcpServers, allowed := buildClaudeToolConfig(sdkTools, opts)
 
 	// Choose the SDK PermissionMode based on the resolved permission tier
 	// (DSN_26 §4). The caller (engine.bootAgent) passes the already-resolved

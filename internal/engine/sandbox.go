@@ -612,7 +612,7 @@ func ClassifyCommand(command string) CommandRisk {
 	// an unknown segment never overrides a known-dangerous one (DSN_23 §18.2-C).
 	if strings.Contains(cmd, "|") {
 		risks := make([]CommandRisk, 0, strings.Count(cmd, "|")+1)
-		for _, segment := range strings.Split(cmd, "|") {
+		for segment := range strings.SplitSeq(cmd, "|") {
 			risks = append(risks, ClassifyCommand(strings.TrimSpace(segment)))
 		}
 		return aggregateRisk(risks)
@@ -621,7 +621,7 @@ func ClassifyCommand(command string) CommandRisk {
 	for _, sep := range []string{"&&", ";"} {
 		if strings.Contains(cmd, sep) {
 			risks := make([]CommandRisk, 0, strings.Count(cmd, sep)+1)
-			for _, segment := range strings.Split(cmd, sep) {
+			for segment := range strings.SplitSeq(cmd, sep) {
 				risks = append(risks, ClassifyCommand(strings.TrimSpace(segment)))
 			}
 			return aggregateRisk(risks)

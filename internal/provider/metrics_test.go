@@ -77,7 +77,7 @@ func TestMetricsCollector_ErrorRate_Calculated(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			mc := NewMetricsCollector()
-			for i := 0; i < tc.total; i++ {
+			for i := range tc.total {
 				var err error
 				if i < tc.errors {
 					err = errors.New("fail")
@@ -221,7 +221,7 @@ func TestRollingWindow_Percentile(t *testing.T) {
 func TestRollingWindow_Eviction(t *testing.T) {
 	rw := &rollingWindow{capacity: 5}
 
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		rw.add(time.Duration(i+1) * time.Millisecond)
 	}
 

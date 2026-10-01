@@ -24,7 +24,7 @@ import (
 
 func TestMcRateLimiter_UnknownCategoryFallsBackToDefault(t *testing.T) {
 	rl := NewRateLimiter()
-	for i := 0; i < 60; i++ { // default bucket: 60/min
+	for range 60 { // default bucket: 60/min
 		require.True(t, rl.Allow("agent", "does-not-exist"))
 	}
 	assert.False(t, rl.Allow("agent", "does-not-exist"),

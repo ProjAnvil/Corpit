@@ -265,7 +265,7 @@ func (t *TopicTracker) extractWithHeuristic(content string) []string {
 		sorted = append(sorted, kv{k, v})
 	}
 	// Simple sort
-	for i := 0; i < len(sorted); i++ {
+	for i := range len(sorted) {
 		for j := i + 1; j < len(sorted); j++ {
 			if sorted[j].val > sorted[i].val {
 				sorted[i], sorted[j] = sorted[j], sorted[i]

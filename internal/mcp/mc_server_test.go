@@ -271,7 +271,7 @@ func TestMcHandleToolsCall_Branches(t *testing.T) {
 		env := mcNewEnv(t)
 		sess := env.mcSession("CEO")
 		// Exhaust the "message" bucket (30/min) before the call.
-		for i := 0; i < 30; i++ {
+		for range 30 {
 			require.True(t, env.server.limiter.Allow(env.agents["CEO"].ID, "message"))
 		}
 		resp := env.server.dispatch(context.Background(), sess.SessionID, &jsonrpcRequest{
@@ -533,7 +533,7 @@ func TestMcBridgeHandler_Branches(t *testing.T) {
 	t.Run("rate limited", func(t *testing.T) {
 		env := mcNewEnv(t)
 		sess := env.mcSession("CEO")
-		for i := 0; i < 60; i++ { // default bucket: 60/min
+		for range 60 { // default bucket: 60/min
 			require.True(t, env.server.limiter.Allow(env.agents["CEO"].ID, "default"))
 		}
 		h := env.server.bridgeHandler(sess, "corpit_whoami")

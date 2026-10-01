@@ -129,7 +129,7 @@ func TestRecordInteraction_MaxWeight(t *testing.T) {
 	ctx := context.Background()
 
 	// Record many interactions to exceed MaxEdgeWeight (5.0)
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		require.NoError(t, g.RecordInteraction(ctx, "alice", "bob", "INVITED"))
 	}
 

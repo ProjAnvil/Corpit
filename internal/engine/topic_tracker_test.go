@@ -40,7 +40,7 @@ func TestOnMessage_TopicShift(t *testing.T) {
 	tracker.SetTopic("room1", "discussing golang", []string{"golang", "programming", "backend"})
 
 	// Send 3 messages about a totally different topic
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		msg := &repository.Message{Content: "Let's discuss the marketing strategy and customer acquisition"}
 		shifted, err := tracker.OnMessage(ctx, "room1", msg)
 		require.NoError(t, err)
@@ -61,7 +61,7 @@ func TestOnMessage_SameTopic(t *testing.T) {
 	tracker.SetTopic("room1", "discussing golang", []string{"golang", "programming"})
 
 	// Send 3 messages about the same topic
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		msg := &repository.Message{Content: "golang programming is great"}
 		shifted, err := tracker.OnMessage(ctx, "room1", msg)
 		require.NoError(t, err)
@@ -141,7 +141,7 @@ func TestOnMessage_WithPersistence(t *testing.T) {
 	ctx := context.Background()
 
 	// Send enough messages to trigger topic update
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		msg := &repository.Message{Content: "golang microservices architecture"}
 		_, err := tracker.OnMessage(ctx, "room1", msg)
 		require.NoError(t, err)
@@ -202,7 +202,7 @@ func TestNewTopicTracker_ZeroThreshold(t *testing.T) {
 	ctx := context.Background()
 
 	// Should not trigger on first 4 messages
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		msg := &repository.Message{Content: "hello"}
 		shifted, err := tracker.OnMessage(ctx, "room1", msg)
 		require.NoError(t, err)
@@ -221,7 +221,7 @@ func TestNewTopicTracker_NegativeThreshold(t *testing.T) {
 	tracker := engine.NewTopicTracker(-1, nil, nil, nil)
 	ctx := context.Background()
 
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		msg := &repository.Message{Content: "hello"}
 		shifted, err := tracker.OnMessage(ctx, "room1", msg)
 		require.NoError(t, err)
@@ -243,7 +243,7 @@ func TestOnMessage_TopicShift_PublishesEvent(t *testing.T) {
 	tracker.SetTopic("room1", "golang", []string{"golang", "programming"})
 
 	// Send enough messages about a different topic
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		msg := &repository.Message{Content: "marketing strategy customer acquisition"}
 		tracker.OnMessage(ctx, "room1", msg)
 	}
@@ -258,13 +258,13 @@ func TestOnMessage_MultipleRooms(t *testing.T) {
 	ctx := context.Background()
 
 	// Room 1
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		msg := &repository.Message{Content: "golang api development"}
 		tracker.OnMessage(ctx, "room1", msg)
 	}
 
 	// Room 2
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		msg := &repository.Message{Content: "marketing strategy"}
 		tracker.OnMessage(ctx, "room2", msg)
 	}

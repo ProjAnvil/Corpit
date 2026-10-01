@@ -179,7 +179,7 @@ func TestAgentRegistry_ConcurrentAccess(t *testing.T) {
 	var wg sync.WaitGroup
 
 	// Concurrent register
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -193,7 +193,7 @@ func TestAgentRegistry_ConcurrentAccess(t *testing.T) {
 	assert.Equal(t, 20, reg.Count())
 
 	// Concurrent read
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()

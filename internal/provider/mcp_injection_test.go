@@ -11,7 +11,7 @@ import (
 // DSN_40 §5: external MCP service specs reach the claude CLI as MCPServers
 // entries and (in restricted mode) as server-level allowlist grants.
 func TestBuildClaudeToolConfig_InjectsExternalMcp(t *testing.T) {
-	sdkTools := []claude.SdkMcpTool{{Name: "corpit_ping", Handler: func(map[string]interface{}) (map[string]interface{}, error) { return nil, nil }}}
+	sdkTools := []claude.SdkMcpTool{{Name: "corpit_ping", Handler: func(map[string]any) (map[string]any, error) { return nil, nil }}}
 	opts := &QueryOptions{
 		ToolMode:     "restricted",
 		AllowedTools: []string{},
@@ -61,7 +61,7 @@ func TestBuildClaudeToolConfig_OpenModeSkipsAllowlist(t *testing.T) {
 }
 
 func TestBuildClaudeToolConfig_NoSpecsBaseline(t *testing.T) {
-	sdkTools := []claude.SdkMcpTool{{Name: "t1", Handler: func(map[string]interface{}) (map[string]interface{}, error) { return nil, nil }}}
+	sdkTools := []claude.SdkMcpTool{{Name: "t1", Handler: func(map[string]any) (map[string]any, error) { return nil, nil }}}
 	mcpServers, allowed := buildClaudeToolConfig(sdkTools, &QueryOptions{ToolMode: "restricted"})
 	assert.Len(t, mcpServers, 1)
 	assert.Contains(t, allowed, "Read", "builtins must stay in the allowlist")

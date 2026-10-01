@@ -152,7 +152,7 @@ func TestWithLangChainRetry_OnRetrySequence(t *testing.T) {
 	require.Error(t, err)
 
 	require.Len(t, got, langchainRetryMaxAttempts)
-	for i := 0; i < langchainRetryMaxAttempts-1; i++ {
+	for i := range langchainRetryMaxAttempts - 1 {
 		assert.Equal(t, i+1, got[i].attempt)
 		assert.Equal(t, langchainRetryMaxAttempts, got[i].max)
 		assert.True(t, got[i].willRetry)

@@ -217,7 +217,7 @@ func TestCoordinator_RecentSpeakerPenalty(t *testing.T) {
 	defer sc.Stop()
 
 	// Submit 3 requests as agent1 to fill the recentSpeakers buffer
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		sc.Submit(&engine.SpeakRequest{
 			AgentID:   "agent1",
 			RoomID:    roomID,

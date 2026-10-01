@@ -51,7 +51,7 @@ func TestEngine_StopMapSnapshotRaceFree(t *testing.T) {
 	eng := NewEngine(cfg, db.DB, db.DB)
 
 	// seed: 20 个"已就绪"的 RoomScheduler 建立 map 内容
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		eng.schedReg.RegisterRoom(fmt.Sprintf("seed-%d", i), newReadyRoomScheduler(fmt.Sprintf("seed-%d", i)))
 	}
 
@@ -66,7 +66,7 @@ func TestEngine_StopMapSnapshotRaceFree(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-barrier
-		for i := 0; i < writes; i++ {
+		for i := range writes {
 			s := newReadyRoomScheduler(fmt.Sprintf("writer-%d", i))
 			eng.schedReg.RegisterRoom(s.roomID, s)
 		}

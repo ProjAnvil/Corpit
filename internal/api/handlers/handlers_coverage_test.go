@@ -889,7 +889,7 @@ func TestHCEventStream_ForwardsEvents(t *testing.T) {
 	// request is being served. normalizeEventData converts the repo structs.
 	go func() {
 		task := &repository.Task{ID: "hc-sse-task", Title: "sse task title"}
-		for i := 0; i < 30; i++ {
+		for range 30 {
 			env.eng.EventBus.Publish(hcMessageEvent(msg))
 			env.eng.EventBus.Publish(hcEngineEvent(engine.EventRoomArchived, room))
 			env.eng.EventBus.Publish(hcEngineEvent(engine.EventTaskCreated, task))
@@ -932,7 +932,7 @@ func TestHCEventStream_ForwardsEvents(t *testing.T) {
 func TestHCEventStream_TypeFilter(t *testing.T) {
 	env := hcSetupEnv(t)
 	go func() {
-		for i := 0; i < 30; i++ {
+		for range 30 {
 			env.eng.EventBus.Publish(hcMessageEvent(&repository.Message{
 				ID: "f1", SenderID: "user", Type: repository.MessageTypeText, Content: "filtered-out",
 			}))

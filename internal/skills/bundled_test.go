@@ -12,9 +12,9 @@ func TestListBundledSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]bool{
-		"divergent-thinking":     false,
-		"structured-breakdown":   false,
-		"five-whys":              false,
+		"divergent-thinking":      false,
+		"structured-breakdown":    false,
+		"five-whys":               false,
 		"stakeholder-perspective": false,
 	}
 	for _, s := range got {

@@ -222,7 +222,7 @@ func TestWithRetry_OnRetrySequence(t *testing.T) {
 
 	require.Len(t, got, retryMaxAttempts, "OnRetry must be called once per retry decision + once on final")
 	// Attempts 1..(max-1) should report willRetry=true (retry backoff incoming)
-	for i := 0; i < retryMaxAttempts-1; i++ {
+	for i := range retryMaxAttempts - 1 {
 		assert.Equal(t, i+1, got[i].attempt, "attempt %d: 1-based", i+1)
 		assert.Equal(t, retryMaxAttempts, got[i].max, "max attempts passed")
 		assert.True(t, got[i].willRetry, "attempt %d should signal willRetry=true", i+1)

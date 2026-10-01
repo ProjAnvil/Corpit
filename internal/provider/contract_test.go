@@ -125,7 +125,7 @@ func TestProviderRetryContract_RetryableExhausted(t *testing.T) {
 			require.Error(t, err, "%s: retryable-exhausted must return an error", tc.name)
 
 			require.Len(t, got, 3, "%s: OnRetry must fire 3 times (2 retry + 1 final)", tc.name)
-			for i := 0; i < 2; i++ {
+			for i := range 2 {
 				assert.Equalf(t, i+1, got[i].attempt, "%s: attempt %d should be %d", tc.name, i, i+1)
 				assert.Equal(t, 3, got[i].max)
 				assert.Truef(t, got[i].willRetry, "%s: attempt %d should signal willRetry=true", tc.name, i+1)

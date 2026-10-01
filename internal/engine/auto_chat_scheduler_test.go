@@ -461,7 +461,7 @@ func TestAutoChat_MaxTurns(t *testing.T) {
 	defer sched.Stop()
 
 	// Send more messages than MaxTurns
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		f.chatMgr.SendMessage(ctx, f.roomID, "human", "message "+string(rune('0'+i)), repository.MessageTypeText)
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -1073,7 +1073,7 @@ func TestAutoChat_EpisodicCounters_ConcurrentAccess_NoRace(t *testing.T) {
 	mentionAll := "@" + rts[0].Profile.Name + " @" + rts[1].Profile.Name + " @" + rts[2].Profile.Name
 
 	const msgCount = 30
-	for i := 0; i < msgCount; i++ {
+	for range msgCount {
 		_, err := f.chatMgr.SendMessage(ctx, f.roomID, "human",
 			mentionAll+" please coordinate on this",
 			repository.MessageTypeText)

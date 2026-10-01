@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -361,7 +362,7 @@ func (r *SkillRegistryRepo) GetContentHash(ctx context.Context, name string) (st
 	err := r.db.QueryRowContext(ctx,
 		`SELECT content_hash FROM skills WHERE name = ? AND enabled = 1 LIMIT 1`, name).Scan(&hash)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}
 		return "", fmt.Errorf("get content_hash for %q: %w", name, err)
@@ -410,7 +411,7 @@ func scanSkill(row scanner) (*Skill, error) {
 		&filePath, &enabled, &contentHash, &s.CreatedAt, &s.UpdatedAt,
 	)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("skill not found: %w", err)
 		}
 		return nil, fmt.Errorf("scan skill: %w", err)

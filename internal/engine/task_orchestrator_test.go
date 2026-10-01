@@ -548,11 +548,11 @@ func TestTaskOrchestrator_GetStateReturnsRaceFreeSnapshot(t *testing.T) {
 		StageAssigning, StageExecuting, StageReporting, StageCompleted,
 	}
 	var wg sync.WaitGroup
-	for w := 0; w < 2; w++ {
+	for w := range 2 {
 		wg.Add(1)
 		go func(w int) {
 			defer wg.Done()
-			for i := 0; i < 200; i++ {
+			for i := range 200 {
 				to.mu.Lock()
 				to.transitionLocked(state, stages[(i+w)%len(stages)])
 				to.mu.Unlock()
@@ -560,7 +560,7 @@ func TestTaskOrchestrator_GetStateReturnsRaceFreeSnapshot(t *testing.T) {
 			}
 		}(w)
 	}
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		snap, err := to.GetState("task-snap")
 		require.NoError(t, err)
 		_ = snap.Stage

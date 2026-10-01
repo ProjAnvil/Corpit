@@ -243,7 +243,7 @@ func simpleDiff(old, new string) string {
 		maxLen = len(newLines)
 	}
 
-	for i := 0; i < maxLen; i++ {
+	for i := range maxLen {
 		var o, n string
 		if i < len(oldLines) {
 			o = oldLines[i]

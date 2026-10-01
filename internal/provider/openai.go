@@ -107,7 +107,7 @@ func (p *OpenAIProvider) QuerySync(ctx context.Context, prompt string, opts *Que
 	sdkTools := p.buildTools()
 	var result []ProviderMessage
 
-	for turn := 0; turn < maxTurns; turn++ {
+	for range maxTurns {
 		params := openai.ChatCompletionNewParams{
 			Model:    model,
 			Messages: messages,
@@ -173,7 +173,7 @@ func (p *OpenAIProvider) QueryStream(ctx context.Context, prompt string, opts *Q
 	sdkTools := p.buildTools()
 	var result []ProviderMessage
 
-	for turn := 0; turn < maxTurns; turn++ {
+	for range maxTurns {
 		params := openai.ChatCompletionNewParams{
 			Model:    model,
 			Messages: messages,

@@ -73,7 +73,7 @@ func TestRoomScheduler_StartStopConcurrent(t *testing.T) {
 	// Phase 1: N goroutines concurrently call Start on the same instance.
 	var startWg sync.WaitGroup
 	startBarrier := make(chan struct{})
-	for i := 0; i < N; i++ {
+	for range N {
 		startWg.Add(1)
 		go func() {
 			defer startWg.Done()
@@ -97,7 +97,7 @@ func TestRoomScheduler_StartStopConcurrent(t *testing.T) {
 	// Happens-after all Phase-1 Starts (startWg.Wait above).
 	var stopWg sync.WaitGroup
 	stopBarrier := make(chan struct{})
-	for i := 0; i < N; i++ {
+	for range N {
 		stopWg.Add(1)
 		go func() {
 			defer stopWg.Done()
@@ -273,7 +273,7 @@ func TestRoomScheduler_RestartConcurrentStart(t *testing.T) {
 	const N = 10
 	var wg sync.WaitGroup
 	barrier := make(chan struct{})
-	for i := 0; i < N; i++ {
+	for range N {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

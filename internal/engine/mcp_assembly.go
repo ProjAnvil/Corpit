@@ -114,13 +114,13 @@ func (e *Engine) ResolveAgentMcp(ctx context.Context, agentID string) ([]provide
 		var args []string
 		_ = json.Unmarshal([]byte(row.ArgsJSON), &args)
 		specs = append(specs, provider.MCPServerSpec{
-			Name:     row.Name,
+			Name:      row.Name,
 			Transport: row.Transport,
-			Command:  row.Command,
-			Args:     args,
-			Env:      codec.DecryptBlob(row.EnvBlob),
-			URL:      row.URL,
-			Headers:  codec.DecryptBlob(row.HeadersBlob),
+			Command:   row.Command,
+			Args:      args,
+			Env:       codec.DecryptBlob(row.EnvBlob),
+			URL:       row.URL,
+			Headers:   codec.DecryptBlob(row.HeadersBlob),
 		})
 	}
 	return specs, nil
@@ -238,7 +238,7 @@ func (e *Engine) CountMcpServiceUsage(ctx context.Context) (map[string]int, erro
 	for name := range enabled {
 		names = append(names, name)
 	}
-	for i := 0; i < len(names); i++ {
+	for i := range len(names) {
 		for j := i + 1; j < len(names); j++ {
 			if names[j] < names[i] {
 				names[i], names[j] = names[j], names[i]

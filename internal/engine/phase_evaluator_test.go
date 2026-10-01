@@ -48,7 +48,7 @@ func TestPhaseEvaluator_PlanningToExecution_ConsensusKeyword(t *testing.T) {
 	})
 	time.Sleep(20 * time.Millisecond)
 
-	for i := 0; i < 7; i++ {
+	for range 7 {
 		eb.Publish(Event{
 			Type:   EventRoomMessage,
 			RoomID: roomID,

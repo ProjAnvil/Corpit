@@ -51,7 +51,7 @@ func TestEventDrivenScheduler_InvokeAgentDedup(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, N)
 	barrier := make(chan struct{})
-	for i := 0; i < N; i++ {
+	for i := range N {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

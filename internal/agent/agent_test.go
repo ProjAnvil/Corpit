@@ -473,7 +473,7 @@ func TestDeliverMessage_FullInbox(t *testing.T) {
 	rt := agent.NewRuntime(profile, nil, nil)
 
 	// Fill the inbox (capacity 64)
-	for i := 0; i < 64; i++ {
+	for range 64 {
 		rt.DeliverMessage(agent.InboxMessage{From: "sender", Content: "msg"})
 	}
 
@@ -515,7 +515,7 @@ func TestWorkingMemory_UpdateSingleMessage(t *testing.T) {
 func TestWorkingMemory_UpdateExactMaxCapacity(t *testing.T) {
 	wm := agent.NewWorkingMemory()
 	// Add exactly 10 messages (max capacity)
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		wm.Update(&repository.Message{SenderID: "agent"})
 	}
 	assert.Len(t, wm.RecentSpeakers, 10)
@@ -524,7 +524,7 @@ func TestWorkingMemory_UpdateExactMaxCapacity(t *testing.T) {
 func TestWorkingMemory_MultipleSystems(t *testing.T) {
 	wm := agent.NewWorkingMemory()
 	// All system messages should be skipped
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		wm.Update(&repository.Message{SenderID: "system"})
 	}
 	assert.Empty(t, wm.RecentSpeakers)
@@ -533,10 +533,10 @@ func TestWorkingMemory_MultipleSystems(t *testing.T) {
 func TestWorkingMemory_MixedSendersOverflow(t *testing.T) {
 	wm := agent.NewWorkingMemory()
 	// 5 system (skipped) + 12 real → 10 kept
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		wm.Update(&repository.Message{SenderID: "system"})
 	}
-	for i := 0; i < 12; i++ {
+	for range 12 {
 		wm.Update(&repository.Message{SenderID: "agent"})
 	}
 	assert.Len(t, wm.RecentSpeakers, 10)

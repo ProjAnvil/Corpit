@@ -177,7 +177,6 @@ func TestMcpSettingsRoundtrip(t *testing.T) {
 	assert.True(t, *settings.AllowAllMCP)
 }
 
-
 func TestMcpServiceValidationBranches(t *testing.T) {
 	env := setupEnv(t)
 

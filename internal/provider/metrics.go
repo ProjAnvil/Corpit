@@ -1,7 +1,7 @@
 package provider
 
 import (
-	"sort"
+	"slices"
 	"sync"
 	"time"
 )
@@ -265,9 +265,8 @@ func (rw *rollingWindow) percentile(p float64) time.Duration {
 		return 0
 	}
 
-	sorted := make([]time.Duration, n)
-	copy(sorted, rw.times)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	sorted := slices.Clone(rw.times)
+	slices.Sort(sorted)
 
 	idx := float64(n-1) * p
 	lo := int(idx)

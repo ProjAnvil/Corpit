@@ -468,7 +468,7 @@ func TestOrchScheduler_ContextAssembler_FetchLimitMatch(t *testing.T) {
 	require.NoError(t, err)
 
 	// Seed 12 messages — more than the hardcoded limit of 10.
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		_, err := mgr.SendMessage(context.Background(), room.ID, agent.ID,
 			"Message "+string(rune('A'+i)), repository.MessageTypeText)
 		require.NoError(t, err)

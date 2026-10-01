@@ -657,7 +657,7 @@ func TestEventDrivenScheduler_MaxTurnsTermination(t *testing.T) {
 	defer sched.Stop()
 
 	// Send messages to trigger turns
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		eventBus.Publish(engine.Event{
 			Type:   engine.EventRoomMessage,
 			RoomID: room.ID,
@@ -838,7 +838,7 @@ func TestEventDrivenScheduler_ConcurrentEvents(t *testing.T) {
 
 	// Blast concurrent events
 	var wg sync.WaitGroup
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

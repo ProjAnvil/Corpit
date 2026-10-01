@@ -90,7 +90,7 @@ func (p *OllamaProvider) QuerySync(ctx context.Context, prompt string, opts *Que
 
 	var result []ProviderMessage
 
-	for turn := 0; turn < maxTurns; turn++ {
+	for range maxTurns {
 		resp, err := p.chat(ctx, model, messages)
 		if err != nil {
 			return result, fmt.Errorf("ollama chat: %w", err)

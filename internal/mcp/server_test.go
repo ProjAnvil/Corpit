@@ -167,7 +167,7 @@ func TestRateLimiter_AllowDefault(t *testing.T) {
 func TestRateLimiter_Exhaustion(t *testing.T) {
 	rl := NewRateLimiter()
 
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		if !rl.Allow("agent-1", "dm") {
 			t.Fatalf("call %d should be allowed", i+1)
 		}
@@ -180,7 +180,7 @@ func TestRateLimiter_Exhaustion(t *testing.T) {
 func TestRateLimiter_DifferentAgents(t *testing.T) {
 	rl := NewRateLimiter()
 
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		rl.Allow("agent-1", "dm")
 	}
 	if !rl.Allow("agent-2", "dm") {

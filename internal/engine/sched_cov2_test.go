@@ -1017,7 +1017,7 @@ func TestScCoordinator_SubmitQueueFullDrops(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		for i := 0; i < 105; i++ {
+		for range 105 {
 			sc.Submit(&engine.SpeakRequest{
 				AgentID:   "agent1",
 				RoomID:    "sc-any-room",
@@ -1040,7 +1040,7 @@ func TestScCoordinator_LoopDetectedDropsBatch(t *testing.T) {
 
 	// Seed the room with a long agent1/agent2 alternation so the loop
 	// detector fires on the next batch.
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		sender := "agent1"
 		if i%2 == 1 {
 			sender = "agent2"

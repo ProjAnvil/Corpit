@@ -191,7 +191,7 @@ func TestCcEnforcer_AuditLoggerPaths(t *testing.T) {
 		dropZones(t, sm)
 
 		go func() {
-			for i := 0; i < 600; i++ {
+			for range 600 {
 				pend := approval.ListPending()
 				if len(pend) > 0 {
 					_ = approval.Resolve(pend[0].ID, ApprovalResponse{Decision: DecisionAlwaysAllow})

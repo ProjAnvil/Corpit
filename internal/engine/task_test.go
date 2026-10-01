@@ -165,7 +165,7 @@ func TestTaskManager_ListTasks(t *testing.T) {
 	_, _, taskMgr, _, _ := setupTaskTest(t)
 	ctx := context.Background()
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		_, err := taskMgr.CreateTask(ctx, "Task", "Desc", "human", 3, "")
 		require.NoError(t, err)
 	}

@@ -405,7 +405,7 @@ func TestConcurrentApprovals(t *testing.T) {
 	results := make([]engine.ApprovalResponse, n)
 
 	// Launch n concurrent approval requests.
-	for i := 0; i < n; i++ {
+	for i := range n {
 		i := i
 		wg.Add(1)
 		go func() {
@@ -429,7 +429,7 @@ func TestConcurrentApprovals(t *testing.T) {
 
 	wg.Wait()
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		assert.Equal(t, engine.DecisionAllow, results[i].Decision, "result[%d]", i)
 	}
 	assert.Empty(t, m.ListPending())

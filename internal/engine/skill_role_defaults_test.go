@@ -52,7 +52,7 @@ func TestRoleDefaultSkillsPinnedAfterStart(t *testing.T) {
 	eng := startSeededEngine(t)
 	ctx := context.Background()
 
-	diana := agentByName(t, eng, "Diana Zhang")   // 产品经理
+	diana := agentByName(t, eng, "Diana Zhang")  // 产品经理
 	charlie := agentByName(t, eng, "Charlie Li") // 后端工程师
 	alice := agentByName(t, eng, "Alice Chen")   // CEO
 	bob := agentByName(t, eng, "Bob Wu")         // 首席架构师

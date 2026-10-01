@@ -70,7 +70,7 @@ func TestTaskRepo_ListByCorpID(t *testing.T) {
 	corp := &repository.Corp{Name: "C", Mission: "M", Config: "{}"}
 	require.NoError(t, corpRepo.Create(ctx, corp))
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		require.NoError(t, taskRepo.Create(ctx, &repository.Task{
 			CorpID: corp.ID, Title: "Task", CreatedBy: "human",
 			Status: repository.TaskStatusCreated,

@@ -35,7 +35,7 @@ func TestEngine_ConcurrentSchedulerAccess(t *testing.T) {
 	// Create rooms for testing
 	ctx := context.Background()
 	roomIDs := make([]string, 10)
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		room, err := eng.ChatRoomManager.CreateRoom(ctx, "room", "test", "system")
 		require.NoError(t, err)
 		roomIDs[i] = room.ID
@@ -43,7 +43,7 @@ func TestEngine_ConcurrentSchedulerAccess(t *testing.T) {
 
 	// Concurrent IsSchedulerRunning reads with no races
 	var wg sync.WaitGroup
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -79,7 +79,7 @@ func TestEngine_ConcurrentStopNonexistent(t *testing.T) {
 	eng.InitManagers()
 
 	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

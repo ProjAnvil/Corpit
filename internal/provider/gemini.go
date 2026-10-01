@@ -115,7 +115,7 @@ func (p *GeminiProvider) QuerySync(ctx context.Context, prompt string, opts *Que
 
 	var result []ProviderMessage
 
-	for turn := 0; turn < maxTurns; turn++ {
+	for range maxTurns {
 		resp, err := p.client.Models.GenerateContent(ctx, model, contents, config)
 		if err != nil {
 			return result, fmt.Errorf("gemini chat: %w", err)
@@ -209,7 +209,7 @@ func (p *GeminiProvider) QueryStream(ctx context.Context, prompt string, opts *Q
 
 	var result []ProviderMessage
 
-	for turn := 0; turn < maxTurns; turn++ {
+	for range maxTurns {
 		// Accumulate full response from stream chunks.
 		var textBuf string
 		var functionCalls []*genai.FunctionCall

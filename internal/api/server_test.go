@@ -417,7 +417,7 @@ func TestSvStartStopLifecycle(t *testing.T) {
 	base := "http://" + addr
 	var toolsResp map[string]any
 	var ok bool
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		resp, err := http.Get(base + "/api/v1/tools")
 		if err == nil {
 			toolsResp, ok = svLifecycleBody(t, resp)
@@ -443,7 +443,7 @@ func TestSvStartStopLifecycle(t *testing.T) {
 
 	// After Stop the port must refuse connections.
 	var refused bool
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		resp, err := http.Get(base + "/api/v1/tools")
 		if err != nil {
 			refused = true

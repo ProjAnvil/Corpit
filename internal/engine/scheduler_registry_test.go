@@ -33,7 +33,7 @@ func newTestRoomScheduler(roomID string) *RoomScheduler {
 func TestSchedulerRegistry_StopAllRaceFree(t *testing.T) {
 	r := NewSchedulerRegistry()
 
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		r.RegisterRoom(fmt.Sprintf("seed-%d", i), newTestRoomScheduler(fmt.Sprintf("seed-%d", i)))
 	}
 
@@ -44,7 +44,7 @@ func TestSchedulerRegistry_StopAllRaceFree(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-barrier
-		for i := 0; i < 50; i++ {
+		for i := range 50 {
 			r.RegisterRoom(fmt.Sprintf("writer-%d", i), newTestRoomScheduler(fmt.Sprintf("writer-%d", i)))
 		}
 	}()
@@ -68,7 +68,7 @@ func TestSchedulerRegistry_StopAllRaceFree(t *testing.T) {
 func TestSchedulerRegistry_StopRoomRaceFree(t *testing.T) {
 	r := NewSchedulerRegistry()
 
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		r.RegisterRoom(fmt.Sprintf("room-%d", i), newTestRoomScheduler(fmt.Sprintf("room-%d", i)))
 	}
 
@@ -79,7 +79,7 @@ func TestSchedulerRegistry_StopRoomRaceFree(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-barrier
-		for i := 0; i < 50; i++ {
+		for i := range 50 {
 			id := fmt.Sprintf("room-%d", i%20)
 			r.RegisterRoom(id, newTestRoomScheduler(id))
 		}
@@ -89,7 +89,7 @@ func TestSchedulerRegistry_StopRoomRaceFree(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-barrier
-		for i := 0; i < 50; i++ {
+		for i := range 50 {
 			r.StopRoom(fmt.Sprintf("room-%d", i%20))
 		}
 	}()
@@ -114,13 +114,13 @@ func TestSchedulerRegistry_StopRoomRemovesEntry(t *testing.T) {
 // scheduler。
 func TestSchedulerRegistry_StopAllClearsAll(t *testing.T) {
 	r := NewSchedulerRegistry()
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		r.RegisterRoom(fmt.Sprintf("room-%d", i), newTestRoomScheduler(fmt.Sprintf("room-%d", i)))
 	}
 
 	r.StopAll()
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		require.False(t, r.IsRunning(fmt.Sprintf("room-%d", i)))
 	}
 }
@@ -263,18 +263,18 @@ func TestSchedulerRegistry_ConcurrentReadersWithWriter(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-barrier
-		for i := 0; i < 50; i++ {
+		for i := range 50 {
 			r.RegisterRoom(fmt.Sprintf("room-%d", i%10), newTestRoomScheduler(fmt.Sprintf("w-%d", i)))
 		}
 	}()
 
 	// 3 个 reader goroutine 并发读 4 map
-	for readerIdx := 0; readerIdx < 3; readerIdx++ {
+	for range 3 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-barrier
-			for i := 0; i < 50; i++ {
+			for i := range 50 {
 				_ = r.IsRunning(fmt.Sprintf("room-%d", i%10))
 				_ = r.KindRunning(fmt.Sprintf("room-%d", i%10))
 				_ = r.LookupRetry(fmt.Sprintf("room-%d", i%10))

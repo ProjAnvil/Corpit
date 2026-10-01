@@ -461,7 +461,7 @@ func TestOrchConcurrent_MaxTurnsEffective(t *testing.T) {
 	defer sched.Stop()
 
 	// Fire several triggers; turnCount must not exceed MaxTurns.
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		_, _ = f.chatMgr.SendMessage(ctx, f.roomID, "user", "msg", repository.MessageTypeText)
 		time.Sleep(60 * time.Millisecond)
 	}
@@ -735,7 +735,7 @@ func TestOrchGroupChat_MaxTurnsEffective(t *testing.T) {
 	sched.Start(ctx)
 	defer sched.Stop()
 
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		_, _ = f.chatMgr.SendMessage(ctx, f.roomID, "user", "msg", repository.MessageTypeText)
 		time.Sleep(60 * time.Millisecond)
 	}
@@ -760,7 +760,7 @@ func TestOrchGroupChat_ErrorNoLeak(t *testing.T) {
 	sched.Start(ctx)
 	defer sched.Stop()
 
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		_, _ = f.chatMgr.SendMessage(ctx, f.roomID, "user", "trigger", repository.MessageTypeText)
 		time.Sleep(80 * time.Millisecond)
 	}
@@ -958,7 +958,7 @@ func TestOrchConcurrent_FanoutTurnIDNoRace(t *testing.T) {
 	// concurrent fanout goroutines.
 	var wg sync.WaitGroup
 	startGate := make(chan struct{})
-	for i := 0; i < numTriggers; i++ {
+	for i := range numTriggers {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

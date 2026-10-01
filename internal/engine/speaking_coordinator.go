@@ -182,7 +182,7 @@ func (sc *SpeakingCoordinator) processGroup(ctx context.Context, _ string, reqs 
 		limit = len(deduped)
 	}
 
-	for i := 0; i < limit; i++ {
+	for i := range limit {
 		req := deduped[i]
 		if req.Score <= 0 {
 			continue
@@ -315,7 +315,7 @@ func (cb *circularBuffer) Push(val string) {
 func (cb *circularBuffer) CountRecent(val string) int {
 	n := 0
 	limit := cb.count
-	for i := 0; i < limit; i++ {
+	for i := range limit {
 		if cb.data[i] == val {
 			n++
 		}

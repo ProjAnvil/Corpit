@@ -187,7 +187,7 @@ func TestEventBus_ConcurrentSubscribePublish(t *testing.T) {
 	var wg sync.WaitGroup
 
 	// Concurrent subscribe
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -201,7 +201,7 @@ func TestEventBus_ConcurrentSubscribePublish(t *testing.T) {
 	assert.Equal(t, 10, eb.SubscriberCount(engine.EventRoomMessage))
 
 	// Concurrent publish
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

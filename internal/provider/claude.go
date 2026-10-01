@@ -43,7 +43,7 @@ var defaultBuiltinTools = []string{"Read", "Write", "Edit", "Bash"}
 // Allowlist semantics by ToolMode:
 //   - open:      nil (CLI allows everything, including external MCP)
 //   - restricted: builtins (minus DisabledBuiltinTools) + opts.AllowedTools
-//     + per-tool mcp__corp__<tool> entries + server-level mcp__<name> grants
+//   - per-tool mcp__corp__<tool> entries + server-level mcp__<name> grants
 //     for each external service
 func buildClaudeToolConfig(sdkTools []claude.SdkMcpTool, opts *QueryOptions) (map[string]claude.MCPServerConfig, []string) {
 	mcpServers := make(map[string]claude.MCPServerConfig)
@@ -263,7 +263,7 @@ func NewClaudeProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, 
 // must never silently allow a dangerous tool); allow maps to
 // PermissionResultAllow, everything else to a reviewer denial.
 func wrapCanUseTool(callback ToolApprovalCallback) claude.CanUseToolFunc {
-	return func(toolName string, input map[string]interface{}, _ claude.ToolPermissionContext) (claude.PermissionResult, error) {
+	return func(toolName string, input map[string]any, _ claude.ToolPermissionContext) (claude.PermissionResult, error) {
 		allow, err := callback(toolName, input)
 		if err != nil {
 			return &claude.PermissionResultDeny{Message: err.Error()}, nil
@@ -580,12 +580,12 @@ func (p *ClaudeProvider) handleStreamMsg(msg claude.Message, callback StreamCall
 
 // extractTextDelta extracts the text string from a content_block_delta event.
 // Expected shape: {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "..."}}
-func extractTextDelta(event map[string]interface{}) string {
+func extractTextDelta(event map[string]any) string {
 	eventType, _ := event["type"].(string)
 	if eventType != "content_block_delta" {
 		return ""
 	}
-	delta, ok := event["delta"].(map[string]interface{})
+	delta, ok := event["delta"].(map[string]any)
 	if !ok {
 		return ""
 	}
@@ -831,7 +831,7 @@ func convertToClaudeTools(tools []ToolDefinition) []claude.SdkMcpTool {
 		var sdkTool claude.SdkMcpTool
 		if handler != nil {
 			sdkTool = claude.Tool(t.Name, t.Description, t.InputSchema).
-				Handler(func(args map[string]interface{}) (map[string]interface{}, error) {
+				Handler(func(args map[string]any) (map[string]any, error) {
 					toolCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 					return handler(toolCtx, args)

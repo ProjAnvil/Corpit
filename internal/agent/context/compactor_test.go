@@ -46,7 +46,7 @@ func longMsgs(n int) []*repository.Message {
 	// Each content is ~200 chars → ~50 tiktoken tokens (or 50 chars-estimator tokens).
 	body := strings.Repeat("The brown fox jumped over the fence. ", 5)
 	out := make([]*repository.Message, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		out[i] = &repository.Message{
 			ID:       "m" + string(rune('A'+i)),
 			SenderID: "agent-x",

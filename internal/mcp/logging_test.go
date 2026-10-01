@@ -89,7 +89,7 @@ func TestTruncateString_NoTruncationWhenShort(t *testing.T) {
 
 func TestTruncateString_TruncatesLongString(t *testing.T) {
 	long := ""
-	for i := 0; i < 300; i++ {
+	for range 300 {
 		long += "x"
 	}
 	got := truncateString(long, 200)

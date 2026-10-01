@@ -279,7 +279,7 @@ func TestCcEnforcer_AskLoopDecisions(t *testing.T) {
 
 	// Out-of-bounds write triggers Ask; resolve with allow.
 	go func() {
-		for i := 0; i < 600; i++ {
+		for range 600 {
 			pend := approval.ListPending()
 			if len(pend) > 0 {
 				_ = approval.Resolve(pend[0].ID, ApprovalResponse{Decision: DecisionAllow})
@@ -294,7 +294,7 @@ func TestCcEnforcer_AskLoopDecisions(t *testing.T) {
 
 	// always_allow → writes memory (zone + session rule).
 	go func() {
-		for i := 0; i < 600; i++ {
+		for range 600 {
 			pend := approval.ListPending()
 			if len(pend) > 0 {
 				_ = approval.Resolve(pend[0].ID, ApprovalResponse{Decision: DecisionAlwaysAllow})
@@ -312,7 +312,7 @@ func TestCcEnforcer_AskLoopDecisions(t *testing.T) {
 
 	// deny decision.
 	go func() {
-		for i := 0; i < 600; i++ {
+		for range 600 {
 			pend := approval.ListPending()
 			if len(pend) > 0 {
 				_ = approval.Resolve(pend[0].ID, ApprovalResponse{Decision: DecisionDeny, Message: "no"})
@@ -326,7 +326,7 @@ func TestCcEnforcer_AskLoopDecisions(t *testing.T) {
 
 	// always_deny decision → L2-only rule.
 	go func() {
-		for i := 0; i < 600; i++ {
+		for range 600 {
 			pend := approval.ListPending()
 			if len(pend) > 0 {
 				_ = approval.Resolve(pend[0].ID, ApprovalResponse{Decision: DecisionAlwaysDeny, Message: "never"})
@@ -944,7 +944,7 @@ func TestCcSocialGraph(t *testing.T) {
 	// Unknown edge type uses fallback weight.
 	require.NoError(t, g.RecordInteraction(ctx, "s1", "s2", "MYSTERY"))
 	// Multiple interactions to build weight.
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		require.NoError(t, g.RecordInteraction(ctx, "s1", "s2", "CO_DISCUSSED"))
 	}
 	require.NoError(t, g.RecordInteraction(ctx, "s1", "s3", "IGNORED"))

@@ -49,7 +49,7 @@ func TestEngine_StatusConcurrent(t *testing.T) {
 	stop := make(chan struct{})
 
 	// reader pool: 持续调 Status()（Load 路径）
-	for i := 0; i < readers; i++ {
+	for range readers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -68,7 +68,7 @@ func TestEngine_StatusConcurrent(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < writes; i++ {
+		for range writes {
 			eng.status.Store(EngineStatusRunning)
 			eng.status.Store(EngineStatusStopped)
 		}

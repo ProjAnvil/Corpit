@@ -114,7 +114,7 @@ func TestDeliberate_JSONInMarkdown(t *testing.T) {
 func TestWorkingMemory_Update(t *testing.T) {
 	wm := agent.NewWorkingMemory()
 
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		wm.Update(&repository.Message{SenderID: "agent" + string(rune('A'+i))})
 	}
 

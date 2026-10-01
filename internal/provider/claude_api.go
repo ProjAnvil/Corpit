@@ -112,7 +112,7 @@ func (p *ClaudeAPIProvider) QuerySync(ctx context.Context, prompt string, opts *
 
 	var result []ProviderMessage
 
-	for turn := 0; turn < maxTurns; turn++ {
+	for range maxTurns {
 		params := anthropic.MessageNewParams{
 			Model:     model,
 			MaxTokens: maxTokens,
@@ -229,7 +229,7 @@ func (p *ClaudeAPIProvider) QueryStream(ctx context.Context, prompt string, opts
 
 	var result []ProviderMessage
 
-	for turn := 0; turn < maxTurns; turn++ {
+	for range maxTurns {
 		params := anthropic.MessageNewParams{
 			Model:     model,
 			MaxTokens: maxTokens,

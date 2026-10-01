@@ -261,7 +261,7 @@ func (wcs *WorkCycleScheduler) pollLoop(ctx context.Context) {
 // pollAssignWork scans for tasks that need agents and assigns them.
 func (wcs *WorkCycleScheduler) pollAssignWork(ctx context.Context) {
 	// Find tasks in "assigned" status that haven't started yet.
-	tasks, err := wcs.engine.TaskManager.ListTasks(ctx, ptrStatus(repository.TaskStatusAssigned))
+	tasks, err := wcs.engine.TaskManager.ListTasks(ctx, new(repository.TaskStatusAssigned))
 	if err != nil {
 		wcs.logger.Error("failed to list assigned tasks", "error", err)
 		return
@@ -293,7 +293,7 @@ func (wcs *WorkCycleScheduler) pollAssignWork(ctx context.Context) {
 // autoAssignCreatedTasks finds tasks in "created" status with no assignee and
 // assigns them to the least-loaded idle agent.
 func (wcs *WorkCycleScheduler) autoAssignCreatedTasks(ctx context.Context) {
-	tasks, err := wcs.engine.TaskManager.ListTasks(ctx, ptrStatus(repository.TaskStatusCreated))
+	tasks, err := wcs.engine.TaskManager.ListTasks(ctx, new(repository.TaskStatusCreated))
 	if err != nil {
 		return
 	}
@@ -494,7 +494,7 @@ func (wcs *WorkCycleScheduler) tryAssignNextTask(ctx context.Context, availableA
 	}
 
 	// Look for created tasks that need assignment.
-	tasks, err := wcs.engine.TaskManager.ListTasks(ctx, ptrStatus(repository.TaskStatusCreated))
+	tasks, err := wcs.engine.TaskManager.ListTasks(ctx, new(repository.TaskStatusCreated))
 	if err != nil {
 		return
 	}
@@ -511,5 +511,3 @@ func (wcs *WorkCycleScheduler) tryAssignNextTask(ctx context.Context, availableA
 		return // one task at a time
 	}
 }
-
-func ptrStatus(s repository.TaskStatus) *repository.TaskStatus { return &s }

@@ -190,12 +190,12 @@ func TestSetLastCreatedRoom_ConcurrentNoRace(t *testing.T) {
 	const iterationsPerAgent = 200
 
 	var wg sync.WaitGroup
-	for i := 0; i < numAgents; i++ {
+	for i := range numAgents {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
 			agentID := "agent-" + strconv(idx)
-			for j := 0; j < iterationsPerAgent; j++ {
+			for j := range iterationsPerAgent {
 				roomID := "R-" + agentID + "-" + strconv(j%4)
 				s.setLastCreatedRoom(agentID, roomID)
 				if entry, ok := s.getLastCreatedRoom(agentID); ok {

@@ -183,7 +183,7 @@ func TestManager_SyncToFile_Concurrent(t *testing.T) {
 	}
 
 	// Pre-populate one memory per owner so each sync has real data to write.
-	for i := 0; i < numGoroutines; i++ {
+	for i := range numGoroutines {
 		owner := "agent-concurrent-" + string(rune('A'+i))
 		_, err := mgr.Store(ctx, owner, memory.ScopeAgent, "fact", "concurrent memory", 0.7, nil)
 		require.NoError(t, err)
@@ -192,7 +192,7 @@ func TestManager_SyncToFile_Concurrent(t *testing.T) {
 	g, gctx := errgroup.WithContext(ctx)
 	var mu sync.Mutex
 	successCount := 0
-	for i := 0; i < numGoroutines; i++ {
+	for i := range numGoroutines {
 		i := i
 		g.Go(func() error {
 			owner := "agent-concurrent-" + string(rune('A'+i))
@@ -209,7 +209,7 @@ func TestManager_SyncToFile_Concurrent(t *testing.T) {
 	assert.Equal(t, numGoroutines, successCount)
 
 	// Verify each agent's file was actually written.
-	for i := 0; i < numGoroutines; i++ {
+	for i := range numGoroutines {
 		info, err := os.Stat(filepath.Join(dirs[i], "memories.md"))
 		require.NoError(t, err, "agent %d file must exist", i)
 		assert.False(t, info.IsDir())

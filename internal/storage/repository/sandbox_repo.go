@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -147,7 +148,7 @@ func (r *SandboxPolicyRepo) GetCommandPolicy(ctx context.Context, agentID string
 			&p.DeniedCommands, &p.AllowedCommands,
 			&allowOutbound, &p.AllowedHosts, &p.DeniedHosts,
 			&p.CreatedAt)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {

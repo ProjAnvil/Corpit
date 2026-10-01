@@ -31,7 +31,7 @@ func TestDrainPendingStderrSignals_NoSignals_ReturnsImmediately(t *testing.T) {
 func TestDrainPendingStderrSignals_DrainsPendingSignals(t *testing.T) {
 	sig := make(chan struct{}, 16)
 	// Buffer 3 signals.
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		sig <- struct{}{}
 	}
 	drainPendingStderrSignals(sig)
@@ -87,7 +87,7 @@ func TestWrapClaudeError_NoAccumulationAcrossRetries(t *testing.T) {
 
 	start := time.Now()
 	// Simulate 3 retry attempts, each calling wrapClaudeError.
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		_ = wrapClaudeError("claude query", origErr, &mu, &lines, sig)
 	}
 	elapsed := time.Since(start)
@@ -107,7 +107,7 @@ func TestWrapClaudeError_LargeStderrOutput(t *testing.T) {
 		lines[i] = strings.Repeat("x", 50)
 	}
 	sig := make(chan struct{}, 256)
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		select {
 		case sig <- struct{}{}:
 		default:

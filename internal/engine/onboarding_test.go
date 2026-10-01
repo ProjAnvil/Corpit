@@ -154,7 +154,7 @@ func TestOnboard_ContextLoading(t *testing.T) {
 	require.NoError(t, chatMgr.JoinRoom(ctx, roomID, alice))
 
 	// Alice sends some messages
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		_, err := chatMgr.SendMessage(ctx, roomID, alice, "test message", "text")
 		require.NoError(t, err)
 	}
@@ -196,7 +196,7 @@ func TestOnboard_GreetingSent(t *testing.T) {
 	require.NoError(t, chatMgr.JoinRoom(ctx, roomID, alice))
 
 	// Build strong inviter relation (>0.5)
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		require.NoError(t, socialGraph.RecordInteraction(ctx, alice, bob, "REPLIED_TO"))
 		require.NoError(t, socialGraph.RecordInteraction(ctx, alice, bob, "MENTIONED"))
 	}
@@ -233,7 +233,7 @@ func TestOnboard_NoGreetingWhenLowRelevance(t *testing.T) {
 	require.NoError(t, chatMgr.JoinRoom(ctx, roomID, alice))
 
 	// Strong inviter relation but NO topic set (relevance=0)
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		require.NoError(t, socialGraph.RecordInteraction(ctx, alice, bob, "REPLIED_TO"))
 	}
 

@@ -116,7 +116,7 @@ func tokenize(s string) map[string]bool {
 	if hasCJK {
 		// 2-gram tokenization for CJK
 		runes := []rune(s)
-		for i := 0; i < len(runes)-1; i++ {
+		for i := range len(runes) - 1 {
 			gram := string(runes[i : i+2])
 			if utf8.RuneCountInString(strings.TrimSpace(gram)) > 0 {
 				set[gram] = true

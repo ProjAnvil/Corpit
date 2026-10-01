@@ -431,7 +431,7 @@ func TestPagination(t *testing.T) {
 	ctx := context.Background()
 	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
 	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		ag := &repository.Agent{
 			CorpID: env.eng.CorpID(), DeptID: dept.ID,
 			Name: "Agent" + strings.Repeat("X", i), Role: "Dev",

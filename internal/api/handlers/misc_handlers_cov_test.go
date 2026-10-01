@@ -34,7 +34,7 @@ func hcSeedDecisions(t *testing.T, env *testEnv, n int) []*repository.DecisionRe
 	require.NoError(t, err)
 
 	records := make([]*repository.DecisionRecord, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		msg, err := env.eng.ChatRoomManager.SendMessage(ctx, room.ID, "user",
 			"question "+string(rune('a'+i)), repository.MessageTypeText)
 		require.NoError(t, err)

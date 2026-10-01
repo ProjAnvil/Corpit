@@ -870,6 +870,7 @@ ALTER TABLE tasks ADD COLUMN expected_artifacts TEXT NOT NULL DEFAULT '[]';
 //   - the source index is created AFTER dropping the old table: RENAME carries
 //     indexes along, so an earlier CREATE INDEX IF NOT EXISTS would silently
 //     skip (the name still lives on the renamed table) and then vanish with it.
+//
 // The copy lists columns explicitly (never SELECT *) to survive column drift.
 const ddlCorpV16 = `
 PRAGMA foreign_keys=OFF;

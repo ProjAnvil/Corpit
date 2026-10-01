@@ -15,14 +15,14 @@ import (
 func TestExtractTextDelta(t *testing.T) {
 	tests := []struct {
 		name  string
-		event map[string]interface{}
+		event map[string]any
 		want  string
 	}{
 		{
 			name: "text delta extracted",
-			event: map[string]interface{}{
+			event: map[string]any{
 				"type":  "content_block_delta",
-				"delta": map[string]interface{}{"type": "text_delta", "text": "hello"},
+				"delta": map[string]any{"type": "text_delta", "text": "hello"},
 			},
 			want: "hello",
 		},
@@ -33,20 +33,20 @@ func TestExtractTextDelta(t *testing.T) {
 		},
 		{
 			name:  "wrong event type",
-			event: map[string]interface{}{"type": "message_start"},
+			event: map[string]any{"type": "message_start"},
 			want:  "",
 		},
 		{
 			name: "type not a string",
-			event: map[string]interface{}{
+			event: map[string]any{
 				"type":  42,
-				"delta": map[string]interface{}{"type": "text_delta", "text": "x"},
+				"delta": map[string]any{"type": "text_delta", "text": "x"},
 			},
 			want: "",
 		},
 		{
 			name: "delta not a map",
-			event: map[string]interface{}{
+			event: map[string]any{
 				"type":  "content_block_delta",
 				"delta": "oops",
 			},
@@ -54,17 +54,17 @@ func TestExtractTextDelta(t *testing.T) {
 		},
 		{
 			name: "delta type not text_delta",
-			event: map[string]interface{}{
+			event: map[string]any{
 				"type":  "content_block_delta",
-				"delta": map[string]interface{}{"type": "input_json_delta", "text": "x"},
+				"delta": map[string]any{"type": "input_json_delta", "text": "x"},
 			},
 			want: "",
 		},
 		{
 			name: "text not a string",
-			event: map[string]interface{}{
+			event: map[string]any{
 				"type":  "content_block_delta",
-				"delta": map[string]interface{}{"type": "text_delta", "text": 7},
+				"delta": map[string]any{"type": "text_delta", "text": 7},
 			},
 			want: "",
 		},
@@ -82,9 +82,9 @@ func TestHandleStreamMsg_StreamEventForwardsDelta(t *testing.T) {
 	var result []ProviderMessage
 
 	p.handleStreamMsg(&claude.StreamEvent{
-		Event: map[string]interface{}{
+		Event: map[string]any{
 			"type":  "content_block_delta",
-			"delta": map[string]interface{}{"type": "text_delta", "text": "chunk"},
+			"delta": map[string]any{"type": "text_delta", "text": "chunk"},
 		},
 	}, func(tok string) { got = append(got, tok) }, &result)
 
@@ -93,7 +93,7 @@ func TestHandleStreamMsg_StreamEventForwardsDelta(t *testing.T) {
 
 	// Non-delta events must not invoke the callback.
 	p.handleStreamMsg(&claude.StreamEvent{
-		Event: map[string]interface{}{"type": "message_start"},
+		Event: map[string]any{"type": "message_start"},
 	}, func(tok string) { got = append(got, tok) }, &result)
 	assert.Equal(t, []string{"chunk"}, got)
 }
@@ -105,7 +105,7 @@ func TestHandleStreamMsg_AssistantMessageAppended(t *testing.T) {
 	p.handleStreamMsg(&claude.AssistantMessage{
 		Content: []claude.ContentBlock{
 			&claude.TextBlock{Text: "final"},
-			&claude.ToolUseBlock{ID: "tu1", Name: "pv_tool", Input: map[string]interface{}{"a": 1}},
+			&claude.ToolUseBlock{ID: "tu1", Name: "pv_tool", Input: map[string]any{"a": 1}},
 			&claude.ThinkingBlock{Thinking: "hmm"},
 		},
 	}, func(string) {}, &result)
@@ -136,9 +136,9 @@ func TestHandleStreamMsg_ResultAndUnknownSkipped(t *testing.T) {
 func TestClaudeProvider_QueryStream_ChannelHappyPath(t *testing.T) {
 	msgs := make(chan claude.Message, 3)
 	errs := make(chan error, 1)
-	msgs <- &claude.StreamEvent{Event: map[string]interface{}{
+	msgs <- &claude.StreamEvent{Event: map[string]any{
 		"type":  "content_block_delta",
-		"delta": map[string]interface{}{"type": "text_delta", "text": "stream-"},
+		"delta": map[string]any{"type": "text_delta", "text": "stream-"},
 	}}
 	msgs <- &claude.AssistantMessage{Content: []claude.ContentBlock{&claude.TextBlock{Text: "stream-final"}}}
 	msgs <- &claude.ResultMessage{Result: "duplicated"}
@@ -258,7 +258,7 @@ func TestConvertToClaudeTools_WithAndWithoutHandler(t *testing.T) {
 	assert.Nil(t, sdkTools[0].Handler, "no handler → no SDK handler")
 
 	require.NotNil(t, sdkTools[1].Handler, "handler must be wrapped into the SDK handler")
-	res, err := sdkTools[1].Handler(map[string]interface{}{"v": "pv"})
+	res, err := sdkTools[1].Handler(map[string]any{"v": "pv"})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"echo": "pv"}, res)
 

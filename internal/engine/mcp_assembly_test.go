@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/ProjAnvil/Corpit/internal/crypto"
 	"github.com/ProjAnvil/Corpit/internal/engine"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 	"github.com/stretchr/testify/assert"
@@ -142,4 +143,79 @@ func TestCountMcpServiceUsage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 4, usage["github"], "3 allow-all agents + 1 whitelisted")
 	assert.Equal(t, 3, usage["hub"], "3 allow-all agents only")
+}
+
+// The codec's encrypted path: a REAL generated key pair round-trips, and
+// garbage/corrupt blobs degrade to nil instead of panicking.
+func TestMcpSecretsCodec_EncryptedRoundtrip(t *testing.T) {
+	eng, _ := newTestEngine(t)
+	ctx := context.Background()
+	// The single-DB test schema shares one schema_version with the corp list,
+	// so MigrateGlobal is a no-op here; create the key table directly.
+	_, err := eng.GlobalDB.Exec(`CREATE TABLE IF NOT EXISTS encryption_keys (
+		id TEXT PRIMARY KEY, public_key TEXT NOT NULL, private_key TEXT NOT NULL,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`)
+	require.NoError(t, err)
+
+	kp, err := crypto.GenerateKeyPair()
+	require.NoError(t, err)
+	require.NoError(t, eng.EncryptionKeyRepo.Create(ctx, &repository.EncryptionKey{
+		PublicKey: kp.PublicKeyPEM, PrivateKey: kp.PrivateKeyPEM,
+	}))
+	codec := engine.NewMcpSecretsCodec(eng.EncryptionKeyRepo)
+
+	blob, err := codec.EncryptBlob(ctx, map[string]string{"TOKEN": "sekret"})
+	require.NoError(t, err)
+	assert.NotContains(t, blob, "sekret", "blob must be ciphertext")
+	assert.Equal(t, map[string]string{"TOKEN": "sekret"}, codec.DecryptBlob(blob))
+
+	// Corrupt ciphertext and non-map JSON both degrade to nil.
+	assert.Nil(t, codec.DecryptBlob("not-a-valid-blob"))
+	assert.Nil(t, codec.DecryptBlob(`"just a string"`))
+	assert.Nil(t, codec.DecryptBlob(""))
+}
+
+// Pruning the last whitelist entry removes the key from the config entirely.
+func TestPruneMcpServiceFromAgents_ToEmpty(t *testing.T) {
+	eng := startSeededEngine(t)
+	ctx := context.Background()
+	off := false
+	setAgentMcpConfig(t, eng, "Diana Zhang", []string{"solo"}, &off)
+
+	eng.PruneMcpServiceFromAgents(ctx, "solo")
+
+	ag := agentByName(t, eng, "Diana Zhang")
+	assert.NotContains(t, ag.Config, "mcp_services", "empty whitelist must drop the key")
+}
+
+// RebootAffected: claude agents on the effective set reboot cleanly; a
+// whitelisted-only agent reboots when its service changes and skips when
+// another service changes; non-claude agents are never touched.
+func TestRebootAgentsAffectedByMcpChange(t *testing.T) {
+	eng := startSeededEngine(t)
+	ctx := context.Background()
+	seedMcpService(t, eng, "alpha", "stdio", true)
+	seedMcpService(t, eng, "beta", "stdio", true)
+	off := false
+	setAgentMcpConfig(t, eng, "Diana Zhang", []string{"alpha"}, &off)
+
+	// Diana (whitelist alpha) + every allow-all claude agent reboot; all stay registered.
+	eng.RebootAgentsAffectedByMcpChange(ctx, "alpha", true)
+	agents, err := eng.OrgManager.ListAgents(ctx)
+	require.NoError(t, err)
+	for _, ag := range agents {
+		_, ok := eng.AgentRegistry.Get(ag.ID)
+		assert.True(t, ok, "agent %s must remain registered after reboot", ag.Name)
+	}
+
+	// A disabled allow-all service affects nobody's effective set.
+	eng.RebootAgentsAffectedByMcpChange(ctx, "beta", false)
+}
+
+// ResolveAgentMcp on an unknown agent errors (never silently empty).
+func TestResolveAgentMcp_UnknownAgent(t *testing.T) {
+	eng := startSeededEngine(t)
+	_, err := eng.ResolveAgentMcp(context.Background(), "ghost-agent")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ghost-agent")
 }

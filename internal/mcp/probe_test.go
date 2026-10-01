@@ -63,3 +63,40 @@ func TestProbeHTTPBadURL(t *testing.T) {
 	res := ProbeService(context.Background(), "http", "", nil, nil, "http://127.0.0.1:1/nope", nil)
 	assert.False(t, res.OK)
 }
+
+func TestProbeStdioGarbageResponse(t *testing.T) {
+	// Non-JSON output is skipped until EOF — no crash, clear failure.
+	res := ProbeService(context.Background(), "stdio", "printf", []string{"not-json"}, nil, "", nil)
+	assert.False(t, res.OK)
+	assert.Contains(t, res.Message, "未返回")
+}
+
+func TestProbeStdioJSONRPCError(t *testing.T) {
+	res := ProbeService(context.Background(), "stdio", "printf",
+		[]string{`{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"boom"}}`}, nil, "", nil)
+	assert.False(t, res.OK)
+	assert.Contains(t, res.Message, "boom")
+}
+
+func TestProbeStdioMissingServerInfo(t *testing.T) {
+	res := ProbeService(context.Background(), "stdio", "printf",
+		[]string{`{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}`}, nil, "", nil)
+	assert.False(t, res.OK)
+	assert.Contains(t, res.Message, "serverInfo")
+}
+
+func TestProbeUnknownTransportAndEmptyCommand(t *testing.T) {
+	assert.Contains(t, ProbeService(context.Background(), "grpc", "", nil, nil, "", nil).Message, "未知传输方式")
+	assert.Contains(t, ProbeService(context.Background(), "stdio", "", nil, nil, "", nil).Message, "未配置命令")
+	assert.Contains(t, ProbeService(context.Background(), "http", "", nil, nil, "", nil).Message, "未配置服务地址")
+}
+
+func TestProbeHTTPNoServerInfo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
+	res := ProbeService(context.Background(), "http", "", nil, nil, srv.URL, nil)
+	assert.False(t, res.OK)
+	assert.Contains(t, res.Message, "serverInfo")
+}

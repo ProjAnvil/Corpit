@@ -192,3 +192,29 @@ func TestListAgentsSkillsCount(t *testing.T) {
 		}
 	}
 }
+
+// Error branches: a nil skill registry degrades to 500 rather than panicking
+// (matches the engine-not-initialized defense on every skill route).
+func TestSkillAssemblyNilRegistry(t *testing.T) {
+	env := setupEnv(t)
+	orig := env.eng.SkillRegistry
+	env.eng.SkillRegistry = nil
+	defer func() { env.eng.SkillRegistry = orig }()
+
+	resp, _ := doGetSkill(t, env, "/api/v1/skills")
+	require.Equal(t, 500, resp.StatusCode)
+
+	diana := findAgentIDByName(t, env, "Diana Zhang")
+	resp, _ = doGetSkill(t, env, "/api/v1/agents/"+diana+"/skills")
+	require.Equal(t, 500, resp.StatusCode)
+
+	req, _ := http.NewRequest(http.MethodPost, "/api/v1/agents/"+diana+"/skills/five-whys", nil)
+	r, err := env.app.Test(req)
+	require.NoError(t, err)
+	assert.Equal(t, 500, r.StatusCode)
+
+	req, _ = http.NewRequest(http.MethodDelete, "/api/v1/agents/"+diana+"/skills/five-whys", nil)
+	r, err = env.app.Test(req)
+	require.NoError(t, err)
+	assert.Equal(t, 500, r.StatusCode)
+}

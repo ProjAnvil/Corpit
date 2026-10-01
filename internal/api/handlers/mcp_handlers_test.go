@@ -92,9 +92,8 @@ func TestMcpServiceCRUD(t *testing.T) {
 	assert.Equal(t, "uvx", updated.Command)
 	assert.True(t, updated.EnvConfigured)
 
-	// The merged env must round-trip through the engine resolution.
-	agents := listAgentsRaw(t, env)
-	_ = agents
+	// The merged env must round-trip through the engine resolution
+	// (exercised by TestResolveAgentMcp_Whitelist in the engine package).
 
 	// DELETE → gone.
 	resp, body = mcpReq(t, env, http.MethodDelete, "/api/v1/mcp/services/"+createdID, "")
@@ -178,9 +177,102 @@ func TestMcpSettingsRoundtrip(t *testing.T) {
 	assert.True(t, *settings.AllowAllMCP)
 }
 
-func listAgentsRaw(t *testing.T, env *testEnv) string {
-	t.Helper()
-	resp, body := doGetSkill(t, env, "/api/v1/agents")
-	require.Equal(t, 200, resp.StatusCode)
-	return body
+
+func TestMcpServiceValidationBranches(t *testing.T) {
+	env := setupEnv(t)
+
+	// Missing name/transport → 400.
+	resp, _ := mcpReq(t, env, http.MethodPost, "/api/v1/mcp/services", `{"command":"x"}`)
+	assert.Equal(t, 400, resp.StatusCode)
+
+	// URL with embedded credentials → 400 (use headers instead).
+	resp, _ = mcpReq(t, env, http.MethodPost, "/api/v1/mcp/services",
+		`{"name":"cred-url","transport":"http","url":"https://user:pass@example.com"}`)
+	assert.Equal(t, 400, resp.StatusCode)
+}
+
+func TestMcpServiceUpdateBranches(t *testing.T) {
+	env := setupEnv(t)
+
+	// Unknown id → 404.
+	resp, _ := mcpReq(t, env, http.MethodPatch, "/api/v1/mcp/services/ghost", `{"command":"x"}`)
+	assert.Equal(t, 404, resp.StatusCode)
+
+	// Create two services; rename one onto the other → 409.
+	_, body := mcpReq(t, env, http.MethodPost, "/api/v1/mcp/services",
+		`{"name":"svc-a","transport":"stdio","command":"x"}`)
+	var a mcpServiceDTO
+	require.NoError(t, json.Unmarshal([]byte(body), &a))
+	_, _ = mcpReq(t, env, http.MethodPost, "/api/v1/mcp/services",
+		`{"name":"svc-b","transport":"stdio","command":"y"}`)
+	resp, _ = mcpReq(t, env, http.MethodPatch, "/api/v1/mcp/services/"+a.ID, `{"name":"svc-b"}`)
+	assert.Equal(t, 409, resp.StatusCode)
+
+	// Flip transport to http without a URL → 400.
+	resp, _ = mcpReq(t, env, http.MethodPatch, "/api/v1/mcp/services/"+a.ID, `{"transport":"http"}`)
+	assert.Equal(t, 400, resp.StatusCode)
+
+	// Headers merge + remove_headers round-trip.
+	resp, body = mcpReq(t, env, http.MethodPatch, "/api/v1/mcp/services/"+a.ID,
+		`{"headers":{"A":"1","B":"2"}}`)
+	require.Equal(t, 200, resp.StatusCode, body)
+	var updated mcpServiceDTO
+	require.NoError(t, json.Unmarshal([]byte(body), &updated))
+	assert.True(t, updated.HeadersConfigured)
+
+	resp, body = mcpReq(t, env, http.MethodPatch, "/api/v1/mcp/services/"+a.ID,
+		`{"headers":{"C":"3"},"remove_headers":["A"]}`)
+	require.Equal(t, 200, resp.StatusCode, body)
+	require.NoError(t, json.Unmarshal([]byte(body), &updated))
+	assert.True(t, updated.HeadersConfigured, "B+C remain configured")
+
+	// Dropping every header clears the configured flag.
+	resp, body = mcpReq(t, env, http.MethodPatch, "/api/v1/mcp/services/"+a.ID,
+		`{"remove_headers":["B","C"]}`)
+	require.Equal(t, 200, resp.StatusCode, body)
+	require.NoError(t, json.Unmarshal([]byte(body), &updated))
+	assert.False(t, updated.HeadersConfigured)
+}
+
+func TestMcpServiceErrorBranches(t *testing.T) {
+	env := setupEnv(t)
+
+	// DELETE unknown → 404; TEST unknown → 404.
+	resp, _ := mcpReq(t, env, http.MethodDelete, "/api/v1/mcp/services/ghost", "")
+	assert.Equal(t, 404, resp.StatusCode)
+	resp, _ = mcpReq(t, env, http.MethodPost, "/api/v1/mcp/services/ghost/test", "")
+	assert.Equal(t, 404, resp.StatusCode)
+
+	// Repo failure surfaces as 500 (list).
+	_, err := env.db.Exec("DROP TABLE mcp_services")
+	require.NoError(t, err)
+	resp, _ = mcpReq(t, env, http.MethodGet, "/api/v1/mcp/services", "")
+	assert.Equal(t, 500, resp.StatusCode)
+}
+
+// Write-path failure branches: a dropped table turns every mutation into a
+// clean 500 instead of a panic (established DROP TABLE pattern).
+func TestMcpServiceWriteFailures500(t *testing.T) {
+	env := setupEnv(t)
+
+	_, body := mcpReq(t, env, http.MethodPost, "/api/v1/mcp/services",
+		`{"name":"svc-x","transport":"stdio","command":"x"}`)
+	var created mcpServiceDTO
+	require.NoError(t, json.Unmarshal([]byte(body), &created))
+
+	_, err := env.db.Exec("DROP TABLE mcp_services")
+	require.NoError(t, err)
+
+	resp, _ := mcpReq(t, env, http.MethodPost, "/api/v1/mcp/services",
+		`{"name":"svc-y","transport":"stdio","command":"y"}`)
+	assert.Equal(t, 500, resp.StatusCode)
+
+	resp, _ = mcpReq(t, env, http.MethodPatch, "/api/v1/mcp/services/"+created.ID, `{"command":"z"}`)
+	assert.Equal(t, 500, resp.StatusCode)
+
+	resp, _ = mcpReq(t, env, http.MethodDelete, "/api/v1/mcp/services/"+created.ID, "")
+	assert.Equal(t, 500, resp.StatusCode)
+
+	resp, _ = mcpReq(t, env, http.MethodPost, "/api/v1/mcp/services/"+created.ID+"/test", "")
+	assert.Equal(t, 500, resp.StatusCode)
 }

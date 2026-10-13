@@ -35,6 +35,12 @@ frontend:
   # 开发环境使用 Vite dev server 地址，生产环境使用后端实际地址
   api_url: "http://localhost:5173"
 
+# ─── 功能开关 ─────────────────────────────────────────────
+features:
+  # 混合记忆检索（DSN_42 W3）：LadyM 向量召回 × SQLite FTS5 关键词的 RRF 融合
+  # （默认关闭，开启后 corpit_search_memory 等检索路径走混合排序）
+  # hybrid_memory_search: false
+
 # ─── 社交图谱配置（DSN_41，Vectra 内存图引擎） ────────────────
 social:
   # 每日衰减 λ：无交互的关系边权重按 e^(-λ) 逐日回落（默认 0.02）

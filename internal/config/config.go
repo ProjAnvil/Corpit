@@ -48,6 +48,12 @@ type FeaturesConfig struct {
 	// builder (DSN_36 §1.5, step 1.5).
 	ContextBudgetTotal int `mapstructure:"context_budget_total"`
 
+	// HybridMemorySearch enables RRF hybrid memory retrieval (DSN_42 W3):
+	// the LadyM vector leg fused with the SQLite FTS5 keyword leg. Defaults
+	// to false — the legacy vector-only Search behaviour is preserved unless
+	// explicitly opted in.
+	HybridMemorySearch bool `mapstructure:"hybrid_memory_search"`
+
 	// ContextMemoryEnabled gates the per-turn MemorySelector injection
 	// (DSN_36 §6.2 step 2.4). When true, getOrCreateContextAssembler
 	// wires a memorySelectorImpl into the ContextAssembler so that

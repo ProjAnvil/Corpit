@@ -58,6 +58,10 @@ type Manager struct {
 	repo   *repository.MemoryRepo
 	db     *sql.DB
 	mu     sync.RWMutex
+	// hybridSearch, when enabled (features.hybrid_memory_search, DSN_42 W3),
+	// routes query-bearing Search calls through the RRF ensemble of the
+	// LadyM vector leg and the SQLite FTS5 keyword leg.
+	hybridSearch bool
 }
 
 // NewManager creates a memory manager whose engine is not yet initialized.
@@ -70,12 +74,24 @@ type Manager struct {
 //
 // Engine-agnostic methods (ListByOwner / Reflect / SyncToFile) work without
 // an engine because they read the authoritative SQLite layer directly.
-func NewManager(db *sql.DB) *Manager {
-	return &Manager{
+func NewManager(db *sql.DB, opts ...ManagerOption) *Manager {
+	m := &Manager{
 		engine: nil,
 		repo:   repository.NewMemoryRepo(db),
 		db:     db,
 	}
+	for _, o := range opts {
+		o(m)
+	}
+	return m
+}
+
+// ManagerOption customizes Manager construction.
+type ManagerOption func(*Manager)
+
+// WithHybridSearch enables the RRF hybrid retrieval path (DSN_42 W3).
+func WithHybridSearch(enabled bool) ManagerOption {
+	return func(m *Manager) { m.hybridSearch = enabled }
 }
 
 // NewManagerWithEngine creates a memory manager backed by the given engine.
@@ -83,12 +99,16 @@ func NewManager(db *sql.DB) *Manager {
 // takes ownership of the engine for the purposes of Close (the caller should
 // not close it independently), but does NOT take ownership of db (the db
 // handle is shared with the Engine layer and closed separately).
-func NewManagerWithEngine(engine MemoryEngine, db *sql.DB) *Manager {
-	return &Manager{
+func NewManagerWithEngine(engine MemoryEngine, db *sql.DB, opts ...ManagerOption) *Manager {
+	m := &Manager{
 		engine: engine,
 		repo:   repository.NewMemoryRepo(db),
 		db:     db,
 	}
+	for _, o := range opts {
+		o(m)
+	}
+	return m
 }
 
 // StoreResult is the return value of a Store operation.
@@ -146,9 +166,22 @@ func (m *Manager) Search(ctx context.Context, ownerID, scope, query string, limi
 		limit = 10
 	}
 
-	results, err := m.engine.Search(ctx, ownerID, scope, query, limit)
-	if err != nil {
-		return nil, fmt.Errorf("search memories: %w", err)
+	var results []SearchResult
+	if m.hybridSearch && query != "" {
+		// DSN_42 W3: RRF fusion of the vector leg and the FTS5 keyword leg.
+		// The legs read m.engine / m.repo directly (not this method), so no
+		// re-entrant locking is involved.
+		var err error
+		results, err = m.runHybridSearch(ctx, ownerID, scope, query, limit)
+		if err != nil {
+			return nil, fmt.Errorf("search memories: %w", err)
+		}
+	} else {
+		var err error
+		results, err = m.engine.Search(ctx, ownerID, scope, query, limit)
+		if err != nil {
+			return nil, fmt.Errorf("search memories: %w", err)
+		}
 	}
 
 	if results == nil {

@@ -184,4 +184,6 @@ var mcAllToolNames = []string{
 	// skill
 	"corpit_skills_list", "corpit_skill_view", "corpit_grant_skill",
 	"corpit_promote_skill",
+	// web (DSN_42 W3)
+	"corpit_read_url",
 }

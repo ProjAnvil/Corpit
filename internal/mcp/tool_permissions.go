@@ -39,6 +39,10 @@ var toolPermissionMap = map[string]toolPermission{
 	"corpit_store_memory":  {Resource: engine.ResourceMemory, Action: engine.ActionCreate},
 	"corpit_search_memory": {Resource: engine.ResourceMemory, Action: engine.ActionRead},
 	"corpit_recall_memory": {Resource: engine.ResourceMemory, Action: engine.ActionRead},
+
+	// Web tools (DSN_42 W3): external reads are gated as file-read class —
+	// the nearest existing semantic for "fetch a document from outside".
+	"corpit_read_url": {Resource: engine.ResourceFile, Action: engine.ActionRead},
 }
 
 // checkToolPermission checks whether the agent is allowed to call the given tool.

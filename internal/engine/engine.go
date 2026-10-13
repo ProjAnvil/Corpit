@@ -227,6 +227,12 @@ type Engine struct {
 // globalDB is the shared database for corps registry, templates, and provider configs.
 // corpDB is the per-corp database for agents, memories, tasks, etc.
 // For backward compatibility (tests), pass the same *sql.DB for both.
+// hybridMemorySearchOption threads the features flag into the memory
+// manager (DSN_42 W3); nil configs (some test harnesses) keep it off.
+func hybridMemorySearchOption(cfg *config.Config) memory.ManagerOption {
+	return memory.WithHybridSearch(cfg != nil && cfg.Features.HybridMemorySearch)
+}
+
 func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 	eventBus := NewEventBus()
 	roomRepo := repository.NewRoomRepo(corpDB)
@@ -246,7 +252,7 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		Config:               cfg,
 		DB:                   corpDB,
 		GlobalDB:             globalDB,
-		MemoryManager:        memory.NewManager(corpDB),
+		MemoryManager: memory.NewManager(corpDB, hybridMemorySearchOption(cfg)),
 		DecayManager:         memory.NewDecayManager(corpDB, memory.DefaultDecayConfig()),
 		WorkspaceManager:     NewWorkspaceManager(config.CorpsDir()),
 		AgentRegistry:        NewAgentRegistry(),

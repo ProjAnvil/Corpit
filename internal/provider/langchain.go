@@ -341,6 +341,13 @@ func newLangChainAgent(chatModel language.ChatModel, tools []ToolDefinition, opt
 	if opts != nil && opts.MaxTurns > 0 {
 		agentOpts = append(agentOpts, agents.WithAgentRecursionLimit(opts.MaxTurns))
 	}
+	// DSN_42 W4: intra-query history compression for long tool loops,
+	// carrying the v0.11 overflow recovery; and the optional
+	// parallel_tool_calls kill switch (nil = leave provider defaults).
+	agentOpts = append(agentOpts, agents.WithAgentMiddleware(newCorpitSummarizationMiddleware(chatModel)))
+	if opts != nil && opts.DisableParallelToolCalls != nil && *opts.DisableParallelToolCalls {
+		agentOpts = append(agentOpts, agents.WithAgentMiddleware(disableParallelToolCallsMiddleware{}))
+	}
 
 	agent, err := agents.CreateAgent(chatModel, convTools, agentOpts...)
 	if err != nil {

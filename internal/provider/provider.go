@@ -62,15 +62,21 @@ type QueryOptions struct {
 	WorkingDir              string
 	AllowedTools            []string
 	Temperature             float64
-	ToolMode                string          // "restricted" (default) or "open"
-	DisabledBuiltinTools    []string        // built-in tools to exclude in restricted mode
-	DisallowedWritePatterns []string        // glob patterns for directories the agent cannot write to
-	AddDirs                 []string        // additional directories the agent can access beyond CWD
-	APIKey                  string          // runtime-decrypted API key, takes priority over env vars
-	BaseURL                 string          // custom API endpoint (e.g. for proxies)
-	Partner                 string          // langchain-only: which partner backend ("anthropic" / "openai" / "ollama"); ignored by other providers
-	PermissionMode          string          // "default" or "supervised"
-	MCPServers              []MCPServerSpec // external MCP services assembled onto the agent (DSN_40; claude provider only)
+	ToolMode                string   // "restricted" (default) or "open"
+	DisabledBuiltinTools    []string // built-in tools to exclude in restricted mode
+	DisallowedWritePatterns []string // glob patterns for directories the agent cannot write to
+	AddDirs                 []string // additional directories the agent can access beyond CWD
+	APIKey                  string   // runtime-decrypted API key, takes priority over env vars
+	BaseURL                 string   // custom API endpoint (e.g. for proxies)
+	Partner                 string   // langchain-only: which partner backend ("anthropic" / "openai" / "ollama"); ignored by other providers
+	PermissionMode          string   // "default" or "supervised"
+	// DisableParallelToolCalls, when non-nil and true, forces the model to
+	// invoke tools one at a time (langchain agents via a WrapModelCall
+	// settings override; claude ignores it — the CLI drives its own tool
+	// loop). nil leaves the provider default untouched (DSN_42 W4).
+	DisableParallelToolCalls *bool
+
+	MCPServers []MCPServerSpec // external MCP services assembled onto the agent (DSN_40 → claude; langchain since DSN_42 W1)
 
 	// OnRetry, if non-nil, is invoked by the provider before each retry
 	// backoff and once on final exhaustion. See RetryCallback for the full

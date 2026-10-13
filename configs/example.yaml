@@ -51,3 +51,11 @@ social:
   # persist_debounce: 3s
   # 兜底周期落盘：脏图的强制刷盘周期（默认 60s）
   # persist_interval: 60s
+
+# ─── LangSmith 追踪（可选，DSN_42 W4） ──────────────────────
+# langchain provider 内置 LangSmith tracer：设置以下环境变量即激活
+# （未设置时完全静默，不影响运行）：
+#   LANGSMITH_TRACING=true
+#   LANGSMITH_API_KEY=lsxx__...
+#   LANGCHAIN_ENDPOINT=https://api.smith.langchain.com   # 可选，默认官方端点
+#   LANGCHAIN_PROJECT=corpit                              # 可选，项目名

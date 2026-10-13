@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/projanvil/langchain-golang/core/language"
+	coretools "github.com/projanvil/langchain-golang/core/tools"
 	"github.com/projanvil/langchain-golang/core/lcerrors"
 	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/core/modelconfig"
@@ -182,6 +183,12 @@ type LangChainProvider struct {
 	tools     []ToolDefinition
 	opts      *QueryOptions
 
+	// mcpSource holds the external MCP server connections (DSN_42 W1).
+	// Eagerly built at construction — opts.MCPServers is final by then —
+	// and torn down in Close; agent rebuilds per query reuse the cached
+	// tools (they are immutable and reference the long-lived clients).
+	mcpSource *mcpToolSource
+
 	// replyGraphOnce/replyGraph lazily build the fixed decide→answer
 	// langgraph graph backing the ReplyDecider implementation. Built once
 	// because compilation is pure validation; the compiled graph is stateless
@@ -208,11 +215,20 @@ func NewLangChainProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvide
 		return nil, err
 	}
 
-	return &LangChainProvider{
+	p := &LangChainProvider{
 		chatModel: chatModel,
 		tools:     tools,
 		opts:      opts,
-	}, nil
+	}
+	// DSN_42 W1: connect external MCP services eagerly so a broken server
+	// surfaces at boot (as a warning) instead of mid-conversation. Failure
+	// degrades to zero external tools — the builtin toolset is unaffected.
+	if len(opts.MCPServers) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), mcpConnectTimeout*time.Duration(len(opts.MCPServers)))
+		defer cancel()
+		p.mcpSource = buildMCPToolSource(ctx, opts.MCPServers, builtinToolNames(tools), slog.Default())
+	}
+	return p, nil
 }
 
 // buildPartnerChatModel selects the partner ChatModel implementation and
@@ -265,9 +281,14 @@ func (p *LangChainProvider) Name() string { return "langchain" }
 // SupportsTools reports whether the provider can dispatch tool calls.
 func (p *LangChainProvider) SupportsTools() bool { return true }
 
-// Close releases provider resources. langchain-golang's ChatModels hold no
-// goroutines or file handles that require explicit teardown.
-func (p *LangChainProvider) Close() error { return nil }
+// Close releases provider resources: the partner ChatModels hold no
+// goroutines or file handles, but external MCP connections (DSN_42 W1)
+// own stdio child processes and HTTP sessions that must be torn down —
+// the engine calls this on every agent exit path (reboot / fire /
+// shutdown).
+func (p *LangChainProvider) Close() error {
+	return p.mcpSource.Close()
+}
 
 // Ping performs a lightweight connectivity check by sending a trivial message
 // to the underlying partner ChatModel. Credentials/baseURL errors surface here.
@@ -286,22 +307,32 @@ func (p *LangChainProvider) Ping(ctx context.Context) error {
 	return nil
 }
 
+// mcpTools returns the external MCP tool slice (nil when none connected).
+func (p *LangChainProvider) mcpTools() []coretools.Tool {
+	if p.mcpSource == nil {
+		return nil
+	}
+	return p.mcpSource.tools
+}
+
 // buildAgent constructs the langchain agent with the current tools/options.
 func (p *LangChainProvider) buildAgent() (*agents.Agent, error) {
-	return newLangChainAgent(p.chatModel, p.tools, p.opts)
+	return newLangChainAgent(p.chatModel, p.tools, p.opts, p.mcpTools())
 }
 
 // newLangChainAgent constructs a tools-enabled langchain agent from the given
 // model/tools/options. Tools are converted from Corpit ToolDefinitions; the
 // SystemPrompt and recursion limit (MaxTurns) are wired through CreateAgent
-// options. Shared by LangChainProvider.buildAgent (regular answer path) and
-// the LangChainReplyGraph answer node (decide→answer graph) so both produce
-// identically-configured agents.
-func newLangChainAgent(chatModel language.ChatModel, tools []ToolDefinition, opts *QueryOptions) (*agents.Agent, error) {
+// options. mcpTools carries already-converted external MCP tools (DSN_42 W1),
+// appended after the builtins. Shared by LangChainProvider.buildAgent
+// (regular answer path) and the LangChainReplyGraph answer node
+// (decide→answer graph) so both produce identically-configured agents.
+func newLangChainAgent(chatModel language.ChatModel, tools []ToolDefinition, opts *QueryOptions, mcpTools []coretools.Tool) (*agents.Agent, error) {
 	convTools, err := convertTools(tools)
 	if err != nil {
 		return nil, fmt.Errorf("langchain build agent: %w", err)
 	}
+	convTools = append(convTools, mcpTools...)
 
 	var agentOpts []agents.AgentOption
 	if opts != nil && opts.SystemPrompt != "" {
@@ -324,7 +355,7 @@ func newLangChainAgent(chatModel language.ChatModel, tools []ToolDefinition, opt
 // returned decision, so the full graph's answer node is not exercised here.
 func (p *LangChainProvider) DecideReply(ctx context.Context, dc *DecideContext) (*ReplyDecision, error) {
 	p.replyGraphOnce.Do(func() {
-		p.replyGraph = NewLangChainReplyGraph(p.chatModel, p.tools, p.opts)
+		p.replyGraph = NewLangChainReplyGraph(p.chatModel, p.tools, p.opts, p.mcpTools())
 	})
 	return p.replyGraph.DecideReply(ctx, dc)
 }

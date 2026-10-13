@@ -45,10 +45,12 @@ const allowAll = ref(true)
 const settingsLoading = ref(false)
 const settingsError = ref('')
 
-// Non-claude engines cannot mount external MCP (DSN_40 §3 non-goal).
-const providerBlocked = computed(() => selectedAgent.value?.provider !== undefined && selectedAgent.value.provider !== 'claude')
+// Engines that mount external MCP: claude (vendored SDK) and langchain
+// (partners/mcp adapter, DSN_42 W1). Others cannot mount.
+const mcpCapableProvider = (provider?: string) => provider === 'claude' || provider === 'langchain'
+const providerBlocked = computed(() => selectedAgent.value?.provider !== undefined && !mcpCapableProvider(selectedAgent.value.provider))
 const lockedIds = computed(() =>
-  agents.value.filter((a) => a.provider && a.provider !== 'claude').map((a) => a.id),
+  agents.value.filter((a) => a.provider && !mcpCapableProvider(a.provider)).map((a) => a.id),
 )
 
 const serviceByName = computed(() => {

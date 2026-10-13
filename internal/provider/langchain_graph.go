@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/projanvil/langchain-golang/core/language"
+	coretools "github.com/projanvil/langchain-golang/core/tools"
 	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/langgraph/graph"
 	"github.com/projanvil/langchain-golang/langgraph/runtime"
@@ -59,6 +60,7 @@ type LangChainReplyGraph struct {
 	chatModel language.ChatModel
 	tools     []ToolDefinition
 	opts      *QueryOptions
+	mcpTools  []coretools.Tool // external MCP tools (DSN_42 W1), nil-safe
 
 	compileOnce sync.Once
 	compiled    *graph.CompiledGraph
@@ -69,8 +71,8 @@ type LangChainReplyGraph struct {
 // the first Run call so construction never fails; a compile error surfaces
 // once from Run and is cached (the graph shape is static, so retrying a
 // failed compile cannot succeed).
-func NewLangChainReplyGraph(chatModel language.ChatModel, tools []ToolDefinition, opts *QueryOptions) *LangChainReplyGraph {
-	return &LangChainReplyGraph{chatModel: chatModel, tools: tools, opts: opts}
+func NewLangChainReplyGraph(chatModel language.ChatModel, tools []ToolDefinition, opts *QueryOptions, mcpTools []coretools.Tool) *LangChainReplyGraph {
+	return &LangChainReplyGraph{chatModel: chatModel, tools: tools, opts: opts, mcpTools: mcpTools}
 }
 
 // compiledGraph returns the lazily-compiled graph.
@@ -120,7 +122,7 @@ func (g *LangChainReplyGraph) decideNode(rt runtime.Runtime, state map[string]an
 // propagate to the graph caller.
 func (g *LangChainReplyGraph) answerNode(rt runtime.Runtime, state map[string]any) (any, error) {
 	prompt, _ := state[stateKeyAnswerPrompt].(string)
-	agent, err := newLangChainAgent(g.chatModel, g.tools, g.opts)
+	agent, err := newLangChainAgent(g.chatModel, g.tools, g.opts, g.mcpTools)
 	if err != nil {
 		return nil, err
 	}

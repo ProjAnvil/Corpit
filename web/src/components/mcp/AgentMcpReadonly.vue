@@ -20,7 +20,7 @@ const whitelist = ref<string[]>([])
 const loading = ref(false)
 const error = ref('')
 
-const providerBlocked = computed(() => !!props.provider && props.provider !== 'claude')
+const providerBlocked = computed(() => !!props.provider && props.provider !== 'claude' && props.provider !== 'langchain')
 const assignedChips = computed(() => {
   if (allowAll.value) return services.value.filter((s) => s.enabled)
   return whitelist.value

@@ -32,6 +32,7 @@ const testMock = vi.mocked(testMcpService)
 const agents: Agent[] = [
   { id: 'a1', name: 'Diana Zhang', role: '产品经理', level: 'Manager', dept_id: 'd', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
   { id: 'a2', name: 'Eve Lang', role: '工程师', level: 'IC', dept_id: 'd', provider: 'langchain', model: 'x', status: 'idle', created_at: '2026-01-01' },
+  { id: 'a3', name: 'Frank OpenAI', role: '研究员', level: 'IC', dept_id: 'd', provider: 'openai', model: 'y', status: 'idle', created_at: '2026-01-01' },
 ]
 
 const services: McpService[] = [
@@ -75,11 +76,12 @@ beforeEach(() => {
 })
 
 describe('McpBench', () => {
-  it('三栏渲染：成员（非 claude 行带 Lock）、allow_all 开关条、服务卡 transport badge', async () => {
+  it('三栏渲染：成员（无 MCP 引擎行带 Lock；langchain 已解锁）、allow_all 开关条、服务卡 transport badge', async () => {
     const w = await mountBench()
 
     expect(w.find('[data-agent-item="Diana Zhang"]').exists()).toBe(true)
-    expect(w.find('[data-agent-item="Eve Lang"]').find('svg').exists()).toBe(true)
+    // DSN_42 W1: langchain mounts external MCP now — no lock on Eve Lang.
+    expect(w.find('[data-agent-item="Eve Lang"]').find('svg').exists()).toBe(false)
 
     const assign = w.find('[data-testid="mcp-assign-panel"]')
     expect(assign.find('[data-testid="mcp-allow-all-toggle"]').exists()).toBe(true)
@@ -137,13 +139,13 @@ describe('McpBench', () => {
     expect(updateSettingsMock).toHaveBeenCalledWith('a1', expect.objectContaining({ allow_all_mcp: true }))
   })
 
-  it('非 claude agent：banner + 开关禁用 + 装配入口禁用', async () => {
+  it('无 MCP 引擎 agent（openai）：banner + 开关禁用 + 装配入口禁用', async () => {
     const w = await mountBench()
-    await w.find('[data-agent-item="Eve Lang"]').trigger('click')
+    await w.find('[data-agent-item="Frank OpenAI"]').trigger('click')
     await flushPromises()
 
     const assign = w.find('[data-testid="mcp-assign-panel"]')
-    expect(assign.text()).toContain('langchain')
+    expect(assign.text()).toContain('openai')
     expect(assign.find('[data-testid="mcp-allow-all-toggle"]').attributes('disabled')).toBeDefined()
     expect(w.find('[data-mcp-card="hub"]').find('.text-base-content\\/25').exists()).toBe(true)
   })

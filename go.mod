@@ -8,6 +8,7 @@ require (
 	github.com/anthropics/anthropic-sdk-go v1.80.0
 	github.com/gofiber/fiber/v3 v3.6.0
 	github.com/google/uuid v1.6.0
+	github.com/mark3labs/mcp-go v1.1.0
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/openai/openai-go/v3 v3.77.0
 	github.com/philippgille/chromem-go v0.7.0
@@ -81,6 +82,7 @@ require (
 	github.com/sagikazarmark/locafero v0.12.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	github.com/samber/slog-common v0.22.0 // indirect
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/spf13/afero v1.15.0 // indirect

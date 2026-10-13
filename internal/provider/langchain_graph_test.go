@@ -40,7 +40,7 @@ func TestLangChainReplyGraph_DecideReply_Reply(t *testing.T) {
 	model := &fakeChatModel{responses: []messages.Message{
 		messages.AI(`{"thinking":"与我的专业相关","action":"REPLY","reason":"架构问题"}`),
 	}}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, err := g.DecideReply(context.Background(), testDecideContext())
 	require.NoError(t, err)
@@ -56,7 +56,7 @@ func TestLangChainReplyGraph_DecideReply_Silence(t *testing.T) {
 	model := &fakeChatModel{responses: []messages.Message{
 		messages.AI(`{"thinking":"话题已讨论完","action":"SILENCE","reason":"没有新内容可补充"}`),
 	}}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, err := g.DecideReply(context.Background(), testDecideContext())
 	require.NoError(t, err)
@@ -72,7 +72,7 @@ func TestLangChainReplyGraph_DecideReply_MarkdownWrapped(t *testing.T) {
 	model := &fakeChatModel{responses: []messages.Message{
 		messages.AI("好的，我的判断是：\n```json\n" + `{"thinking":"t","action":"REPLY","reason":"r"}` + "\n```"),
 	}}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, err := g.DecideReply(context.Background(), testDecideContext())
 	require.NoError(t, err)
@@ -88,7 +88,7 @@ func TestLangChainReplyGraph_DecideReply_GarbageDegradesToSilence(t *testing.T) 
 	model := &fakeChatModel{responses: []messages.Message{
 		messages.AI("I have no idea how to format JSON, sorry {broken"),
 	}}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, err := g.DecideReply(context.Background(), testDecideContext())
 	require.NoError(t, err)
@@ -104,7 +104,7 @@ func TestLangChainReplyGraph_DecideReply_LLMWErrorDegradesToSilence(t *testing.T
 	t.Parallel()
 	// No responses configured → fakeChatModel.Invoke returns an error.
 	model := &fakeChatModel{}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, err := g.DecideReply(context.Background(), testDecideContext())
 	require.NoError(t, err)
@@ -120,7 +120,7 @@ func TestLangChainReplyGraph_Run_SilenceSkipsAnswer(t *testing.T) {
 	model := &fakeChatModel{responses: []messages.Message{
 		messages.AI(`{"thinking":"t","action":"SILENCE","reason":"r"}`),
 	}}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, answer, err := g.Run(context.Background(), testDecideContext(), "answer prompt")
 	require.NoError(t, err)
@@ -138,7 +138,7 @@ func TestLangChainReplyGraph_Run_ReplyProducesAnswer(t *testing.T) {
 		messages.AI(`{"thinking":"t","action":"REPLY","reason":"r"}`),
 		messages.AI("建议按业务边界拆分服务"),
 	}}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, answer, err := g.Run(context.Background(), testDecideContext(), "answer prompt")
 	require.NoError(t, err)
@@ -191,7 +191,7 @@ func TestLangChainReplyGraph_DecideReply_NilContext(t *testing.T) {
 	model := &fakeChatModel{responses: []messages.Message{
 		messages.AI(`{"thinking":"t","action":"SILENCE","reason":"r"}`),
 	}}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, err := g.DecideReply(context.Background(), nil)
 	require.NoError(t, err)
@@ -206,7 +206,7 @@ func TestLangChainReplyGraph_Run_NilDecideContext(t *testing.T) {
 	model := &fakeChatModel{responses: []messages.Message{
 		messages.AI(`{"thinking":"t","action":"SILENCE","reason":"r"}`),
 	}}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, answer, err := g.Run(context.Background(), nil, "answer prompt")
 	require.NoError(t, err)
@@ -224,7 +224,7 @@ func TestLangChainReplyGraph_Run_AnswerInvokeError(t *testing.T) {
 	model := &fakeChatModel{responses: []messages.Message{
 		messages.AI(`{"thinking":"t","action":"REPLY","reason":"r"}`),
 	}}
-	g := NewLangChainReplyGraph(model, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, nil, &QueryOptions{}, nil)
 
 	dec, answer, err := g.Run(context.Background(), testDecideContext(), "answer prompt")
 	require.Error(t, err)
@@ -244,7 +244,7 @@ func TestLangChainReplyGraph_Run_AnswerAgentBuildError(t *testing.T) {
 	}}
 	// A tool with an empty name fails convertTools inside newLangChainAgent.
 	tools := []ToolDefinition{{Name: "", Handler: nil}}
-	g := NewLangChainReplyGraph(model, tools, &QueryOptions{})
+	g := NewLangChainReplyGraph(model, tools, &QueryOptions{}, nil)
 
 	dec, answer, err := g.Run(context.Background(), testDecideContext(), "answer prompt")
 	require.Error(t, err)
@@ -259,7 +259,7 @@ func TestLangChainReplyGraph_Run_AnswerAgentBuildError(t *testing.T) {
 // state the graph would be in had Compile() failed on first use.
 func TestLangChainReplyGraph_Run_CompileError(t *testing.T) {
 	t.Parallel()
-	g := NewLangChainReplyGraph(&fakeChatModel{}, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(&fakeChatModel{}, nil, &QueryOptions{}, nil)
 	g.compileOnce.Do(func() {
 		g.compileErr = errors.New("injected compile failure")
 	})
@@ -292,7 +292,7 @@ func TestLangChainReplyGraph_Run_MissingDecisionDegradesToSilence(t *testing.T) 
 	compiled, err := sg.Compile()
 	require.NoError(t, err)
 
-	g := NewLangChainReplyGraph(&fakeChatModel{}, nil, &QueryOptions{})
+	g := NewLangChainReplyGraph(&fakeChatModel{}, nil, &QueryOptions{}, nil)
 	g.compileOnce.Do(func() {
 		g.compiled = compiled
 	})
@@ -463,21 +463,21 @@ func TestNewLangChainAgent_OptionsAndErrors(t *testing.T) {
 		agent, err := newLangChainAgent(&fakeChatModel{}, nil, &QueryOptions{
 			SystemPrompt: "you are terse",
 			MaxTurns:     3,
-		})
+		}, nil)
 		require.NoError(t, err)
 		require.NotNil(t, agent)
 	})
 
 	t.Run("nil options tolerated", func(t *testing.T) {
 		t.Parallel()
-		agent, err := newLangChainAgent(&fakeChatModel{}, nil, nil)
+		agent, err := newLangChainAgent(&fakeChatModel{}, nil, nil, nil)
 		require.NoError(t, err)
 		require.NotNil(t, agent)
 	})
 
 	t.Run("invalid tool definition fails conversion", func(t *testing.T) {
 		t.Parallel()
-		_, err := newLangChainAgent(&fakeChatModel{}, []ToolDefinition{{Name: ""}}, nil)
+		_, err := newLangChainAgent(&fakeChatModel{}, []ToolDefinition{{Name: ""}}, nil, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "langchain build agent")
 		assert.Contains(t, err.Error(), "tool name is required")
@@ -485,7 +485,7 @@ func TestNewLangChainAgent_OptionsAndErrors(t *testing.T) {
 
 	t.Run("nil model fails CreateAgent", func(t *testing.T) {
 		t.Parallel()
-		_, err := newLangChainAgent(nil, nil, nil)
+		_, err := newLangChainAgent(nil, nil, nil, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "langchain create agent")
 	})

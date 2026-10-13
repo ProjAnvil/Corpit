@@ -1026,6 +1026,20 @@ func (e *Engine) Stop() error {
 	for _, rt := range e.AgentRegistry.List() {
 		rt.SetStatus(agent.StatusOffline)
 	}
+	// DSN_42 W1: close every agent's provider so external MCP connections
+	// (stdio children, HTTP sessions) are reaped on engine shutdown. Agents
+	// intentionally stay registered — Stop→Start must keep working — so the
+	// runtimes remain reachable via the registry.
+	for _, rt := range e.AgentRegistry.List() {
+		if rt == nil || !rt.HasProvider() {
+			continue
+		}
+		if prov := rt.GetProvider(); prov != nil {
+			if err := prov.Close(); err != nil {
+				e.logger.Warn("close provider on engine stop", "error", err)
+			}
+		}
+	}
 	e.status.Store(EngineStatusStopped)
 	// Close corp log files
 	if e.logFile != nil {
@@ -1658,9 +1672,34 @@ func (e *Engine) FireAndShutdown(ctx context.Context, agentID string) error {
 		return fmt.Errorf("fire agent: %w", err)
 	}
 
+	// DSN_42 W1: close the provider before unregistering so external MCP
+	// stdio children and HTTP sessions owned by langchain providers are
+	// reaped on every agent exit path.
+	e.closeAgentProvider(agentID)
+
 	// Remove from registry
 	e.AgentRegistry.Unregister(agentID)
 	return nil
+}
+
+// closeAgentProvider closes the agent's AI provider (if present) before an
+// exit path (fire/reboot/shutdown). All current providers have no-op or
+// idempotent Close implementations; langchain's closes external MCP
+// connections (DSN_42 W1). Must run BEFORE Unregister — afterwards the
+// runtime is no longer retrievable.
+func (e *Engine) closeAgentProvider(agentID string) {
+	rt, ok := e.AgentRegistry.Get(agentID)
+	if !ok {
+		return
+	}
+	if rt == nil || !rt.HasProvider() {
+		return
+	}
+	if prov := rt.GetProvider(); prov != nil {
+		if err := prov.Close(); err != nil {
+			e.logger.Warn("close provider on agent exit", "agent", agentID, "error", err)
+		}
+	}
 }
 
 // RebootAgent tears down and re-boots an agent runtime so that config changes
@@ -1671,6 +1710,7 @@ func (e *Engine) RebootAgent(ctx context.Context, agentID string) error {
 	if err != nil {
 		return fmt.Errorf("get agent for reboot: %w", err)
 	}
+	e.closeAgentProvider(agentID)
 	if err := e.AgentRegistry.Unregister(agentID); err != nil {
 		e.logger.Warn("unregister before reboot", "agent", agentID, "error", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/projanvil/langchain-golang/core/language"
+	"github.com/projanvil/langchain-golang/core/lcerrors"
 	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/core/modelconfig"
 	"github.com/projanvil/langchain-golang/langchain/agents"
@@ -57,19 +58,23 @@ var langchainRetryBackoffScale = 1.0
 
 // isRetryableLangChainError classifies a langchain-golang error as retryable
 // (DSN_30 §4.4.1). LangChain partner errors are wrapped langchain-golang
-// errors; the underlying HTTP status is often only available in the error
-// string (partners do not expose typed HTTP errors), while graph-executor
-// failures are typed (GraphRecursionError, v0.6.0).
+// errors; since langchain-golang v0.10 partners classify every HTTP and
+// transport failure through core/lcerrors (ProviderError + sentinels), the
+// former string blacklist is replaced by typed errors.Is checks, while the
+// graph-executor failures remain typed (GraphRecursionError).
 //
 // Policy:
 //   - nil → false
 //   - context.Canceled / DeadlineExceeded → false (caller gave up)
-//   - typed *types.GraphRecursionError (v0.6.0) → false (deterministic for a
+//   - typed *types.GraphRecursionError → false (deterministic for a
 //     given graph+input; retrying with the same limit cannot succeed)
-//   - error string contains definitive non-retryable signals → false
-//     (partners still surface HTTP failures as strings only)
-//   - everything else → true (conservative; matches Claude's stance that
-//     "retry unless we can definitively classify as non-transient")
+//   - lcerrors auth / permission / invalid-request / not-found /
+//     context-overflow → false (caller-side mistakes retries cannot fix)
+//   - "empty response" business sentinel → false (deterministic config
+//     error: partner returned 200 OK with no usable text)
+//   - rate-limit / server / connection / timeout → true
+//   - unclassified → true (v0.7 DefaultRetryOn semantics: retry unless
+//     definitively non-transient)
 func isRetryableLangChainError(err error) bool {
 	if err == nil {
 		return false
@@ -77,7 +82,7 @@ func isRetryableLangChainError(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	// v0.6.0: the graph executor surfaces a typed recursion-limit error.
+	// The graph executor surfaces a typed recursion-limit error.
 	// Tripping the limit is deterministic for a given graph+input — retrying
 	// with the same MaxTurns just burns the attempt budget, so fail fast and
 	// let the application layer surface "increase max_turns" instead.
@@ -85,31 +90,28 @@ func isRetryableLangChainError(err error) bool {
 	if errors.As(err, &recErr) {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	// Definitively non-retryable signals. LangChain surfaces HTTP 4xx as
-	// "Unexpected status code 4xx" — 400/401/403/404 are caller-side mistakes
-	// that retries cannot fix. Note 429 is conspicuously absent: it is the
-	// canonical rate-limit code and SHOULD be retried.
-	for _, sig := range []string{
-		"status code 400",
-		"status code 401", // unauthorized
-		"status code 403", // forbidden
-		"status code 404", // not found
-		"status code 413", // payload too large
-		"status code 422", // unprocessable
-		// "empty response" is the LangChain provider's own sentinel for a
-		// deterministic config error (partner returned 200 OK with no usable
-		// text — typically invalid model id / partner mismatch). Retrying
-		// produces the same empty result; surface immediately.
-		"empty response",
+	// Typed non-retryable model errors (langchain-golang v0.10+): partners
+	// wrap every HTTP failure via core/httpclient into lcerrors.ProviderError,
+	// so these errors.Is probes replace the old "status code NNN" string list.
+	for _, nonRetryable := range []error{
+		lcerrors.ErrModelAuth,
+		lcerrors.ErrModelPermissionDenied,
+		lcerrors.ErrModelInvalidRequest,
+		lcerrors.ErrModelNotFound,
+		lcerrors.ErrModelContextOverflow,
 	} {
-		if strings.Contains(msg, sig) {
+		if errors.Is(err, nonRetryable) {
 			return false
 		}
 	}
-	// Otherwise retry conservatively (transient transport errors, 429 rate
-	// limit, 5xx server errors, timeouts, etc.). If langchain-golang starts
-	// exposing typed HTTP errors from partners, tighten this to typed checks.
+	// The provider's own sentinel for a deterministic config error (partner
+	// returned 200 OK with no usable text — typically invalid model id /
+	// partner mismatch). Retrying produces the same empty result.
+	if strings.Contains(strings.ToLower(err.Error()), "empty response") {
+		return false
+	}
+	// Rate-limit / server / connection / timeout sentinels are retryable by
+	// construction; everything unclassified is retried conservatively too.
 	return true
 }
 

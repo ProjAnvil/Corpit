@@ -114,6 +114,12 @@ export default {
       cancelled: '已取消',
       timeout: '响应超时，请重试',
       unknown: '生成失败，请重试',
+      // DSN_42 W2: typed model-error categories (lcerrors).
+      auth: 'API 密钥认证失败，请检查 Provider 配置',
+      permission_denied: 'API 密钥权限不足，请检查 Provider 配置',
+      invalid_request: '请求被服务商拒绝（参数或模型无效）',
+      not_found: '请求的模型不存在，请检查模型配置',
+      context_overflow: '对话超出模型上下文上限，请精简对话或清理历史',
     },
   },
   agents: {

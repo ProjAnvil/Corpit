@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	claude "github.com/ProjAnvil/claude-agent-sdk-golang"
+	"github.com/projanvil/langchain-golang/core/lcerrors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -157,8 +158,8 @@ func TestProviderRetryContract_NonRetryableNoCallback(t *testing.T) {
 			name: "langchain",
 			p: &langchainContractProvider{
 				t:               t,
-				retryableErr:    errors.New("Unexpected status code 401"), // non-retryable for langchain
-				nonRetryableErr: errors.New("Unexpected status code 401"),
+				retryableErr:    lcerrors.NewProviderError("openai", "/chat/completions", 401, "unauthorized", 0), // DSN_42 W2: typed
+				nonRetryableErr: lcerrors.NewProviderError("openai", "/chat/completions", 401, "unauthorized", 0),
 				failCount:       100,
 			},
 		},

@@ -3,6 +3,8 @@ package provider
 import (
 	"context"
 	"errors"
+
+	"github.com/projanvil/langchain-golang/core/lcerrors"
 )
 
 // ErrorCategory classifies a provider error for UX-level display (DSN_30 §4.2).
@@ -24,8 +26,27 @@ const (
 	// ThinkTimeout fired. Distinct from user-initiated cancel: retryable, and the
 	// frontend renders a failure bubble with a retry button (not silent).
 	ErrCatTimeout ErrorCategory = "timeout"
+	// ErrCatAuth: provider authentication failed (HTTP 401). Not retryable —
+	// credentials must be fixed first (DSN_42 W2, lcerrors ErrModelAuth).
+	ErrCatAuth ErrorCategory = "auth"
+	// ErrCatPermissionDenied: credentials lack permission (HTTP 403). Not
+	// retryable (DSN_42 W2, lcerrors ErrModelPermissionDenied).
+	ErrCatPermissionDenied ErrorCategory = "permission_denied"
+	// ErrCatInvalidRequest: provider rejected the request as invalid
+	// (HTTP 400/422). Not retryable (DSN_42 W2, lcerrors ErrModelInvalidRequest).
+	ErrCatInvalidRequest ErrorCategory = "invalid_request"
+	// ErrCatNotFound: requested model not found (HTTP 404). Not retryable
+	// (DSN_42 W2, lcerrors ErrModelNotFound).
+	ErrCatNotFound ErrorCategory = "not_found"
+	// ErrCatContextOverflow: input exceeded the model's context limit
+	// (HTTP 400 + body marker). Not retryable at the provider layer — history
+	// trimming is the ContextAssembler's job (DSN_36); surfaced so the
+	// frontend can explain it (DSN_42 W2, lcerrors ErrModelContextOverflow).
+	ErrCatContextOverflow ErrorCategory = "context_overflow"
 	// ErrCatUnknown: unclassifiable (transport error, CLI crash, LangChain
-	// error without typed status, etc.). Retryable conservatively.
+	// error without typed status, provider 5xx / connection failures — which
+	// stay retryable here rather than getting their own UX categories).
+	// Retryable conservatively.
 	ErrCatUnknown ErrorCategory = "unknown"
 )
 
@@ -91,6 +112,33 @@ func ClassifyError(err error) ErrorInfo {
 				Message:   "rate limited (429)",
 				Retryable: true,
 			}
+		}
+	}
+	// LangChain-specific (DSN_42 W2): since v0.10 every partner HTTP/transport
+	// failure is wrapped into lcerrors.ProviderError by core/httpclient, so a
+	// typed probe gives exact categories that the old string sniffing could
+	// not (non-Claude providers used to fall through to unknown).
+	var perr *lcerrors.ProviderError
+	if errors.As(err, &perr) {
+		switch perr.ModelKind {
+		case lcerrors.ModelKindAuth:
+			return ErrorInfo{Category: ErrCatAuth, Message: err.Error(), Retryable: false}
+		case lcerrors.ModelKindPermissionDenied:
+			return ErrorInfo{Category: ErrCatPermissionDenied, Message: err.Error(), Retryable: false}
+		case lcerrors.ModelKindInvalidRequest:
+			return ErrorInfo{Category: ErrCatInvalidRequest, Message: err.Error(), Retryable: false}
+		case lcerrors.ModelKindNotFound:
+			return ErrorInfo{Category: ErrCatNotFound, Message: err.Error(), Retryable: false}
+		case lcerrors.ModelKindContextOverflow:
+			return ErrorInfo{Category: ErrCatContextOverflow, Message: err.Error(), Retryable: false}
+		case lcerrors.ModelKindRateLimit:
+			return ErrorInfo{Category: ErrCatRateLimited, Message: err.Error(), Retryable: true}
+		case lcerrors.ModelKindTimeout:
+			return ErrorInfo{Category: ErrCatTimeout, Message: err.Error(), Retryable: true}
+		default:
+			// Server / connection / unclassified model kinds keep the
+			// conservative unknown+retryable posture.
+			return ErrorInfo{Category: ErrCatUnknown, Message: err.Error(), Retryable: perr.IsModelRetryable()}
 		}
 	}
 	// Conservative default for transport errors / CLI crashes / unknown subtypes

@@ -113,6 +113,12 @@ export default {
       cancelled: 'Cancelled',
       timeout: 'Response timed out. Please retry.',
       unknown: 'Generation failed. Please retry.',
+      // DSN_42 W2: typed model-error categories (lcerrors).
+      auth: 'API key authentication failed. Check the provider configuration.',
+      permission_denied: 'API key lacks permission. Check the provider configuration.',
+      invalid_request: 'The provider rejected the request (invalid parameters or model).',
+      not_found: 'The requested model does not exist. Check the model configuration.',
+      context_overflow: 'Conversation exceeded the model context limit. Trim history or start fresh.',
     },
   },
   agents: {

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/projanvil/langchain-golang/core/lcerrors"
 	lcTypes "github.com/projanvil/langchain-golang/langgraph/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,12 +33,19 @@ func TestIsRetryableLangChainError(t *testing.T) {
 		{name: "transport error is retryable", err: errors.New("connection refused"), want: true},
 		{name: "timeout is retryable", err: errors.New("request timeout"), want: true},
 		{name: "empty response is NOT retryable (config error)", err: errors.New("partner returned an empty response for model"), want: false},
-		{name: "400 is not retryable (caller-side)", err: errors.New("Unexpected status code 400 bad request"), want: false},
-		{name: "401 is not retryable (auth)", err: errors.New("Unexpected status code 401 unauthorized"), want: false},
-		{name: "403 is not retryable (forbidden)", err: errors.New("Unexpected status code 403 forbidden"), want: false},
-		{name: "404 is not retryable (not found)", err: errors.New("Unexpected status code 404"), want: false},
-		{name: "413 is not retryable (payload too large)", err: errors.New("Unexpected status code 413"), want: false},
-		{name: "422 is not retryable (unprocessable)", err: errors.New("Unexpected status code 422"), want: false},
+		// DSN_42 W2: partner HTTP failures are typed (lcerrors.ProviderError)
+		// since langchain-golang v0.10 — the old string blacklist is retired.
+		{name: "400 is not retryable (typed invalid_request)", err: lcerrors.NewProviderError("openai", "/chat/completions", 400, "bad request", 0), want: false},
+		{name: "401 is not retryable (typed auth)", err: lcerrors.NewProviderError("openai", "/chat/completions", 401, "unauthorized", 0), want: false},
+		{name: "403 is not retryable (typed permission)", err: lcerrors.NewProviderError("anthropic", "/messages", 403, "forbidden", 0), want: false},
+		{name: "404 is not retryable (typed not found)", err: lcerrors.NewProviderError("openai", "/chat/completions", 404, "model not found", 0), want: false},
+		// 413 is unclassified upstream (ModelErrorKindForStatus has no branch
+		// for it) → falls into the conservative retry-by-default posture.
+		{name: "413 typed is retryable (unclassified upstream)", err: lcerrors.NewProviderError("openai", "/chat/completions", 413, "payload too large", 0), want: true},
+		{name: "422 is not retryable (typed invalid_request)", err: lcerrors.NewProviderError("openai", "/chat/completions", 422, "unprocessable", 0), want: false},
+		{name: "429 typed rate limit is retryable", err: lcerrors.NewProviderError("openai", "/chat/completions", 429, "rate limited", 0), want: true},
+		{name: "500 typed server error is retryable", err: lcerrors.NewProviderError("anthropic", "/messages", 500, "overloaded", 0), want: true},
+		{name: "context overflow typed is not retryable", err: lcerrors.NewProviderError("openai", "/chat/completions", 400, "maximum context length is 8192 tokens", 0), want: false},
 		{name: "generic error is retryable (conservative)", err: errors.New("something broke"), want: true},
 		{name: "graph recursion limit is NOT retryable (deterministic)", err: &lcTypes.GraphRecursionError{Limit: 10, Node: "model"}, want: false},
 		{name: "wrapped graph recursion limit is NOT retryable", err: fmt.Errorf("langchain query: %w", &lcTypes.GraphRecursionError{Limit: 10}), want: false},
@@ -102,7 +110,7 @@ func TestWithLangChainRetry_ExhaustedReturnsRetriedAnnotation(t *testing.T) {
 func TestWithLangChainRetry_NonRetryableReturnsImmediately(t *testing.T) {
 	fastLangChainRetryBackoff(t)
 	var calls int32
-	originalErr := errors.New("Unexpected status code 401 unauthorized")
+	originalErr := lcerrors.NewProviderError("openai", "/chat/completions", 401, "unauthorized", 0)
 	op := func(_ context.Context) (string, error) {
 		atomic.AddInt32(&calls, 1)
 		return "", originalErr
@@ -167,7 +175,7 @@ func TestWithLangChainRetry_OnRetrySequence(t *testing.T) {
 func TestWithLangChainRetry_OnRetryNotCalledForNonRetryable(t *testing.T) {
 	fastLangChainRetryBackoff(t)
 	op := func(_ context.Context) (string, error) {
-		return "", errors.New("Unexpected status code 401")
+		return "", lcerrors.NewProviderError("openai", "/chat/completions", 401, "unauthorized", 0)
 	}
 	calls := 0
 	onRetry := func(int, int, error, bool) { calls++ }

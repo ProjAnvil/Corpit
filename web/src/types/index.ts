@@ -332,7 +332,18 @@ export interface StreamEndData {
  * (DSN_30 §4.2). The frontend maps each value to a localized message via
  * `chat.error.<category>` in the i18n namespace.
  */
-export type AgentErrorCategory = 'rate_limited' | 'max_turns' | 'cancelled' | 'timeout' | 'unknown'
+export type AgentErrorCategory =
+  | 'rate_limited'
+  | 'max_turns'
+  | 'cancelled'
+  | 'timeout'
+  | 'unknown'
+  // DSN_42 W2: typed model-error categories surfaced via lcerrors.
+  | 'auth'
+  | 'permission_denied'
+  | 'invalid_request'
+  | 'not_found'
+  | 'context_overflow'
 
 /**
  * agent.retry event payload (DSN_30 §5.1). Published before each provider

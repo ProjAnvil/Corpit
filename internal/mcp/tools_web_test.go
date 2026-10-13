@@ -104,3 +104,18 @@ func TestReadURL_RegisteredWithRBAC(t *testing.T) {
 	assert.Equal(t, engine.ResourceFile, perm.Resource)
 	assert.Equal(t, engine.ActionRead, perm.Action)
 }
+
+func TestExtractReadableText_PDFErrorPath(t *testing.T) {
+	_, err := extractReadableText([]byte("definitely not a pdf"), "application/pdf")
+	require.Error(t, err, "garbage PDF bytes must surface the parser error")
+}
+
+func TestExtractReadableText_HTMLAndDefault(t *testing.T) {
+	html, err := extractReadableText([]byte("<p>x</p>"), "text/html")
+	require.NoError(t, err)
+	assert.Contains(t, html, "x")
+
+	raw, err := extractReadableText([]byte("bytes"), "application/octet-stream")
+	require.NoError(t, err)
+	assert.Equal(t, "bytes", raw)
+}

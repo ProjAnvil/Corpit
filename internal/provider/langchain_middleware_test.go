@@ -12,6 +12,7 @@ import (
 	"github.com/projanvil/langchain-golang/core/lcerrors"
 	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/core/runnables"
+	"github.com/projanvil/langchain-golang/langchain/agents/middleware"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -96,4 +97,29 @@ func TestDisableParallelToolCalls_BuildsAndNoopsGracefully(t *testing.T) {
 	agent, err := prov.(*LangChainProvider).buildAgent()
 	require.NoError(t, err, "the kill switch must never break agent construction")
 	require.NotNil(t, agent)
+}
+
+func TestDisableParallelToolCalls_SeedsSettings(t *testing.T) {
+	var got map[string]any
+	handler := func(_ context.Context, req middleware.ModelRequest) (middleware.ModelResponse, error) {
+		got = req.ModelSettings
+		return middleware.ModelResponse{}, nil
+	}
+	mw := disableParallelToolCallsMiddleware{}
+	resp, err := mw.WrapModelCall(context.Background(), middleware.ModelRequest{}, handler)
+	require.NoError(t, err)
+	_ = resp
+	require.NotNil(t, got, "handler must receive the seeded settings")
+	assert.Equal(t, false, got["parallel_tool_calls"])
+}
+
+func TestNewMCPClient_StdioConstructsWithoutSpawn(t *testing.T) {
+	// NewStdio defers the spawn to Start, so construction with a benign
+	// binary is safe and side-effect free.
+	cli, err := newMCPClient(MCPServerSpec{
+		Name: "s", Transport: "stdio", Command: "/bin/echo",
+		Args: []string{"hi"}, Env: map[string]string{"B": "2", "A": "1"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, cli)
 }

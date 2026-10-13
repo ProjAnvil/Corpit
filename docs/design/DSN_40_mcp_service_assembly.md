@@ -1,3 +1,5 @@
+> **勘注(2026-10-13,DSN_42 W1)**:本文「langchain/direct-API 无 MCP 客户端,v1 不支持」的边界声明已由 DSN_42 解除——langchain provider 现经 langchain-golang `partners/mcp` 适配器装配外部 MCP 服务(stdio/http),前端 Lock 标仅保留给真正无 MCP 能力的引擎。direct-API 路径(openai/gemini/ollama 裸 HTTP)仍不支持。
+
 # DSN_40 MCP 服务管理与 Agent 装配机制
 
 > 状态：已实施（本 DSN 与实施同批落地）。

@@ -503,44 +503,13 @@ func TestCcArtifactManager_ErrorBranches(t *testing.T) {
 	})
 }
 
-// --- social_graph.go error branches ----------------------------------------------------
+// --- social_graph.go branches ------------------------------------------------------------
+// DSN_41: the Vectra-backed engine has no DB error paths (in-memory ops),
+// so the former closed-DB/dropped-table error-injection subtests are gone;
+// behavioral branches stay.
 
 func TestCcSocialGraph_ErrorBranches(t *testing.T) {
 	ctx := context.Background()
-
-	t.Run("relation score repo error", func(t *testing.T) {
-		db := ccOpenDB(t)
-		g := NewSocialGraph(repository.NewSocialEdgeRepo(db.DB), 0.02)
-		require.NoError(t, db.Close())
-		_, err := g.GetRelationScore(ctx, "a", "b")
-		require.Error(t, err)
-	})
-
-	t.Run("group engagement error", func(t *testing.T) {
-		db := ccOpenDB(t)
-		g := NewSocialGraph(repository.NewSocialEdgeRepo(db.DB), 0.02)
-		require.NoError(t, db.Close())
-		_, err := g.GetGroupEngagement(ctx, "a", []string{"b"})
-		require.Error(t, err)
-	})
-
-	t.Run("decay all error", func(t *testing.T) {
-		db := ccOpenDB(t)
-		g := NewSocialGraph(repository.NewSocialEdgeRepo(db.DB), 0.02)
-		_, err := db.DB.Exec("DROP TABLE social_edges")
-		require.NoError(t, err)
-		_, err = g.DecayAll(ctx)
-		require.Error(t, err)
-	})
-
-	t.Run("interaction ratio error", func(t *testing.T) {
-		db := ccOpenDB(t)
-		g := NewSocialGraph(repository.NewSocialEdgeRepo(db.DB), 0.02)
-		_, err := db.DB.Exec("DROP TABLE social_edges")
-		require.NoError(t, err)
-		_, _, _, err = g.GetInteractionRatio(ctx, "a")
-		require.Error(t, err)
-	})
 
 	t.Run("replied_to counted", func(t *testing.T) {
 		eng, _, _ := ccReadyEngine(t)
@@ -1003,22 +972,9 @@ func TestCcOnboarder_RemainingBranches(t *testing.T) {
 		assert.True(t, found, "LLM greeting should be posted verbatim")
 	})
 
-	t.Run("social edge and context failures warn", func(t *testing.T) {
-		eng, corp, _ := ccReadyEngine(t)
-		db := eng.DB
-		newbie := ccCreateAgent(t, db, corp.ID, "EdgeNewbie", "R", "IC")
-		ccRegisterRuntime(t, eng, newbie, &ccMockProvider{resp: "x"})
-		room, err := eng.ChatRoomManager.CreateRoom(ctx, "edge-room", "p", "human")
-		require.NoError(t, err)
-		require.NoError(t, eng.ChatRoomManager.JoinRoom(ctx, room.ID, newbie.ID))
-
-		// Broken social graph: inviter edges fail (warn), onboarding continues.
-		_, err = db.Exec("DROP TABLE social_edges")
-		require.NoError(t, err)
-		res, err := eng.Onboarder.Onboard(ctx, room.ID, newbie.ID, "some-inviter")
-		require.NoError(t, err)
-		assert.Equal(t, 0, res.SocialEdges)
-	})
+	// DSN_41: the social graph is in-memory (Vectra) — the former
+	// dropped-social_edges warn branch no longer exists. Room-context
+	// failures are covered by TestCcOnboarding_LoadContextFailure.
 
 	t.Run("load context and greeting registry misses", func(t *testing.T) {
 		eng, corp, _ := ccReadyEngine(t)

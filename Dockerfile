@@ -9,7 +9,7 @@ COPY web/ ./
 RUN bun run build-only
 
 # ─── 阶段 2: 编译 Go 二进制 ──────────────────────────────────
-FROM golang:1.26-bookworm AS go-builder
+FROM golang:1.27-bookworm AS go-builder
 
 WORKDIR /build
 COPY go.mod go.sum ./

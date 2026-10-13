@@ -64,7 +64,7 @@ func ccReadyEngine(t *testing.T) (*Engine, *repository.Corp, *storage.DB) {
 	eng.AuditLogger = NewAuditLogger(eng.auditLogRepo, corp.ID, eng.EventBus)
 	eng.ArtifactManager = NewArtifactManager(eng.DB, eng.TaskManager, eng.EventBus)
 	eng.TopicTracker = NewTopicTracker(5, nil, eng.topicSnapshotRepo, eng.EventBus)
-	eng.SocialGraph = NewSocialGraph(eng.socialEdgeRepo, 0.02)
+	eng.SocialGraph = NewSocialGraph(SocialGraphDeps{LegacyRepo: eng.socialEdgeRepo})
 	eng.Onboarder = NewAgentOnboarder(
 		eng.ChatRoomManager, eng.SocialGraph, eng.TopicTracker,
 		eng.AgentRegistry, eng.MemoryManager, eng.EventBus,
@@ -414,7 +414,9 @@ func TestCcTaskTools_CreateArtifact(t *testing.T) {
 
 func TestCcRepositoryAccessors(t *testing.T) {
 	eng, _, _ := ccReadyEngine(t)
-	assert.NotNil(t, eng.SocialEdgeRepo())
+	// DSN_41: the SocialEdgeRepo accessor is gone (frozen table is
+	// migration-only); the social graph itself is the live engine.
+	assert.NotNil(t, eng.SocialGraph)
 	assert.NotNil(t, eng.DecisionRecordRepo())
 	assert.NotNil(t, eng.MessageRepo())
 }

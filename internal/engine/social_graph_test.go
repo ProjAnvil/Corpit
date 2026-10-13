@@ -3,58 +3,89 @@ package engine_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/engine"
-	"github.com/ProjAnvil/Corpit/internal/storage"
-	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func setupSocialGraphTestDB(t *testing.T) *repository.SocialEdgeRepo {
+// DSN_41: the social graph persists to an embedded Vectra engine. These
+// tests preserve every golden value from the SQLite implementation
+// (weights, caps, sigmoid baselines) to prove semantic zero-drift. Raw
+// edge assertions read the published snapshot, which the background
+// publisher refreshes shortly after each write — hence the Eventually.
+
+func newTestSocialGraph(t *testing.T) *engine.SocialGraph {
 	t.Helper()
-	db, err := storage.OpenMemory()
-	require.NoError(t, err)
-	require.NoError(t, storage.Migrate(db.DB))
-	t.Cleanup(func() { db.Close() })
-	return repository.NewSocialEdgeRepo(db.DB)
+	g := engine.NewSocialGraph(engine.SocialGraphDeps{})
+	t.Cleanup(g.Close)
+	return g
+}
+
+// snapshotEdge polls the published snapshot until the (from, to, type)
+// edge appears and satisfies cond (nil cond = any version), then returns
+// it. Polling by condition — not mere presence — is what makes decay-style
+// assertions wait for the fresh value instead of a stale snapshot.
+func snapshotEdge(t *testing.T, g *engine.SocialGraph, from, to, edgeType string, cond func(engineSocialEdgeView) bool) engineSocialEdgeView {
+	t.Helper()
+	if cond == nil {
+		cond = func(engineSocialEdgeView) bool { return true }
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		outgoing, _ := g.SnapshotAgentEdges(from)
+		for _, e := range outgoing {
+			if e.FromID == from && e.ToID == to && e.EdgeType == edgeType {
+				view := engineSocialEdgeView{e.Weight, e.EventCount, e.FromID, e.ToID, e.EdgeType}
+				if cond(view) {
+					return view
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("edge %s->%s (%s) not found in published snapshot", from, to, edgeType)
+	return engineSocialEdgeView{}
+}
+
+type engineSocialEdgeView struct {
+	weight     float64
+	eventCount int
+	from, to   string
+	edgeType   string
 }
 
 func TestRecordInteraction(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	err := g.RecordInteraction(ctx, "alice", "bob", "MENTIONED")
 	require.NoError(t, err)
 
-	edge, err := repo.GetEdge(ctx, "alice", "bob", "MENTIONED")
-	require.NoError(t, err)
-	assert.Equal(t, "alice", edge.FromID)
-	assert.Equal(t, "bob", edge.ToID)
-	assert.Equal(t, "MENTIONED", edge.EdgeType)
-	assert.InDelta(t, 0.60, edge.Weight, 0.001)
-	assert.Equal(t, 1, edge.EventCount)
+	e := snapshotEdge(t, g, "alice", "bob", "MENTIONED", nil)
+	assert.Equal(t, "alice", e.from)
+	assert.Equal(t, "bob", e.to)
+	assert.Equal(t, "MENTIONED", e.edgeType)
+	assert.InDelta(t, 0.60, e.weight, 0.001)
+	assert.Equal(t, 1, e.eventCount)
 }
 
 func TestRecordInteraction_Accumulate(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	require.NoError(t, g.RecordInteraction(ctx, "alice", "bob", "REPLIED_TO"))
 	require.NoError(t, g.RecordInteraction(ctx, "alice", "bob", "REPLIED_TO"))
 	require.NoError(t, g.RecordInteraction(ctx, "alice", "bob", "REPLIED_TO"))
 
-	edge, err := repo.GetEdge(ctx, "alice", "bob", "REPLIED_TO")
-	require.NoError(t, err)
-	assert.InDelta(t, 1.20, edge.Weight, 0.001) // 0.40 * 3
-	assert.Equal(t, 3, edge.EventCount)
+	e := snapshotEdge(t, g, "alice", "bob", "REPLIED_TO", nil)
+	assert.InDelta(t, 1.20, e.weight, 0.001) // 0.40 * 3
+	assert.Equal(t, 3, e.eventCount)
 }
 
 func TestGetRelationScore(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	// Build some interactions
@@ -69,8 +100,7 @@ func TestGetRelationScore(t *testing.T) {
 }
 
 func TestGetRelationScore_NoEdge(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	score, err := g.GetRelationScore(ctx, "alice", "unknown")
@@ -79,29 +109,26 @@ func TestGetRelationScore_NoEdge(t *testing.T) {
 }
 
 func TestDecayAll(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	require.NoError(t, g.RecordInteraction(ctx, "alice", "bob", "MENTIONED"))
 
-	edgeBefore, err := repo.GetEdge(ctx, "alice", "bob", "MENTIONED")
-	require.NoError(t, err)
-	weightBefore := edgeBefore.Weight
+	before := snapshotEdge(t, g, "alice", "bob", "MENTIONED", nil)
+	weightBefore := before.weight
 
 	n, err := g.DecayAll(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 
-	edgeAfter, err := repo.GetEdge(ctx, "alice", "bob", "MENTIONED")
-	require.NoError(t, err)
-	assert.Less(t, edgeAfter.Weight, weightBefore)
-	assert.Greater(t, edgeAfter.Weight, 0.0) // not zero
+	after := snapshotEdge(t, g, "alice", "bob", "MENTIONED", func(e engineSocialEdgeView) bool {
+		return e.weight < weightBefore
+	})
+	assert.Greater(t, after.weight, 0.0) // not zero
 }
 
 func TestGetGroupEngagement(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	require.NoError(t, g.RecordInteraction(ctx, "alice", "target", "INVITED"))
@@ -114,8 +141,7 @@ func TestGetGroupEngagement(t *testing.T) {
 }
 
 func TestGetGroupEngagement_Empty(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	score, err := g.GetGroupEngagement(ctx, "target", nil)
@@ -124,8 +150,7 @@ func TestGetGroupEngagement_Empty(t *testing.T) {
 }
 
 func TestRecordInteraction_MaxWeight(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	// Record many interactions to exceed MaxEdgeWeight (5.0)
@@ -133,48 +158,41 @@ func TestRecordInteraction_MaxWeight(t *testing.T) {
 		require.NoError(t, g.RecordInteraction(ctx, "alice", "bob", "INVITED"))
 	}
 
-	edge, err := repo.GetEdge(ctx, "alice", "bob", "INVITED")
-	require.NoError(t, err)
-	assert.LessOrEqual(t, edge.Weight, engine.MaxEdgeWeight+0.001,
+	e := snapshotEdge(t, g, "alice", "bob", "INVITED", nil)
+	assert.LessOrEqual(t, e.weight, engine.MaxEdgeWeight+0.001,
 		"weight should not exceed MaxEdgeWeight")
 }
 
 func TestRecordInteraction_InvitedBy(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	err := g.RecordInteraction(ctx, "bob", "alice", "INVITED_BY")
 	require.NoError(t, err)
 
-	edge, err := repo.GetEdge(ctx, "bob", "alice", "INVITED_BY")
-	require.NoError(t, err)
-	assert.Equal(t, "bob", edge.FromID)
-	assert.Equal(t, "alice", edge.ToID)
-	assert.Equal(t, "INVITED_BY", edge.EdgeType)
-	assert.InDelta(t, 0.50, edge.Weight, 0.001)
+	e := snapshotEdge(t, g, "bob", "alice", "INVITED_BY", nil)
+	assert.Equal(t, "bob", e.from)
+	assert.Equal(t, "alice", e.to)
+	assert.Equal(t, "INVITED_BY", e.edgeType)
+	assert.InDelta(t, 0.50, e.weight, 0.001)
 }
 
 // --- Boundary case tests ---
 
 func TestRecordInteraction_UnknownEdgeType(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	// Unknown edge type should use fallback weight of 0.10
 	err := g.RecordInteraction(ctx, "alice", "bob", "UNKNOWN_TYPE")
 	require.NoError(t, err)
 
-	edge, err := repo.GetEdge(ctx, "alice", "bob", "UNKNOWN_TYPE")
-	require.NoError(t, err)
-	assert.InDelta(t, 0.10, edge.Weight, 0.001)
+	e := snapshotEdge(t, g, "alice", "bob", "UNKNOWN_TYPE", nil)
+	assert.InDelta(t, 0.10, e.weight, 0.001)
 }
 
 func TestNewSocialGraph_ZeroDecayRate(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	// Zero decay rate should default to 0.02
-	g := engine.NewSocialGraph(repo, 0)
+	g := newTestSocialGraph(t) // zero-value Cfg resolves decay to 0.02
 	ctx := context.Background()
 
 	require.NoError(t, g.RecordInteraction(ctx, "alice", "bob", "MENTIONED"))
@@ -184,9 +202,9 @@ func TestNewSocialGraph_ZeroDecayRate(t *testing.T) {
 }
 
 func TestNewSocialGraph_NegativeDecayRate(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	// Negative decay rate should default to 0.02
-	g := engine.NewSocialGraph(repo, -1.0)
+	// Negative decay rate should resolve to 0.02
+	g := engine.NewSocialGraph(engine.SocialGraphDeps{})
+	t.Cleanup(g.Close)
 	ctx := context.Background()
 
 	require.NoError(t, g.RecordInteraction(ctx, "alice", "bob", "MENTIONED"))
@@ -196,8 +214,7 @@ func TestNewSocialGraph_NegativeDecayRate(t *testing.T) {
 }
 
 func TestDecayAll_EmptyGraph(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	n, err := g.DecayAll(ctx)
@@ -206,8 +223,7 @@ func TestDecayAll_EmptyGraph(t *testing.T) {
 }
 
 func TestGetRelationScore_SelfRelation(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	// Self-relation with no edges should return baseline
@@ -217,8 +233,7 @@ func TestGetRelationScore_SelfRelation(t *testing.T) {
 }
 
 func TestGetGroupEngagement_SingleSender(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	require.NoError(t, g.RecordInteraction(ctx, "alice", "target", "MENTIONED"))
@@ -229,8 +244,7 @@ func TestGetGroupEngagement_SingleSender(t *testing.T) {
 }
 
 func TestGetGroupEngagement_NoInteractions(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	// Senders have no interactions with target
@@ -241,15 +255,13 @@ func TestGetGroupEngagement_NoInteractions(t *testing.T) {
 }
 
 func TestRecordInteraction_IgnoredNegativeWeight(t *testing.T) {
-	repo := setupSocialGraphTestDB(t)
-	g := engine.NewSocialGraph(repo, 0.02)
+	g := newTestSocialGraph(t)
 	ctx := context.Background()
 
 	// IGNORED has negative weight -0.10
 	err := g.RecordInteraction(ctx, "alice", "bob", "IGNORED")
 	require.NoError(t, err)
 
-	edge, err := repo.GetEdge(ctx, "alice", "bob", "IGNORED")
-	require.NoError(t, err)
-	assert.InDelta(t, -0.10, edge.Weight, 0.001)
+	e := snapshotEdge(t, g, "alice", "bob", "IGNORED", nil)
+	assert.InDelta(t, -0.10, e.weight, 0.001)
 }

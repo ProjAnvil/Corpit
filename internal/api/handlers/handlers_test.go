@@ -2,6 +2,7 @@ package handlers_test
 
 import (
 	"context"
+	"time"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -299,8 +300,21 @@ func TestSocialGraphEndpoints(t *testing.T) {
 	bob := &repository.Agent{CorpID: env.eng.CorpID(), DeptID: dept.ID, Name: "Bob", Role: "Dev", Level: "IC", Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle"}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, alice))
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, bob))
-	require.NoError(t, env.eng.SocialEdgeRepo().Upsert(ctx, &repository.SocialEdge{FromID: alice.ID, ToID: bob.ID, EdgeType: "MENTIONED", Weight: 1.2}))
-	require.NoError(t, env.eng.SocialEdgeRepo().Upsert(ctx, &repository.SocialEdge{FromID: alice.ID, ToID: "user", EdgeType: "MENTIONED", Weight: 1.2}))
+	// DSN_41: seed via the live Vectra engine (the frozen table is no
+	// longer written). The external "user" endpoint is a first-class node.
+	require.NoError(t, env.eng.SocialGraph.RecordInteraction(ctx, alice.ID, bob.ID, "MENTIONED"))
+	require.NoError(t, env.eng.SocialGraph.RecordInteraction(ctx, alice.ID, "user", "MENTIONED"))
+
+	// The API reads the published snapshot, which refreshes shortly after
+	// writes — wait until the filtered view shows exactly the one edge.
+	require.Eventually(t, func() bool {
+		resp := doGet(t, env.app, "/api/v1/social-graph?types=MENTIONED")
+		if resp.StatusCode != http.StatusOK {
+			return false
+		}
+		edges := readBody(t, resp)["edges"].([]any)
+		return len(edges) == 1
+	}, 2*time.Second, 20*time.Millisecond)
 
 	resp := doGet(t, env.app, "/api/v1/social-graph?types=MENTIONED")
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
@@ -313,6 +327,14 @@ func TestSocialGraphEndpoints(t *testing.T) {
 	assert.Equal(t, "Bob", edge["to_name"])
 	assert.Equal(t, "MENTIONED", edge["edge_type"])
 
+	// Stats and per-agent edges read the same snapshot.
+	require.Eventually(t, func() bool {
+		statsResp := doGet(t, env.app, "/api/v1/social-graph/stats")
+		if statsResp.StatusCode != http.StatusOK {
+			return false
+		}
+		return readBody(t, statsResp)["total_edges"].(float64) == 1
+	}, 2*time.Second, 20*time.Millisecond)
 	statsResp := doGet(t, env.app, "/api/v1/social-graph/stats")
 	assert.Equal(t, http.StatusOK, statsResp.StatusCode)
 	stats := readBody(t, statsResp)

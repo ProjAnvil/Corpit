@@ -40,7 +40,7 @@ func setupOnboardingTest(t *testing.T) (
 		corp.ID,
 	)
 
-	socialGraph := engine.NewSocialGraph(repository.NewSocialEdgeRepo(db.DB), 0.02)
+	socialGraph := engine.NewSocialGraph(engine.SocialGraphDeps{LegacyRepo: repository.NewSocialEdgeRepo(db.DB)})
 	topicTracker := engine.NewTopicTracker(5, nil, nil, eventBus)
 	registry := engine.NewAgentRegistry()
 

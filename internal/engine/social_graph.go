@@ -3,9 +3,18 @@ package engine
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
+	"github.com/projanvil/vectra"
+
+	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -23,60 +32,178 @@ var EdgeWeights = map[string]float64{
 // MaxEdgeWeight is the upper bound for edge weight to prevent infinite accumulation.
 const MaxEdgeWeight = 5.0
 
-// SocialGraph manages agent-to-agent social relationships.
+// Node labels used in the Vectra graph. Endpoints that are not registered
+// agents (the literal "human" inviter, human user senders) are first-class
+// nodes with the external label — their edges participate in scoring
+// exactly as they did in the legacy social_edges table (DSN_41 §4.1).
+const (
+	nodeLabelAgent    = "agent"
+	nodeLabelExternal = "external"
+	nodeLabelMeta     = "meta"
+	metaNodeKey       = "__corpit_meta"
+)
+
+// edgeKey is the logical identity of a relationship edge; it maps 1:1 to
+// the social_edges UNIQUE(from_id, to_id, edge_type) constraint and to
+// Vectra's UpsertEdge (src, dst, label) triple.
+type edgeKey struct {
+	from, to, edgeType string
+}
+
+// edgeData is the authoritative sidecar record for one edge (DSN_41 §4.2).
+// All point reads, aggregations and the decay pass read this index; the
+// Vectra live graph mirrors it as the traversal/persistence projection.
+type edgeData struct {
+	weight     float64
+	eventCount int
+	lastUpdate time.Time
+	createdAt  time.Time
+}
+
+type nodeInfo struct {
+	label    string
+	name     string
+	role     string
+}
+
+// SocialGraphDeps carries everything NewSocialGraph needs. CorpName empty
+// disables persistence (unit tests); LegacyRepo/AgentInfo drive the one-time
+// migration from the frozen social_edges table.
+type SocialGraphDeps struct {
+	CorpName   string
+	Cfg        config.SocialConfig
+	LegacyRepo *repository.SocialEdgeRepo
+	AgentInfo  func(id string) (name, role string, ok bool)
+	Logger     *slog.Logger
+}
+
+// SocialGraph manages agent-to-agent social relationships on an embedded
+// Vectra graph (DSN_41). Single-writer discipline: mu guards the sidecar
+// index and the live (never sealed) Vectra graph together, so the two
+// representations cannot diverge; the published sealed snapshot is
+// lock-free for readers. Public method signatures and scoring semantics
+// are unchanged from the SQLite implementation.
 type SocialGraph struct {
-	repo      *repository.SocialEdgeRepo
-	decayRate float64 // λ per day (default 0.02)
-	mu        sync.RWMutex
+	mu        sync.Mutex
+	idx       map[edgeKey]*edgeData
+	byFrom    map[string]map[edgeKey]struct{}
+	nodeMeta  map[string]nodeInfo
+	live      *vectra.Graph
+	published atomic.Pointer[vectra.Graph]
+	pub       *graphPublisher
+	decayRate float64
+
+	version  uint64 // guarded by mu
+	dirty    bool   // guarded by mu
+	lastDecay time.Time // guarded by mu
 }
 
-// NewSocialGraph creates a new SocialGraph.
-func NewSocialGraph(repo *repository.SocialEdgeRepo, decayRate float64) *SocialGraph {
-	if decayRate <= 0 {
-		decayRate = 0.02
+// NewSocialGraph creates the graph engine: restore from snapshot, else
+// migrate from the legacy table, else start empty; then publish the first
+// sealed snapshot synchronously and start the background publisher.
+func NewSocialGraph(deps SocialGraphDeps) *SocialGraph {
+	cfg := deps.Cfg.Resolved()
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
 	}
-	return &SocialGraph{
-		repo:      repo,
-		decayRate: decayRate,
+	sg := &SocialGraph{
+		idx:       map[edgeKey]*edgeData{},
+		byFrom:    map[string]map[edgeKey]struct{}{},
+		nodeMeta:  map[string]nodeInfo{},
+		live:      vectra.New(),
+		decayRate: cfg.DecayRate,
 	}
+
+	snapshotPath := ""
+	if deps.CorpName != "" {
+		snapshotPath = filepath.Join(config.CorpDir(deps.CorpName), "social_graph.snapshot")
+	}
+	merge := parseSocialDuration(cfg.PublishDebounce, 100*time.Millisecond, logger)
+	debounce := parseSocialDuration(cfg.PersistDebounce, 3*time.Second, logger)
+	interval := parseSocialDuration(cfg.PersistInterval, 60*time.Second, logger)
+	sg.pub = newGraphPublisher(sg, snapshotPath, merge, debounce, interval, logger)
+
+	loaded := false
+	if snapshotPath != "" {
+		if data, readErr := readSnapshotFile(snapshotPath); readErr == nil {
+			g, importErr := vectra.ImportSnapshot(data)
+			if importErr == nil {
+				sg.live = g
+				sg.rebuildIndexFromGraph()
+				loaded = true
+				logger.Info("social graph restored from snapshot", "nodes", g.NodeCount(), "edges", g.EdgeCount())
+			} else {
+				corrupt := snapshotPath + ".corrupt-" + time.Now().UTC().Format("20060102T150405Z")
+				if renameErr := renameFile(snapshotPath, corrupt); renameErr == nil {
+					logger.Error("social graph snapshot corrupt, renamed and fell back to legacy table", "corrupt_path", corrupt, "import_error", importErr)
+				} else {
+					logger.Error("social graph snapshot corrupt and rename failed", "rename_error", renameErr, "import_error", importErr)
+				}
+			}
+		}
+	}
+	if !loaded && deps.LegacyRepo != nil {
+		if n, err := sg.migrateFromLegacy(deps.LegacyRepo, deps.AgentInfo); err != nil {
+			logger.Error("social graph legacy migration failed", "error", err)
+		} else if n > 0 {
+			logger.Info("social graph migrated from legacy table", "edges", n)
+			sg.pub.flush() // synchronous first persist (spec §4.4)
+		}
+	}
+
+	sg.pub.publishOnce() // synchronous first publish: no nil-published window
+	sg.pub.start()
+	return sg
 }
 
-// RecordInteraction records a social interaction between two agents.
-// It upserts an edge with the predefined weight for the given edge type.
-// Weight is capped at MaxEdgeWeight to prevent infinite accumulation.
-func (g *SocialGraph) RecordInteraction(ctx context.Context, fromID, toID, edgeType string) error {
+// RecordInteraction records a social interaction between two endpoints.
+// It upserts an edge with the predefined weight for the given edge type;
+// weight is capped at MaxEdgeWeight to prevent infinite accumulation.
+func (g *SocialGraph) RecordInteraction(_ context.Context, fromID, toID, edgeType string) error {
 	weight, ok := EdgeWeights[edgeType]
 	if !ok {
 		weight = 0.10 // fallback for unknown edge types
 	}
 
-	edge := &repository.SocialEdge{
-		FromID:   fromID,
-		ToID:     toID,
-		EdgeType: edgeType,
-		Weight:   weight,
+	g.mu.Lock()
+	g.ensureNodeLocked(fromID)
+	g.ensureNodeLocked(toID)
+	key := edgeKey{from: fromID, to: toID, edgeType: edgeType}
+	now := time.Now().UTC()
+	if d, ok := g.idx[key]; ok {
+		d.weight = math.Min(d.weight+weight, MaxEdgeWeight)
+		d.eventCount++
+		d.lastUpdate = now
+		g.setEdgeLocked(key, *d)
+	} else {
+		g.setEdgeLocked(key, edgeData{weight: weight, eventCount: 1, lastUpdate: now, createdAt: now})
 	}
-	return g.repo.UpsertWithCap(ctx, edge, MaxEdgeWeight)
+	g.bumpLocked()
+	g.mu.Unlock()
+	g.pub.Wake()
+	return nil
 }
 
 // GetRelationScore returns the normalized relation score from senderID to agentID.
 // Score is in [0, 1], computed as Sigmoid(W_pair / max(W_total, 1) * gamma).
-// gamma defaults to 5.0 to spread the sigmoid curve.
-func (g *SocialGraph) GetRelationScore(ctx context.Context, senderID, agentID string) (float64, error) {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
+// gamma defaults to 5.0 to spread the sigmoid curve. Missing nodes or edges
+// yield the 0.05 baseline without error, matching the legacy semantics.
+func (g *SocialGraph) GetRelationScore(_ context.Context, senderID, agentID string) (float64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 
-	wPair, err := g.repo.WeightFromTo(ctx, senderID, agentID)
-	if err != nil {
-		return 0, err
+	wPair := 0.0
+	wTotal := 0.0
+	for key := range g.byFrom[senderID] {
+		w := g.idx[key].weight
+		wTotal += w
+		if key.to == agentID {
+			wPair += w
+		}
 	}
 	if wPair <= 0 {
 		return 0.05, nil // baseline for unknown relationships
-	}
-
-	wTotal, err := g.repo.SumWeightFrom(ctx, senderID)
-	if err != nil {
-		return 0, err
 	}
 	if wTotal <= 0 {
 		wTotal = 1
@@ -84,8 +211,7 @@ func (g *SocialGraph) GetRelationScore(ctx context.Context, senderID, agentID st
 
 	const gamma = 5.0
 	x := (wPair / wTotal) * gamma
-	score := sigmoid(x)
-	return score, nil
+	return sigmoid(x), nil
 }
 
 // GetGroupEngagement returns the average relation score from a group of senders to an agent.
@@ -105,42 +231,377 @@ func (g *SocialGraph) GetGroupEngagement(ctx context.Context, agentID string, se
 	return total / float64(len(senders)), nil
 }
 
-// DecayAll applies time-based decay to all edges. Returns the number of affected rows.
-// Uses: weight *= decayFactor, where decayFactor = e^(-λ * 1) per call period.
-func (g *SocialGraph) DecayAll(ctx context.Context) (int, error) {
+// DecayAll applies time-based decay to all edges. Returns the number of
+// affected edges. Uses: weight *= decayFactor, where decayFactor = e^(-λ)
+// per call period. Event counts and timestamps are preserved.
+func (g *SocialGraph) DecayAll(_ context.Context) (int, error) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-
 	factor := math.Exp(-g.decayRate)
-	n, err := g.repo.DecayAll(ctx, factor)
-	if err != nil {
-		return 0, err
+	for key, d := range g.idx {
+		d.weight *= factor
+		g.setEdgeLocked(key, *d)
 	}
-	return int(n), nil
+	g.lastDecay = time.Now().UTC()
+	g.writeMetaLocked()
+	g.bumpLocked()
+	n := len(g.idx)
+	g.mu.Unlock()
+
+	g.pub.Wake()
+	g.pub.FlushNow()
+	return n, nil
 }
 
-// GetInteractionRatio returns counts of CO_DISCUSSED, IGNORED, and REPLIED_TO interactions
-// originating from the given agent. This is used to compute collaboration preferences.
-func (g *SocialGraph) GetInteractionRatio(ctx context.Context, agentID string) (coDiscussed, ignored, repliedTo int, err error) {
-	edges, err := g.repo.ListByAgent(ctx, agentID)
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("list edges for interaction ratio: %w", err)
-	}
-
-	for _, e := range edges {
-		switch e.EdgeType {
+// GetInteractionRatio returns counts of CO_DISCUSSED, IGNORED, and REPLIED_TO
+// interactions originating from the given agent. This is used to compute
+// collaboration preferences.
+func (g *SocialGraph) GetInteractionRatio(_ context.Context, agentID string) (coDiscussed, ignored, repliedTo int, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for key := range g.byFrom[agentID] {
+		switch key.edgeType {
 		case "CO_DISCUSSED":
-			coDiscussed += e.EventCount
+			coDiscussed += g.idx[key].eventCount
 		case "IGNORED":
-			ignored += e.EventCount
+			ignored += g.idx[key].eventCount
 		case "REPLIED_TO":
-			repliedTo += e.EventCount
+			repliedTo += g.idx[key].eventCount
 		}
 	}
 	return coDiscussed, ignored, repliedTo, nil
 }
 
-// sigmoid returns the standard logistic function value for x.
+// EnsureAgentNode idempotently creates or upgrades a node to the agent
+// label with current name/role props. Existing edges are untouched.
+func (g *SocialGraph) EnsureAgentNode(id, name, role string) {
+	g.mu.Lock()
+	g.nodeMeta[id] = nodeInfo{label: nodeLabelAgent, name: name, role: role}
+	g.live.AddNode(id, nodeLabelAgent, agentNodeProps(name, role))
+	g.bumpLocked()
+	g.mu.Unlock()
+	g.pub.Wake()
+}
+
+// MetaLastDecay reports when edges were last decayed (restored from
+// snapshots across restarts).
+func (g *SocialGraph) MetaLastDecay() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.lastDecay
+}
+
+// Close stops the publisher with a final synchronous flush. Idempotent.
+func (g *SocialGraph) Close() {
+	g.pub.Close()
+}
+
+// SnapshotFilter mirrors the legacy ListAllWithFilter query parameters.
+type SnapshotFilter struct {
+	Types     []string
+	MinWeight float64 // applied as abs(weight) >= MinWeight when > 0
+	Since     *time.Time
+}
+
+// SnapshotEdges returns filtered edges from the sealed snapshot, ordered by
+// most recent update (then id), matching the legacy SQL ordering.
+func (g *SocialGraph) SnapshotEdges(f SnapshotFilter) []*repository.SocialEdge {
+	pub := g.published.Load()
+	if pub == nil {
+		return nil
+	}
+	typeSet := map[string]bool{}
+	for _, t := range f.Types {
+		if t != "" {
+			typeSet[t] = true
+		}
+	}
+	out := make([]*repository.SocialEdge, 0, pub.EdgeCount())
+	for id := 0; id < pub.EdgeCount(); id++ {
+		se, ok := socialEdgeFromGraph(pub, vectra.EdgeID(id))
+		if !ok {
+			continue
+		}
+		if len(typeSet) > 0 && !typeSet[se.EdgeType] {
+			continue
+		}
+		if f.MinWeight > 0 && math.Abs(se.Weight) < f.MinWeight {
+			continue
+		}
+		if f.Since != nil && se.LastUpdate.Before(*f.Since) {
+			continue
+		}
+		out = append(out, se)
+	}
+	sortSocialEdges(out)
+	return out
+}
+
+// SnapshotAgentEdges returns outgoing and incoming edges for one endpoint
+// from the sealed snapshot, each ordered by most recent update.
+func (g *SocialGraph) SnapshotAgentEdges(id string) (outgoing, incoming []*repository.SocialEdge) {
+	pub := g.published.Load()
+	if pub == nil {
+		return nil, nil
+	}
+	for _, dir := range []vectra.Direction{vectra.DirOut, vectra.DirIn} {
+		vEdges, err := pub.EdgesOf(id, dir)
+		if err != nil {
+			continue
+		}
+		list := make([]*repository.SocialEdge, 0, len(vEdges))
+		for _, ve := range vEdges {
+			if se, ok := socialEdgeFromVectraEdge(pub, ve); ok {
+				list = append(list, se)
+			}
+		}
+		sortSocialEdges(list)
+		if dir == vectra.DirOut {
+			outgoing = list
+		} else {
+			incoming = list
+		}
+	}
+	return outgoing, incoming
+}
+
+// --- locked helpers (single-writer internals; mu must be held) ---
+
+// ensureNodeLocked lazily creates endpoint nodes as external. Agent nodes
+// are upgraded explicitly via EnsureAgentNode (hire path) or during
+// migration via AgentInfo.
+func (g *SocialGraph) ensureNodeLocked(id string) {
+	if _, ok := g.nodeMeta[id]; ok {
+		return
+	}
+	g.nodeMeta[id] = nodeInfo{label: nodeLabelExternal}
+	g.live.AddNode(id, nodeLabelExternal, nil)
+}
+
+// setEdgeLocked is the single mutation funnel (DSN_41 R1): updates the
+// sidecar index first, then mirrors the edge into the live graph with a
+// freshly built props map. Never mutates maps obtained from Vectra.
+func (g *SocialGraph) setEdgeLocked(key edgeKey, d edgeData) {
+	g.idx[key] = &d
+	if g.byFrom[key.from] == nil {
+		g.byFrom[key.from] = map[edgeKey]struct{}{}
+	}
+	g.byFrom[key.from][key] = struct{}{}
+	g.live.UpsertEdge(key.from, key.to, key.edgeType, edgeProps(&d))
+}
+
+func (g *SocialGraph) bumpLocked() {
+	g.version++
+	g.dirty = true
+}
+
+// writeMetaLocked persists lastDecay in the synthetic meta node so it
+// round-trips through snapshots.
+func (g *SocialGraph) writeMetaLocked() {
+	g.nodeMeta[metaNodeKey] = nodeInfo{label: nodeLabelMeta}
+	g.live.AddNode(metaNodeKey, nodeLabelMeta, map[string]any{
+		"last_decay": g.lastDecay.UTC().Format(time.RFC3339),
+	})
+}
+
+// migrateFromLegacy imports every social_edges row without endpoint
+// gating: human/external endpoints participate in scoring exactly as
+// before. Returns the number of edges imported.
+func (g *SocialGraph) migrateFromLegacy(repo *repository.SocialEdgeRepo, agentInfo func(id string) (string, string, bool)) (int, error) {
+	edges, err := repo.ListAll(context.Background())
+	if err != nil {
+		return 0, fmt.Errorf("list legacy social edges: %w", err)
+	}
+	for _, le := range edges {
+		g.migrateNodeLocked(le.FromID, agentInfo)
+		g.migrateNodeLocked(le.ToID, agentInfo)
+		g.setEdgeLocked(edgeKey{from: le.FromID, to: le.ToID, edgeType: le.EdgeType}, edgeData{
+			weight:     le.Weight,
+			eventCount: le.EventCount,
+			lastUpdate: le.LastUpdate.UTC(),
+			createdAt:  le.CreatedAt.UTC(),
+		})
+	}
+	g.bumpLocked()
+	return len(edges), nil
+}
+
+func (g *SocialGraph) migrateNodeLocked(id string, agentInfo func(id string) (string, string, bool)) {
+	if _, ok := g.nodeMeta[id]; ok {
+		return
+	}
+	info := nodeInfo{label: nodeLabelExternal}
+	if agentInfo != nil {
+		if name, role, ok := agentInfo(id); ok {
+			info = nodeInfo{label: nodeLabelAgent, name: name, role: role}
+		}
+	}
+	g.nodeMeta[id] = info
+	if info.label == nodeLabelAgent {
+		g.live.AddNode(id, info.label, agentNodeProps(info.name, info.role))
+	} else {
+		g.live.AddNode(id, info.label, nil)
+	}
+}
+
+// rebuildIndexFromGraph reconstructs the sidecar index from a freshly
+// imported snapshot. Valid because ExportSnapshot compacts tombstones and
+// renumbers IDs densely, so [0, NodeCount/EdgeCount) enumerates everything.
+func (g *SocialGraph) rebuildIndexFromGraph() {
+	for id := 0; id < g.live.EdgeCount(); id++ {
+		e, ok := g.live.EdgeByID(vectra.EdgeID(id))
+		if !ok {
+			continue
+		}
+		from, fromOK := g.live.NodeByID(e.Src)
+		to, toOK := g.live.NodeByID(e.Dst)
+		if !fromOK || !toOK {
+			continue
+		}
+		d := edgeData{
+			weight:     propFloat(e.Props, "weight"),
+			eventCount: propInt(e.Props, "event_count"),
+			lastUpdate: propTime(e.Props, "last_update"),
+			createdAt:  propTime(e.Props, "created_at"),
+		}
+		key := edgeKey{from: from.Key, to: to.Key, edgeType: e.Label}
+		g.idx[key] = &d
+		if g.byFrom[key.from] == nil {
+			g.byFrom[key.from] = map[edgeKey]struct{}{}
+		}
+		g.byFrom[key.from][key] = struct{}{}
+	}
+	for id := 0; id < g.live.NodeCount(); id++ {
+		n, ok := g.live.NodeByID(vectra.NodeID(id))
+		if !ok {
+			continue
+		}
+		if n.Key == metaNodeKey {
+			g.nodeMeta[n.Key] = nodeInfo{label: nodeLabelMeta}
+			g.lastDecay = propTime(n.Props, "last_decay")
+			continue
+		}
+		g.nodeMeta[n.Key] = nodeInfo{label: n.Label, name: propString(n.Props, "name"), role: propString(n.Props, "role")}
+	}
+}
+
+// --- snapshot read helpers ---
+
+func socialEdgeFromGraph(g *vectra.Graph, id vectra.EdgeID) (*repository.SocialEdge, bool) {
+	e, ok := g.EdgeByID(id)
+	if !ok {
+		return nil, false
+	}
+	return socialEdgeFromVectraEdge(g, e)
+}
+
+func socialEdgeFromVectraEdge(g *vectra.Graph, e vectra.Edge) (*repository.SocialEdge, bool) {
+	from, fromOK := g.NodeByID(e.Src)
+	to, toOK := g.NodeByID(e.Dst)
+	if !fromOK || !toOK {
+		return nil, false
+	}
+	return &repository.SocialEdge{
+		ID:         from.Key + "|" + to.Key + "|" + e.Label,
+		FromID:     from.Key,
+		ToID:       to.Key,
+		EdgeType:   e.Label,
+		Weight:     propFloat(e.Props, "weight"),
+		EventCount: propInt(e.Props, "event_count"),
+		LastUpdate: propTime(e.Props, "last_update"),
+		CreatedAt:  propTime(e.Props, "created_at"),
+	}, true
+}
+
+func sortSocialEdges(edges []*repository.SocialEdge) {
+	slices.SortFunc(edges, func(a, b *repository.SocialEdge) int {
+		if !a.LastUpdate.Equal(b.LastUpdate) {
+			if a.LastUpdate.After(b.LastUpdate) {
+				return -1
+			}
+			return 1
+		}
+		if a.ID == b.ID {
+			return 0
+		}
+		if a.ID > b.ID {
+			return -1
+		}
+		return 1
+	})
+}
+
+// --- props codec helpers ---
+
+func edgeProps(d *edgeData) map[string]any {
+	return map[string]any{
+		"weight":      d.weight,
+		"event_count": d.eventCount,
+		"last_update": d.lastUpdate.UTC().Format(time.RFC3339),
+		"created_at":  d.createdAt.UTC().Format(time.RFC3339),
+	}
+}
+
+func agentNodeProps(name, role string) map[string]any {
+	return map[string]any{"name": name, "role": role}
+}
+
+// propFloat/propInt tolerate the float64-widening that Vectra's snapshot
+// codec applies to all numbers on round-trip (upstream store contract).
+func propFloat(props map[string]any, key string) float64 {
+	switch v := props[key].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	}
+	return 0
+}
+
+func propInt(props map[string]any, key string) int {
+	switch v := props[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	}
+	return 0
+}
+
+func propString(props map[string]any, key string) string {
+	s, _ := props[key].(string)
+	return s
+}
+
+func propTime(props map[string]any, key string) time.Time {
+	s, _ := props[key].(string)
+	t, _ := time.Parse(time.RFC3339, s)
+	return t
+}
+
 func sigmoid(x float64) float64 {
 	return 1.0 / (1.0 + math.Exp(-x))
+}
+
+func parseSocialDuration(raw string, fallback time.Duration, logger *slog.Logger) time.Duration {
+	if raw == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		logger.Warn("invalid social config duration, using fallback", "value", raw, "fallback", fallback.String())
+		return fallback
+	}
+	return d
+}
+
+func readSnapshotFile(path string) ([]byte, error) {
+	return os.ReadFile(path)
+}
+
+func renameFile(oldPath, newPath string) error {
+	return os.Rename(oldPath, newPath)
 }

@@ -69,7 +69,7 @@ func setupAutoChatTest(t *testing.T) *autoChatTestFixture {
 	chatMgr := engine.NewChatRoomManager(roomRepo, messageRepo, agentRepo, eventBus, corp.ID)
 	registry := engine.NewAgentRegistry()
 	socialEdgeRepo := repository.NewSocialEdgeRepo(db.DB)
-	socialGraph := engine.NewSocialGraph(socialEdgeRepo, 0.02)
+	socialGraph := engine.NewSocialGraph(engine.SocialGraphDeps{LegacyRepo: socialEdgeRepo})
 	topicTracker := engine.NewTopicTracker(5, nil, nil, eventBus)
 
 	coordCfg := engine.DefaultSpeakingCoordinatorConfig()
@@ -821,7 +821,7 @@ func TestAutoChat_DirectReply_WholeOutput(t *testing.T) {
 	})
 
 	socialEdgeRepo := repository.NewSocialEdgeRepo(f.db.DB)
-	socialGraph := engine.NewSocialGraph(socialEdgeRepo, 0.02)
+	socialGraph := engine.NewSocialGraph(engine.SocialGraphDeps{LegacyRepo: socialEdgeRepo})
 	topicTracker := engine.NewTopicTracker(5, nil, nil, f.eventBus)
 	coordCfg := engine.DefaultSpeakingCoordinatorConfig()
 	coordCfg.BatchWindow = 50 * time.Millisecond
@@ -893,7 +893,7 @@ func TestAutoChat_DirectReply_Streaming(t *testing.T) {
 	})
 
 	socialEdgeRepo := repository.NewSocialEdgeRepo(f.db.DB)
-	socialGraph := engine.NewSocialGraph(socialEdgeRepo, 0.02)
+	socialGraph := engine.NewSocialGraph(engine.SocialGraphDeps{LegacyRepo: socialEdgeRepo})
 	topicTracker := engine.NewTopicTracker(5, nil, nil, f.eventBus)
 	coordCfg := engine.DefaultSpeakingCoordinatorConfig()
 	coordCfg.BatchWindow = 50 * time.Millisecond
@@ -975,7 +975,7 @@ func TestAutoChat_DirectReply_StreamingFallback(t *testing.T) {
 	})
 
 	socialEdgeRepo := repository.NewSocialEdgeRepo(f.db.DB)
-	socialGraph := engine.NewSocialGraph(socialEdgeRepo, 0.02)
+	socialGraph := engine.NewSocialGraph(engine.SocialGraphDeps{LegacyRepo: socialEdgeRepo})
 	topicTracker := engine.NewTopicTracker(5, nil, nil, f.eventBus)
 	coordCfg := engine.DefaultSpeakingCoordinatorConfig()
 	coordCfg.BatchWindow = 50 * time.Millisecond

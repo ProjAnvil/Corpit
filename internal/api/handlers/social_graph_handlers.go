@@ -57,10 +57,11 @@ type agentEdgesResponse struct {
 }
 
 // GetGraph returns the full social relationship graph with optional edge filters.
+// DSN_41: reads the sealed Vectra snapshot instead of the frozen table.
 func (h *Handler) GetGraph(c fiber.Ctx) error {
 	ctx := c.Context()
-	repo := h.eng.SocialEdgeRepo()
-	if repo == nil {
+	sg := h.eng.SocialGraph
+	if sg == nil {
 		return fiber.NewError(fiber.StatusServiceUnavailable, "social graph not ready")
 	}
 
@@ -78,10 +79,7 @@ func (h *Handler) GetGraph(c fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	edges, err := repo.ListAllWithFilter(ctx, types, minWeight, since)
-	if err != nil {
-		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
-	}
+	edges := sg.SnapshotEdges(engine.SnapshotFilter{Types: types, MinWeight: minWeight, Since: since})
 	deptNames := h.departmentNames(ctx)
 	agentNames := agentNameMap(agents)
 	nodes := make([]graphNodeDTO, 0, len(agents))
@@ -105,22 +103,15 @@ func (h *Handler) GetGraph(c fiber.Ctx) error {
 // GetAgentEdges returns all outgoing and incoming social edges for one agent.
 func (h *Handler) GetAgentEdges(c fiber.Ctx) error {
 	ctx := c.Context()
-	repo := h.eng.SocialEdgeRepo()
-	if repo == nil {
+	sg := h.eng.SocialGraph
+	if sg == nil {
 		return fiber.NewError(fiber.StatusServiceUnavailable, "social graph not ready")
 	}
 	agentID := c.Params("id")
 	if _, err := h.eng.OrgManager.GetAgent(ctx, agentID); err != nil {
 		return fiber.NewError(fiber.StatusNotFound, "agent not found")
 	}
-	outgoing, err := repo.ListByAgent(ctx, agentID)
-	if err != nil {
-		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
-	}
-	incoming, err := repo.ListEdgesToAgent(ctx, agentID)
-	if err != nil {
-		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
-	}
+	outgoing, incoming := sg.SnapshotAgentEdges(agentID)
 	agents, err := h.eng.OrgManager.ListAgents(ctx)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
@@ -136,18 +127,15 @@ func (h *Handler) GetAgentEdges(c fiber.Ctx) error {
 // GetStats returns aggregate social graph statistics.
 func (h *Handler) GetStats(c fiber.Ctx) error {
 	ctx := c.Context()
-	repo := h.eng.SocialEdgeRepo()
-	if repo == nil {
+	sg := h.eng.SocialGraph
+	if sg == nil {
 		return fiber.NewError(fiber.StatusServiceUnavailable, "social graph not ready")
 	}
 	agents, err := h.eng.OrgManager.ListAgents(ctx)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	edges, err := repo.ListAll(ctx)
-	if err != nil {
-		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
-	}
+	edges := sg.SnapshotEdges(engine.SnapshotFilter{})
 	return c.JSON(statsFromEdges(len(agents), filterKnownAgentEdges(edges, agentNameMap(agents))))
 }
 

@@ -374,7 +374,10 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	)
 
 	// Initialize auto group-chat infrastructure
-	e.SocialGraph = NewSocialGraph(e.socialEdgeRepo, 0.02)
+	// DSN_41: the social graph runs on the embedded Vectra engine. The
+	// corpName set above scopes the snapshot file; the frozen legacy table
+	// serves as the one-time migration source.
+	e.SocialGraph = NewSocialGraph(e.newSocialGraphDeps())
 	// TopicTracker initialized after agent boot to obtain a real AI provider
 
 	// Initialize organization & task managers
@@ -959,24 +962,35 @@ func (e *Engine) startMemoryDecay() {
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
 
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if n, err := e.DecayManager.DecayAll(ctx); err != nil {
-					e.logger.Error("memory decay failed", "error", err)
-				} else if n > 0 {
-					e.logger.Info("memory decay completed", "decayed", n)
-				}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n, err := e.DecayManager.DecayAll(ctx); err != nil {
+				e.logger.Error("memory decay failed", "error", err)
+			} else if n > 0 {
+				e.logger.Info("memory decay completed", "decayed", n)
+			}
 
-				if n, err := e.DecayManager.CleanExpired(ctx); err != nil {
-					e.logger.Error("expired memory cleanup failed", "error", err)
+			if n, err := e.DecayManager.CleanExpired(ctx); err != nil {
+				e.logger.Error("expired memory cleanup failed", "error", err)
+			} else if n > 0 {
+				e.logger.Info("expired memories cleaned", "count", n)
+			}
+
+			// DSN_41: social edge decay (λ per day). The hourly tick gates
+			// on 24h since the last decay; lastDecay round-trips through
+			// the graph snapshot across restarts.
+			if e.SocialGraph != nil && time.Since(e.SocialGraph.MetaLastDecay()) >= 24*time.Hour {
+				if n, err := e.SocialGraph.DecayAll(ctx); err != nil {
+					e.logger.Error("social graph decay failed", "error", err)
 				} else if n > 0 {
-					e.logger.Info("expired memories cleaned", "count", n)
+					e.logger.Info("social graph decay completed", "decayed", n)
 				}
 			}
 		}
+	}
 	}()
 }
 
@@ -1004,6 +1018,11 @@ func (e *Engine) Stop() error {
 	// under the write lock, clears them, then stops each scheduler outside the
 	// lock (scheduler Stop may block on <-done).
 	e.schedReg.StopAll()
+	// DSN_41: flush the social graph snapshot after all writers (schedulers)
+	// have stopped, so tail interactions are persisted.
+	if e.SocialGraph != nil {
+		e.SocialGraph.Close()
+	}
 	for _, rt := range e.AgentRegistry.List() {
 		rt.SetStatus(agent.StatusOffline)
 	}
@@ -1514,7 +1533,45 @@ func (e *Engine) InitManagers() {
 		e.roomRepo, e.messageRepo, e.agentRepo, e.EventBus, e.corpID,
 	)
 	e.TaskManager = NewTaskManager(e.taskRepo, e.artifactRepo, e.ChatRoomManager, e.EventBus, e.corpID)
-	e.SocialGraph = NewSocialGraph(e.socialEdgeRepo, 0.02)
+	// DSN_41: close the previous instance first so re-init cannot leak its
+	// publisher goroutine. Schedulers/onboarders built before the rebuild
+	// keep stale pointers — InitManagers has no production callers, tests
+	// own that trade-off.
+	if e.SocialGraph != nil {
+		e.SocialGraph.Close()
+	}
+	e.SocialGraph = NewSocialGraph(e.newSocialGraphDeps())
+}
+
+// newSocialGraphDeps assembles the Vectra-backed social graph dependencies
+// (DSN_41 §5.3): the corp-scoped snapshot path, config knobs, the frozen
+// legacy table as migration source, and an agent lookup for node labelling.
+// Test harnesses may build engines with nil Config/agentRepo, so every
+// dependency degrades to its zero value instead of panicking.
+func (e *Engine) newSocialGraphDeps() SocialGraphDeps {
+	var cfg config.SocialConfig
+	if e.Config != nil {
+		cfg = e.Config.Social
+	}
+	deps := SocialGraphDeps{
+		CorpName: e.corpName,
+		Cfg:      cfg,
+		AgentInfo: func(id string) (name, role string, ok bool) {
+			if e.agentRepo == nil {
+				return "", "", false
+			}
+			ag, err := e.agentRepo.GetByID(context.Background(), id)
+			if err != nil || ag == nil {
+				return "", "", false
+			}
+			return ag.Name, ag.Role, true
+		},
+		Logger: e.logger,
+	}
+	if e.socialEdgeRepo != nil {
+		deps.LegacyRepo = e.socialEdgeRepo
+	}
+	return deps
 }
 
 // CorpName returns the cached corp name.
@@ -1580,6 +1637,12 @@ func (e *Engine) HireAndBoot(ctx context.Context, req HireRequest) (*repository.
 	// Boot the runtime
 	if err := e.bootAgent(ctx, agentRec); err != nil {
 		return agentRec, fmt.Errorf("boot agent: %w", err)
+	}
+
+	// DSN_41: register the hire in the social graph so the node carries the
+	// agent label before any interaction creates edges through it.
+	if e.SocialGraph != nil {
+		e.SocialGraph.EnsureAgentNode(agentRec.ID, agentRec.Name, agentRec.Role)
 	}
 
 	return agentRec, nil

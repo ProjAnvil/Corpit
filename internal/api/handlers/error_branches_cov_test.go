@@ -291,16 +291,22 @@ func TestHCDecisionAndSocialTableErrors(t *testing.T) {
 	hcDropTable(t, env, "decision_records")
 	assert.Equal(t, http.StatusInternalServerError, doGet(t, env.app, "/api/v1/decisions").StatusCode)
 	assert.Equal(t, http.StatusInternalServerError, doGet(t, env.app, "/api/v1/decisions/any").StatusCode)
+}
 
-	envS := hcSetupEnv(t)
-	edgeAgent := hcNewAgent(t, envS, "EdgeOwner")
-	hcDropTable(t, envS, "social_edges")
-	assert.Equal(t, http.StatusInternalServerError,
-		doGet(t, envS.app, "/api/v1/social-graph").StatusCode)
-	assert.Equal(t, http.StatusInternalServerError,
-		doGet(t, envS.app, "/api/v1/social-graph/agents/"+edgeAgent.ID+"/edges").StatusCode)
-	assert.Equal(t, http.StatusInternalServerError,
-		doGet(t, envS.app, "/api/v1/social-graph/stats").StatusCode)
+// DSN_41: the social graph is the in-memory Vectra engine — there is no
+// table to drop anymore. The successor branch is "engine not started":
+// a nil SocialGraph must 503 all three endpoints.
+func TestHCSocialGraph_NotReady(t *testing.T) {
+	env := hcSetupEnv(t)
+	hcNewAgent(t, env, "EdgeOwner")
+	orig := env.eng.SocialGraph
+	env.eng.SocialGraph = nil
+	t.Cleanup(func() { env.eng.SocialGraph = orig })
+
+	assert.Equal(t, http.StatusServiceUnavailable, doGet(t, env.app, "/api/v1/social-graph").StatusCode)
+	assert.Equal(t, http.StatusServiceUnavailable,
+		doGet(t, env.app, "/api/v1/social-graph/agents/someone/edges").StatusCode)
+	assert.Equal(t, http.StatusServiceUnavailable, doGet(t, env.app, "/api/v1/social-graph/stats").StatusCode)
 }
 
 func TestHCSchedulerConfigTableError(t *testing.T) {
@@ -359,14 +365,23 @@ func TestHCSocialGraph_UnknownFromAgentEdgeFiltered(t *testing.T) {
 	env := hcSetupEnv(t)
 	ctx := context.Background()
 	ag := hcNewAgent(t, env, "Known")
-	require.NoError(t, env.eng.SocialEdgeRepo().Upsert(ctx, &repository.SocialEdge{
-		FromID: "ghost-agent", ToID: ag.ID, EdgeType: "MENTIONED", Weight: 1,
-	}))
+	other := hcNewAgent(t, env, "Other")
 
-	resp := doGet(t, env.app, "/api/v1/social-graph")
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	edges := readBody(t, resp)["edges"].([]any)
-	assert.Empty(t, edges, "edges from unknown agents must be filtered out")
+	// The ghost endpoint is a first-class external node in the graph; the
+	// API read side must still filter its edge out.
+	require.NoError(t, env.eng.SocialGraph.RecordInteraction(ctx, "ghost-agent", ag.ID, "MENTIONED"))
+	require.NoError(t, env.eng.SocialGraph.RecordInteraction(ctx, other.ID, ag.ID, "MENTIONED"))
+
+	// Published snapshots refresh shortly after writes; wait until exactly
+	// the known edge is visible (the ghost one filtered).
+	require.Eventually(t, func() bool {
+		resp := doGet(t, env.app, "/api/v1/social-graph")
+		if resp.StatusCode != http.StatusOK {
+			return false
+		}
+		edges := readBody(t, resp)["edges"].([]any)
+		return len(edges) == 1
+	}, 2*time.Second, 20*time.Millisecond)
 }
 
 // ---------------------------------------------------------------------------

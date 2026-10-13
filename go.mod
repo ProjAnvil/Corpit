@@ -1,6 +1,6 @@
 module github.com/ProjAnvil/Corpit
 
-go 1.26.4
+go 1.27.2
 
 require (
 	github.com/ProjAnvil/LadyM v0.5.2
@@ -62,6 +62,7 @@ require (
 	github.com/pgvector/pgvector-go/pgx v0.4.1 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect
 	github.com/pmezard/go-difflib v1.0.0 // indirect
+	github.com/projanvil/vectra v0.2.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/sagikazarmark/locafero v0.11.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect

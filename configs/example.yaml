@@ -34,3 +34,14 @@ frontend:
   # API 服务地址，前端通过此地址与后端通信
   # 开发环境使用 Vite dev server 地址，生产环境使用后端实际地址
   api_url: "http://localhost:5173"
+
+# ─── 社交图谱配置（DSN_41，Vectra 内存图引擎） ────────────────
+social:
+  # 每日衰减 λ：无交互的关系边权重按 e^(-λ) 逐日回落（默认 0.02）
+  # decay_rate: 0.02
+  # 快照发布合并窗口：写入后图快照的密封/发布节流（默认 100ms）
+  # publish_debounce: 100ms
+  # 落盘 debounce：崩溃时最多丢失该窗口内的交互记录（默认 3s）
+  # persist_debounce: 3s
+  # 兜底周期落盘：脏图的强制刷盘周期（默认 60s）
+  # persist_interval: 60s

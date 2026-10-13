@@ -9,6 +9,7 @@ package repository_test
 
 import (
 	"context"
+	"time"
 	"testing"
 
 	"github.com/ProjAnvil/Corpit/internal/storage"
@@ -197,18 +198,14 @@ func TestRCScanErrors_SocialEdges(t *testing.T) {
 	repo := repository.NewSocialEdgeRepo(db.DB)
 	ctx := context.Background()
 
-	require.NoError(t, repo.Upsert(ctx, &repository.SocialEdge{FromID: "a", ToID: "b", EdgeType: "T", Weight: 1}))
+	// DSN_41: the repo is the read-only migration face — seed via SQL.
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := db.DB.Exec(`INSERT INTO social_edges (id, from_id, to_id, edge_type, weight, event_count, last_update, created_at)
+		VALUES ('e1', 'a', 'b', 'T', 1, 1, ?, ?)`, now, now)
+	require.NoError(t, err)
 	rcCorrupt(t, db, "social_edges", "weight")
 
-	_, err := repo.ListAll(ctx)
-	require.Error(t, err)
-	_, err = repo.ListAllWithFilter(ctx, nil, 0, nil)
-	require.Error(t, err)
-	_, err = repo.ListByAgent(ctx, "a")
-	require.Error(t, err)
-	_, err = repo.ListEdgesToAgent(ctx, "b")
-	require.Error(t, err)
-	_, err = repo.GetEdge(ctx, "a", "b", "T")
+	_, err = repo.ListAll(ctx)
 	require.Error(t, err)
 }
 

@@ -174,7 +174,7 @@ func setupDecideAutoChat(t *testing.T, providerName string, prov provider.AIProv
 		corp.ID,
 	)
 	registry := engine.NewAgentRegistry()
-	socialGraph := engine.NewSocialGraph(repository.NewSocialEdgeRepo(db.DB), 0.02)
+	socialGraph := engine.NewSocialGraph(engine.SocialGraphDeps{LegacyRepo: repository.NewSocialEdgeRepo(db.DB)})
 	topicTracker := engine.NewTopicTracker(5, nil, nil, eventBus)
 
 	coordCfg := engine.DefaultSpeakingCoordinatorConfig()

@@ -20,6 +20,7 @@ type Config struct {
 	Frontend FrontendConfig `mapstructure:"frontend"`
 	Sandbox  SandboxConfig  `mapstructure:"sandbox"`
 	Features FeaturesConfig `mapstructure:"features"`
+	Social   SocialConfig   `mapstructure:"social"`
 }
 
 // FeaturesConfig carries runtime feature flags that gate progressive
@@ -89,6 +90,42 @@ type LoggingConfig struct {
 
 type FrontendConfig struct {
 	APIURL string `mapstructure:"api_url"`
+}
+
+// SocialConfig configures the DSN_41 Vectra-backed social graph engine.
+// Durations are strings (viper/yaml convention); consumers parse them once
+// via Resolved(). All fields have defaults so an absent `social:` section
+// keeps the engine fully functional with zero configuration.
+type SocialConfig struct {
+	// DecayRate is the daily decay λ applied to edge weights (DSN_41 B1).
+	// Edges with no interactions drift toward the 0.05 baseline.
+	DecayRate float64 `mapstructure:"decay_rate"`
+	// PublishDebounce coalesces snapshot publications after writes.
+	PublishDebounce string `mapstructure:"publish_debounce"`
+	// PersistDebounce bounds the crash-loss window for snapshot flushes.
+	PersistDebounce string `mapstructure:"persist_debounce"`
+	// PersistInterval is the safety-net flush period for dirty graphs.
+	PersistInterval string `mapstructure:"persist_interval"`
+}
+
+// Resolved returns cfg with defaults substituted for zero values, so that
+// manually-constructed Config structs (tests, embedders) behave like
+// file-loaded ones without repeating the defaults.
+func (c SocialConfig) Resolved() SocialConfig {
+	out := c
+	if out.DecayRate <= 0 {
+		out.DecayRate = 0.02
+	}
+	if out.PublishDebounce == "" {
+		out.PublishDebounce = "100ms"
+	}
+	if out.PersistDebounce == "" {
+		out.PersistDebounce = "3s"
+	}
+	if out.PersistInterval == "" {
+		out.PersistInterval = "60s"
+	}
+	return out
 }
 
 // --- Legacy types retained for JSON serialization in database records ---
@@ -283,6 +320,10 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("logging.level", "info")
 	v.SetDefault("logging.format", "json")
 	v.SetDefault("frontend.api_url", "http://localhost:5173")
+	v.SetDefault("social.decay_rate", 0.02)
+	v.SetDefault("social.publish_debounce", "100ms")
+	v.SetDefault("social.persist_debounce", "3s")
+	v.SetDefault("social.persist_interval", "60s")
 
 	// Environment variable binding
 	v.SetEnvPrefix("CORPIT")

@@ -126,7 +126,7 @@ func TestInterfaceSatisfaction_SocialGrapher(t *testing.T) {
 	require.NoError(t, storage.Migrate(db.DB))
 	t.Cleanup(func() { db.Close() })
 
-	var sg engine.SocialGrapher = engine.NewSocialGraph(repository.NewSocialEdgeRepo(db.DB), 0.02)
+	var sg engine.SocialGrapher = engine.NewSocialGraph(engine.SocialGraphDeps{LegacyRepo: repository.NewSocialEdgeRepo(db.DB)})
 
 	ctx := context.Background()
 	err = sg.RecordInteraction(ctx, "alice", "bob", "MENTIONED")

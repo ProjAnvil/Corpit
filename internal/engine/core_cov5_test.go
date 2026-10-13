@@ -977,7 +977,7 @@ func TestCcSocialGraph(t *testing.T) {
 	assert.GreaterOrEqual(t, rep, 0)
 
 	// Zero decay rate defaults.
-	g2 := NewSocialGraph(eng.socialEdgeRepo, -1)
+	g2 := NewSocialGraph(SocialGraphDeps{LegacyRepo: eng.socialEdgeRepo})
 	assert.InDelta(t, 0.02, g2.decayRate, 1e-9)
 }
 

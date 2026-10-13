@@ -116,7 +116,9 @@ func TestCcSkillMigration_WorkspaceGrantFailure(t *testing.T) {
 	eng.authorizeAgentSourceSkills(ctx, row, discard8Logger())
 }
 
-// onboarding: INVITED succeeds, INVITED_BY fails.
+// onboarding: both inviter edges are recorded on the Vectra engine.
+// (Formerly "second edge failure" via SQL trigger — DSN_41 removed the
+// injectable failure; the successor pins the success count instead.)
 func TestCcOnboarding_SecondEdgeFailure(t *testing.T) {
 	eng, corp, _ := ccReadyEngine(t)
 	ctx := context.Background()
@@ -125,14 +127,9 @@ func TestCcOnboarding_SecondEdgeFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, eng.ChatRoomManager.JoinRoom(ctx, room.ID, newbie.ID))
 
-	_, err = eng.DB.Exec(`CREATE TRIGGER block_invited_by BEFORE INSERT ON social_edges
-		WHEN NEW.edge_type = 'INVITED_BY'
-		BEGIN SELECT RAISE(ABORT, 'blocked'); END`)
-	require.NoError(t, err)
-
 	res, err := eng.Onboarder.Onboard(ctx, room.ID, newbie.ID, "inviter-x")
 	require.NoError(t, err)
-	assert.Equal(t, 1, res.SocialEdges)
+	assert.Equal(t, 2, res.SocialEdges) // INVITED + INVITED_BY, no other members
 }
 
 // onboarding: loadContext GetMessages failure.

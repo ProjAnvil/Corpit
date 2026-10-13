@@ -273,20 +273,9 @@ func TestCcSkillMigration_Leftovers(t *testing.T) {
 func TestCcOnboarding_Leftovers(t *testing.T) {
 	ctx := ctx7()
 
-	t.Run("inviter edge failure", func(t *testing.T) {
-		eng, corp, _ := ccReadyEngine(t)
-		newbie := ccCreateAgent(t, eng.DB, corp.ID, "EdgeFail", "R", "IC")
-		ccRegisterRuntime(t, eng, newbie, &ccMockProvider{resp: "x"})
-		room, err := eng.ChatRoomManager.CreateRoom(ctx, "edge-fail", "p", "human")
-		require.NoError(t, err)
-		require.NoError(t, eng.ChatRoomManager.JoinRoom(ctx, room.ID, newbie.ID))
-		_, err = eng.DB.Exec("DROP TABLE social_edges")
-		require.NoError(t, err)
-		// INVITED recording fails → Onboard still succeeds with 0 edges.
-		res, err := eng.Onboarder.Onboard(ctx, room.ID, newbie.ID, "some-inviter")
-		require.NoError(t, err)
-		assert.Equal(t, 0, res.SocialEdges)
-	})
+	// DSN_41: the "inviter edge failure" subtest (DROP TABLE social_edges)
+	// is gone — the Vectra engine has no table to drop and edge recording
+	// cannot fail mid-onboarding.
 
 	t.Run("member listing failure", func(t *testing.T) {
 		eng, corp, _ := ccReadyEngine(t)

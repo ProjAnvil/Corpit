@@ -186,4 +186,6 @@ var mcAllToolNames = []string{
 	"corpit_promote_skill",
 	// web (DSN_42 W3)
 	"corpit_read_url",
+	// social graph queries (DSN_43)
+	"corpit_social_query", "corpit_social_connections",
 }

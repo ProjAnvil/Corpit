@@ -43,6 +43,11 @@ var toolPermissionMap = map[string]toolPermission{
 	// Web tools (DSN_42 W3): external reads are gated as file-read class —
 	// the nearest existing semantic for "fetch a document from outside".
 	"corpit_read_url": {Resource: engine.ResourceFile, Action: engine.ActionRead},
+
+	// Social graph queries (DSN_43): relationship facts about agents —
+	// read-only, same information class as the colleagues listing.
+	"corpit_social_query":       {Resource: engine.ResourceAgent, Action: engine.ActionRead},
+	"corpit_social_connections": {Resource: engine.ResourceAgent, Action: engine.ActionRead},
 }
 
 // checkToolPermission checks whether the agent is allowed to call the given tool.

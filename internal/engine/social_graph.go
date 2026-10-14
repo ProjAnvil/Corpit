@@ -61,9 +61,9 @@ type edgeData struct {
 }
 
 type nodeInfo struct {
-	label    string
-	name     string
-	role     string
+	label string
+	name  string
+	role  string
 }
 
 // SocialGraphDeps carries everything NewSocialGraph needs. CorpName empty
@@ -93,8 +93,8 @@ type SocialGraph struct {
 	pub       *graphPublisher
 	decayRate float64
 
-	version  uint64 // guarded by mu
-	dirty    bool   // guarded by mu
+	version   uint64    // guarded by mu
+	dirty     bool      // guarded by mu
 	lastDecay time.Time // guarded by mu
 }
 
@@ -151,6 +151,15 @@ func NewSocialGraph(deps SocialGraphDeps) *SocialGraph {
 			sg.pub.flush() // synchronous first persist (spec §4.4)
 		}
 	}
+
+	// DSN_43: declare the property index AFTER the restore/migration
+	// branches — the restore path replaces sg.live wholesale and only
+	// re-registers index keys carried by the snapshot file, so a
+	// declaration made earlier is silently dropped (and re-declaring on a
+	// sealed graph is a no-op, never an error). The legacy-migration first
+	// flush above therefore writes no declaration; the next flush
+	// (debounce/ticker/Close) self-heals the snapshot.
+	sg.live.IndexProperty("name")
 
 	sg.pub.publishOnce() // synchronous first publish: no nil-published window
 	sg.pub.start()
@@ -343,25 +352,99 @@ func (g *SocialGraph) SnapshotAgentEdges(id string) (outgoing, incoming []*repos
 	if pub == nil {
 		return nil, nil
 	}
-	for _, dir := range []vectra.Direction{vectra.DirOut, vectra.DirIn} {
-		vEdges, err := pub.EdgesOf(id, dir)
-		if err != nil {
-			continue
-		}
-		list := make([]*repository.SocialEdge, 0, len(vEdges))
-		for _, ve := range vEdges {
-			if se, ok := socialEdgeFromVectraEdge(pub, ve); ok {
-				list = append(list, se)
-			}
-		}
-		sortSocialEdges(list)
-		if dir == vectra.DirOut {
-			outgoing = list
-		} else {
-			incoming = list
+	return snapshotEdgesDirected(pub, id, vectra.DirOut), snapshotEdgesDirected(pub, id, vectra.DirIn)
+}
+
+// snapshotEdgesDirected lists one direction's edges of one endpoint from a
+// sealed snapshot, newest first. EdgesOf errors (unknown endpoint) yield an
+// empty list — "no relationship" and "unknown endpoint" share the same
+// answer for read paths.
+func snapshotEdgesDirected(pub *vectra.Graph, id string, dir vectra.Direction) []*repository.SocialEdge {
+	vEdges, err := pub.EdgesOf(id, dir)
+	if err != nil {
+		return nil
+	}
+	list := make([]*repository.SocialEdge, 0, len(vEdges))
+	for _, ve := range vEdges {
+		if se, ok := socialEdgeFromVectraEdge(pub, ve); ok {
+			list = append(list, se)
 		}
 	}
-	return outgoing, incoming
+	sortSocialEdges(list)
+	return list
+}
+
+// SocialConnection is one directed relationship with the peer's resolved
+// display name, shaped for the DSN_43 agent-facing MCP tools.
+type SocialConnection struct {
+	PeerID     string    `json:"agent_id"`
+	PeerName   string    `json:"name"`
+	EdgeType   string    `json:"edge_type"`
+	Weight     float64   `json:"weight"`
+	EventCount int       `json:"event_count"`
+	LastUpdate time.Time `json:"last_update"`
+}
+
+// ConnectionsOf returns one hop of relationships for an endpoint from the
+// published snapshot, with peer names resolved (agent nodes carry a name
+// prop; external endpoints — e.g. the literal "human" inviter — fall back
+// to their endpoint ID). dir is "out" (default) or "in".
+func (g *SocialGraph) ConnectionsOf(key, dir string) []SocialConnection {
+	pub := g.published.Load()
+	if pub == nil {
+		return nil
+	}
+	vDir := vectra.DirOut
+	if dir == "in" {
+		vDir = vectra.DirIn
+	}
+	edges := snapshotEdgesDirected(pub, key, vDir)
+	out := make([]SocialConnection, 0, len(edges))
+	for _, e := range edges {
+		peerID := e.ToID
+		if vDir == vectra.DirIn {
+			peerID = e.FromID
+		}
+		peerName := peerID
+		if n, ok := pub.NodeByKey(peerID); ok {
+			if name := propString(n.Props, "name"); name != "" {
+				peerName = name
+			}
+		}
+		out = append(out, SocialConnection{
+			PeerID: peerID, PeerName: peerName,
+			EdgeType: e.EdgeType, Weight: e.Weight,
+			EventCount: e.EventCount, LastUpdate: e.LastUpdate,
+		})
+	}
+	return out
+}
+
+// CypherQuery runs a read-only Cypher-subset query against the published
+// sealed snapshot (DSN_43). The engine itself has no row cap, so rows are
+// truncated here: total reports the full result size and truncated flags
+// the cut. Engine errors (parse/semantic, with line:col) propagate as-is
+// so callers can surface them for self-correction.
+func (g *SocialGraph) CypherQuery(query string, limit int) (columns []string, rows []map[string]any, total int, truncated bool, err error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	pub := g.published.Load()
+	if pub == nil {
+		return nil, nil, 0, false, nil
+	}
+	res, err := pub.Cypher(query)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	total = len(res.Rows)
+	truncated = total > limit
+	if truncated {
+		rows = res.Rows[:limit]
+	} else {
+		rows = res.Rows
+	}
+	return res.Columns, rows, total, truncated, nil
 }
 
 // --- locked helpers (single-writer internals; mu must be held) ---

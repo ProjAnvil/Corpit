@@ -165,11 +165,12 @@ func TestCmInitCmd_ProviderFlag_Invalid(t *testing.T) {
 
 func TestCmInitCmd_ProviderFlag_SkipEmptyKey(t *testing.T) {
 	home := cmTempHome(t)
-	// Piped stdin with an empty line: the interactive provider setup skips
-	// and the rest of init completes normally.
-	cmWithStdin(t, "\n")
+	// Piped stdin: partner line (default anthropic) followed by an empty
+	// API key line — the interactive provider setup skips and the rest of
+	// init completes normally.
+	cmWithStdin(t, "anthropic\n\n")
 
-	out, err := cmExec(t, initCmd, "init", "--name", "Acme", "--provider", "openai")
+	out, err := cmExec(t, initCmd, "init", "--name", "Acme", "--provider", "langchain")
 	require.NoError(t, err)
 	assert.Contains(t, out, "initialized successfully")
 	assert.Contains(t, out, "Skipped (no API key provided)")

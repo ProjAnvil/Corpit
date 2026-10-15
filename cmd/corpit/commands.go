@@ -509,63 +509,83 @@ func removePIDFile() {
 	os.Remove(config.PIDFilePath())
 }
 
-// setupProvider interactively configures a provider with an encrypted API key.
+// partnerDisplayNames maps langchain partner ids to their prompt display
+// names. DSN_46: langchain is the sole agent provider; the upstream LLM is
+// chosen via the partner key in the provider config JSON.
+var partnerDisplayNames = map[string]string{
+	"anthropic": "Anthropic",
+	"openai":    "OpenAI",
+	"ollama":    "Ollama",
+	"gemini":    "Google Gemini",
+}
+
+// setupProvider interactively configures the langchain provider: the user
+// selects an upstream partner (anthropic/openai/ollama/gemini), supplies an
+// API key (encrypted; optional for keyless partners) and an optional model
+// name.
 func setupProvider(ctx context.Context, db *sql.DB, encKeyRepo *repository.EncryptionKeyRepo, providerType string) error {
-	// DSN_45: claude-api is gone. Anthropic models are configured as
-	// langchain with partner=anthropic.
-	validProviders := map[string]string{
-		"openai":    "OpenAI",
-		"langchain": "LangChain",
-		"gemini":    "Google Gemini",
+	if providerType != "langchain" {
+		return fmt.Errorf("unsupported provider: %s (supported: langchain)", providerType)
 	}
 
-	displayName, ok := validProviders[providerType]
-	if !ok {
-		return fmt.Errorf("unsupported provider: %s (supported: openai, langchain, gemini)", providerType)
+	fmt.Println("\n🔧 Configuring LangChain provider...")
+
+	// All prompts share one reader so piped multi-line stdin is consumed in
+	// prompt order (separate bufio.Readers would each race ahead on their own
+	// Read call and swallow later lines into discarded buffers).
+	reader := bufio.NewReader(os.Stdin)
+
+	partner := readPartnerSelection(reader)
+
+	// ollama runs locally and gemini keys are optional in the langchain
+	// partner config — an empty key is accepted for both.
+	keyOptional := partner == "ollama" || partner == "gemini"
+	keyHint := ""
+	if keyOptional {
+		keyHint = " (press Enter to run keyless)"
 	}
-
-	fmt.Printf("\n🔧 Configuring %s provider...\n", displayName)
-
-	// Read API key with masking
-	apiKey, err := readMaskedInput(fmt.Sprintf("   Enter %s API Key: ", displayName))
+	apiKey, err := readMaskedInput(reader, fmt.Sprintf("   Enter %s API key%s: ", partnerDisplayNames[partner], keyHint))
 	if err != nil {
 		return fmt.Errorf("read API key: %w", err)
 	}
-	if apiKey == "" {
+	if apiKey == "" && !keyOptional {
 		fmt.Println("   ⏭  Skipped (no API key provided)")
 		return nil
 	}
 
 	// Read model (optional)
-	reader := bufio.NewReader(os.Stdin)
 	fmt.Printf("   Enter model name (press Enter for default): ")
 	model, _ := reader.ReadString('\n')
 	model = strings.TrimSpace(model)
 
-	// Encrypt API key
-	encKey, err := encKeyRepo.Get(ctx)
-	if err != nil {
-		return fmt.Errorf("get encryption key: %w", err)
-	}
-
-	encryptedKey, err := crypto.Encrypt(encKey.PublicKey, apiKey)
-	if err != nil {
-		return fmt.Errorf("encrypt API key: %w", err)
-	}
-
-	// Build config JSON
+	// Build config JSON. The partner key selects the upstream inside the
+	// langchain engine; api_key_encrypted is omitted for keyless configs.
 	configData := map[string]string{
-		"api_key_encrypted": encryptedKey,
+		"partner": partner,
+	}
+	if apiKey != "" {
+		encKey, err := encKeyRepo.Get(ctx)
+		if err != nil {
+			return fmt.Errorf("get encryption key: %w", err)
+		}
+
+		encryptedKey, err := crypto.Encrypt(encKey.PublicKey, apiKey)
+		if err != nil {
+			return fmt.Errorf("encrypt API key: %w", err)
+		}
+		configData["api_key_encrypted"] = encryptedKey
 	}
 	if model != "" {
 		configData["model"] = model
 	}
 	configJSON, _ := json.Marshal(configData)
 
-	// Save to DB
+	// Save to DB. The row name is langchain-<partner> (matching the seed
+	// naming convention) so configuring a second partner does not collide
+	// with the UNIQUE name constraint.
 	pcRepo := repository.NewProviderConfigRepo(db)
 	pc := &repository.ProviderConfig{
-		Name:    providerType,
+		Name:    "langchain-" + partner,
 		Type:    providerType,
 		Config:  string(configJSON),
 		Enabled: true,
@@ -574,12 +594,41 @@ func setupProvider(ctx context.Context, db *sql.DB, encKeyRepo *repository.Encry
 		return fmt.Errorf("save provider config: %w", err)
 	}
 
-	fmt.Printf("   ✅ %s provider configured (key: %s)\n", displayName, crypto.MaskAPIKey(apiKey))
+	keyNote := "keyless"
+	if apiKey != "" {
+		keyNote = "key: " + crypto.MaskAPIKey(apiKey)
+	}
+	fmt.Printf("   ✅ langchain/%s provider configured (%s)\n", partner, keyNote)
 	return nil
 }
 
-// readMaskedInput reads a line of input from the terminal with masking (no echo).
-func readMaskedInput(prompt string) (string, error) {
+// readPartnerSelection prompts for the langchain upstream partner until a
+// valid choice is entered. An empty line (or EOF on piped stdin) keeps the
+// anthropic default.
+func readPartnerSelection(reader *bufio.Reader) string {
+	for {
+		fmt.Println("   Select the upstream LLM partner:")
+		fmt.Println("     anthropic  — Anthropic Claude")
+		fmt.Println("     openai     — OpenAI GPT")
+		fmt.Println("     ollama     — local Ollama (no API key needed)")
+		fmt.Println("     gemini     — Google Gemini (API key optional)")
+		fmt.Print("   Partner [anthropic]: ")
+		line, _ := reader.ReadString('\n')
+		choice := strings.TrimSpace(line)
+		if choice == "" {
+			return "anthropic"
+		}
+		if _, ok := partnerDisplayNames[choice]; ok {
+			return choice
+		}
+		fmt.Printf("   ⚠️  Unknown partner %q (one of: anthropic, openai, ollama, gemini)\n", choice)
+	}
+}
+
+// readMaskedInput reads a line of input from the terminal with masking (no
+// echo). Non-terminal stdin (e.g. piped input) falls back to the shared
+// reader so prompts consume the lines in order.
+func readMaskedInput(reader *bufio.Reader, prompt string) (string, error) {
 	fmt.Print(prompt)
 	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
@@ -591,7 +640,6 @@ func readMaskedInput(prompt string) (string, error) {
 		return strings.TrimSpace(string(password)), nil
 	}
 	// Fallback for non-terminal (e.g. piped input)
-	reader := bufio.NewReader(os.Stdin)
 	line, err := reader.ReadString('\n')
 	if err != nil {
 		return "", err
@@ -602,7 +650,7 @@ func readMaskedInput(prompt string) (string, error) {
 func init() {
 	initCmd.Flags().StringVar(&initName, "name", "", "corp name (required)")
 	initCmd.Flags().StringVar(&initMission, "mission", "", "corp mission statement")
-	initCmd.Flags().StringVar(&initProvider, "provider", "", "AI provider to configure (openai, langchain, gemini)")
+	initCmd.Flags().StringVar(&initProvider, "provider", "", "AI provider to configure (langchain)")
 
 	startCmd.Flags().StringVar(&startAddr, "addr", ":8080", "listen address for the API server")
 	startCmd.Flags().BoolVar(&startForeground, "foreground", false, "run in foreground (used internally)")

@@ -222,7 +222,7 @@ func TestCmReadMaskedInput_NonTerminal(t *testing.T) {
 	// os.Stdin is a plain file, so the non-terminal fallback path runs.
 	cmWithStdin(t, "  sk-ant-secret-key  \n")
 
-	got, err := readMaskedInput("Enter key: ")
+	got, err := readMaskedInput(bufio.NewReader(os.Stdin), "Enter key: ")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-ant-secret-key", got, "masked input must be whitespace-trimmed")
 }
@@ -230,7 +230,7 @@ func TestCmReadMaskedInput_NonTerminal(t *testing.T) {
 func TestCmReadMaskedInput_EOF(t *testing.T) {
 	cmWithStdin(t, "")
 
-	_, err := readMaskedInput("Enter key: ")
+	_, err := readMaskedInput(bufio.NewReader(os.Stdin), "Enter key: ")
 	assert.Error(t, err, "empty stdin (immediate EOF) must surface as an error")
 }
 
@@ -475,16 +475,18 @@ func TestCmSetupProvider_Unsupported(t *testing.T) {
 	err := setupProvider(context.Background(), db.DB, encRepo, "azure")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported provider")
-	assert.Contains(t, err.Error(), "openai, langchain, gemini",
-		"error must list the supported providers")
+	assert.Contains(t, err.Error(), "supported: langchain",
+		"error must list the supported provider")
 }
 
 func TestCmSetupProvider_EmptyKeySkips(t *testing.T) {
 	db, encRepo := cmProviderDB(t)
-	cmWithStdin(t, "\n") // empty API key line
+	// First line picks the (default) anthropic partner, second line is an
+	// empty API key: for keyed partners the setup must skip.
+	cmWithStdin(t, "anthropic\n\n") // empty API key line
 
 	out := cmCaptureStdout(t, func() {
-		require.NoError(t, setupProvider(context.Background(), db.DB, encRepo, "openai"))
+		require.NoError(t, setupProvider(context.Background(), db.DB, encRepo, "langchain"))
 	})
 
 	assert.Contains(t, out, "Skipped (no API key provided)")
@@ -498,9 +500,9 @@ func TestCmSetupProvider_EmptyKeySkips(t *testing.T) {
 
 func TestCmSetupProvider_ReadKeyFails(t *testing.T) {
 	db, encRepo := cmProviderDB(t)
-	cmWithStdin(t, "") // immediate EOF
+	cmWithStdin(t, "") // immediate EOF: partner defaults, then the key read fails
 
-	err := setupProvider(context.Background(), db.DB, encRepo, "gemini")
+	err := setupProvider(context.Background(), db.DB, encRepo, "langchain")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "read API key")
 }
@@ -508,7 +510,7 @@ func TestCmSetupProvider_ReadKeyFails(t *testing.T) {
 func TestCmSetupProvider_GetKeyFails(t *testing.T) {
 	db, encRepo := cmProviderDB(t)
 	// No encryption key seeded: encKeyRepo.Get must fail.
-	cmWithStdin(t, "sk-live-1234567890\n")
+	cmWithStdin(t, "anthropic\nsk-live-1234567890\n")
 
 	err := setupProvider(context.Background(), db.DB, encRepo, "langchain")
 	require.Error(t, err)
@@ -523,9 +525,9 @@ func TestCmSetupProvider_EncryptFails(t *testing.T) {
 		PublicKey:  "not-a-valid-pem",
 		PrivateKey: "not-a-valid-pem",
 	}))
-	cmWithStdin(t, "sk-live-1234567890\n")
+	cmWithStdin(t, "anthropic\nsk-live-1234567890\n")
 
-	err := setupProvider(ctx, db.DB, encRepo, "openai")
+	err := setupProvider(ctx, db.DB, encRepo, "langchain")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "encrypt API key")
 }
@@ -558,8 +560,8 @@ func TestCmSetupProvider_SaveFails(t *testing.T) {
 	require.NoError(t, err)
 	defer cmdDB.Close()
 
-	cmWithStdin(t, "sk-live-1234567890\n")
-	err = setupProvider(context.Background(), cmdDB.DB, repository.NewEncryptionKeyRepo(cmdDB.DB), "openai")
+	cmWithStdin(t, "anthropic\nsk-live-1234567890\n")
+	err = setupProvider(context.Background(), cmdDB.DB, repository.NewEncryptionKeyRepo(cmdDB.DB), "langchain")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "save provider config")
 }
@@ -574,33 +576,87 @@ func TestCmSetupProvider_Success(t *testing.T) {
 		PrivateKey: kp.PrivateKeyPEM,
 	}))
 
+	// All prompts share one bufio.Reader, so plain multi-line piped stdin is
+	// consumed in prompt order: partner, API key, model name.
 	const apiKey = "sk-live-abcdefgh1234"
-	// Pad the first line (key + trailing spaces + "\n") to exactly 4096
-	// bytes: readMaskedInput's bufio.Reader then consumes precisely the first
-	// line in its initial fill, leaving the model line at the file offset
-	// where setupProvider's own reader picks it up. Trailing spaces are
-	// trimmed away by readMaskedInput, so the effective key stays short.
-	padded := apiKey + strings.Repeat(" ", 4096-1-len(apiKey)) + "\n"
-	require.Len(t, padded, 4096)
-	cmWithStdin(t, padded+"gpt-test-model\n")
+	cmWithStdin(t, "anthropic\n"+apiKey+"\ngpt-test-model\n")
 
 	out := cmCaptureStdout(t, func() {
-		require.NoError(t, setupProvider(ctx, db.DB, encRepo, "openai"))
+		require.NoError(t, setupProvider(ctx, db.DB, encRepo, "langchain"))
 	})
 
-	assert.Contains(t, out, "OpenAI provider configured")
+	assert.Contains(t, out, "langchain/anthropic provider configured")
 
 	pcRepo := repository.NewProviderConfigRepo(db.DB)
-	pc, err := pcRepo.GetByName(ctx, "openai")
+	pc, err := pcRepo.GetByName(ctx, "langchain-anthropic")
 	require.NoError(t, err, "provider config must be persisted")
 	require.NotNil(t, pc)
-	assert.Equal(t, "openai", pc.Type)
+	assert.Equal(t, "langchain", pc.Type)
 	assert.True(t, pc.Enabled)
 
 	var stored map[string]string
 	require.NoError(t, json.Unmarshal([]byte(pc.Config), &stored))
+	assert.Equal(t, "anthropic", stored["partner"], "partner must be stored in the config JSON")
 	assert.Equal(t, "gpt-test-model", stored["model"], "model name must be stored in cleartext")
 	assert.NotContains(t, pc.Config, apiKey,
 		"the raw API key must never hit the database in cleartext")
 	assert.NotEmpty(t, stored["api_key_encrypted"], "encrypted key material must be present")
+}
+
+func TestCmSetupProvider_KeylessPartner(t *testing.T) {
+	db, encRepo := cmProviderDB(t)
+	ctx := context.Background()
+	// Deliberately NOT seeding an encryption keypair: the keyless path
+	// (ollama with an empty API key) must not touch encKeyRepo at all.
+	cmWithStdin(t, "ollama\n\nllama3\n") // partner, empty key, model
+
+	out := cmCaptureStdout(t, func() {
+		require.NoError(t, setupProvider(ctx, db.DB, encRepo, "langchain"))
+	})
+
+	assert.Contains(t, out, "langchain/ollama provider configured (keyless)")
+	assert.Contains(t, out, "press Enter to run keyless",
+		"keyless partners must advertise the optional key")
+
+	pcRepo := repository.NewProviderConfigRepo(db.DB)
+	pc, err := pcRepo.GetByName(ctx, "langchain-ollama")
+	require.NoError(t, err, "keyless provider config must still be persisted")
+
+	var stored map[string]string
+	require.NoError(t, json.Unmarshal([]byte(pc.Config), &stored))
+	assert.Equal(t, "ollama", stored["partner"])
+	assert.Equal(t, "llama3", stored["model"])
+	_, hasKey := stored["api_key_encrypted"]
+	assert.False(t, hasKey, "keyless config must not carry an api_key_encrypted field")
+}
+
+func TestCmSetupProvider_UnknownPartnerReprompts(t *testing.T) {
+	db, encRepo := cmProviderDB(t)
+	ctx := context.Background()
+	kp, err := crypto.GenerateKeyPair()
+	require.NoError(t, err)
+	require.NoError(t, encRepo.Create(ctx, &repository.EncryptionKey{
+		PublicKey:  kp.PublicKeyPEM,
+		PrivateKey: kp.PrivateKeyPEM,
+	}))
+
+	// First partner line is garbage: the prompt must warn and re-ask instead
+	// of failing; the second line (openai) is then accepted.
+	cmWithStdin(t, "bogus\nopenai\nsk-live-1234567890\n\n") // partner, partner, key, model
+
+	out := cmCaptureStdout(t, func() {
+		require.NoError(t, setupProvider(ctx, db.DB, encRepo, "langchain"))
+	})
+
+	assert.Contains(t, out, `Unknown partner "bogus"`)
+	assert.Contains(t, out, "langchain/openai provider configured")
+
+	pcRepo := repository.NewProviderConfigRepo(db.DB)
+	pc, err := pcRepo.GetByName(ctx, "langchain-openai")
+	require.NoError(t, err, "provider config must be persisted after a re-prompt")
+
+	var stored map[string]string
+	require.NoError(t, json.Unmarshal([]byte(pc.Config), &stored))
+	assert.Equal(t, "openai", stored["partner"])
+	assert.NotEmpty(t, stored["api_key_encrypted"])
 }

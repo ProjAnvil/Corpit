@@ -40,7 +40,7 @@ func TestMigrateDirectProvider(t *testing.T) {
 func TestApplyValuesMigratesDirectProviders(t *testing.T) {
 	c := &EvalConfig{AgentOverrides: make(map[string]AgentOverride)}
 	c.applyValues(map[string]string{
-		"EVAL_PROVIDER":            "openai",
+		"EVAL_PROVIDER":             "openai",
 		"EVAL_AGENT_ALICE_PROVIDER": "gemini",
 		"EVAL_AGENT_BOB_PROVIDER":   "langchain",
 		"EVAL_AGENT_BOB_PARTNER":    "anthropic",
@@ -64,7 +64,7 @@ func TestApplyValuesMigratesDirectProviders(t *testing.T) {
 // configs that never reach Validate, e.g. "scripted") is accepted.
 func TestValidateRejectsNonLangChainProviders(t *testing.T) {
 	c := &EvalConfig{
-		Enabled: true,
+		Enabled:  true,
 		Provider: "claude", // retired name — not covered by auto-migration
 		Model:    "some-model",
 	}

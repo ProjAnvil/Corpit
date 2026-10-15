@@ -2,13 +2,13 @@ package handlers_test
 
 import (
 	"context"
-	"time"
 	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"

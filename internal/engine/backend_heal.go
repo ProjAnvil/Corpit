@@ -11,19 +11,19 @@ import (
 // SQL migration (ddlCorpV19) cannot do, because both live inside JSON blobs
 // rather than columns. It runs once per corp start and is idempotent.
 //
-// 1. provider_configs.Type selects a registry factory. Rows typed "claude"
-//    (SDK subprocess) or "claude-api" (direct Anthropic HTTP) now resolve to
-//    nothing. The Anthropic key a user saved under claude-api is preserved by
-//    re-typing the row as langchain with partner=anthropic: the encrypted key
-//    sits in the config JSON under a provider-agnostic name, and
-//    resolveProviderCredentials keys off (type, partner), not off the old
-//    name. Type "claude" is dropped — it held no credential at all, since
-//    the SDK shelled out to a locally installed CLI.
+//  1. provider_configs.Type selects a registry factory. Rows typed "claude"
+//     (SDK subprocess) or "claude-api" (direct Anthropic HTTP) now resolve to
+//     nothing. The Anthropic key a user saved under claude-api is preserved by
+//     re-typing the row as langchain with partner=anthropic: the encrypted key
+//     sits in the config JSON under a provider-agnostic name, and
+//     resolveProviderCredentials keys off (type, partner), not off the old
+//     name. Type "claude" is dropped — it held no credential at all, since
+//     the SDK shelled out to a locally installed CLI.
 //
-// 2. Agents repointed to langchain by the migration have no "partner" in
-//    their config JSON, and an empty partner makes NewLangChainProvider
-//    reject the boot. Defaulting to anthropic matches what those agents were
-//    actually talking to before.
+//  2. Agents repointed to langchain by the migration have no "partner" in
+//     their config JSON, and an empty partner makes NewLangChainProvider
+//     reject the boot. Defaulting to anthropic matches what those agents were
+//     actually talking to before.
 func (e *Engine) healClaudeEraConfigs(ctx context.Context) {
 	e.healProviderConfigs(ctx)
 	e.healAgentPartners(ctx)

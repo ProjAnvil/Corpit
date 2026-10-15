@@ -259,7 +259,7 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		Config:               cfg,
 		DB:                   corpDB,
 		GlobalDB:             globalDB,
-		MemoryManager: memory.NewManager(corpDB, hybridMemorySearchOption(cfg)),
+		MemoryManager:        memory.NewManager(corpDB, hybridMemorySearchOption(cfg)),
 		DecayManager:         memory.NewDecayManager(corpDB, memory.DefaultDecayConfig()),
 		WorkspaceManager:     NewWorkspaceManager(config.CorpsDir()),
 		AgentRegistry:        NewAgentRegistry(),
@@ -1049,35 +1049,35 @@ func (e *Engine) startMemoryDecay() {
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
 
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if n, err := e.DecayManager.DecayAll(ctx); err != nil {
-				e.logger.Error("memory decay failed", "error", err)
-			} else if n > 0 {
-				e.logger.Info("memory decay completed", "decayed", n)
-			}
-
-			if n, err := e.DecayManager.CleanExpired(ctx); err != nil {
-				e.logger.Error("expired memory cleanup failed", "error", err)
-			} else if n > 0 {
-				e.logger.Info("expired memories cleaned", "count", n)
-			}
-
-			// DSN_41: social edge decay (λ per day). The hourly tick gates
-			// on 24h since the last decay; lastDecay round-trips through
-			// the graph snapshot across restarts.
-			if e.SocialGraph != nil && time.Since(e.SocialGraph.MetaLastDecay()) >= 24*time.Hour {
-				if n, err := e.SocialGraph.DecayAll(ctx); err != nil {
-					e.logger.Error("social graph decay failed", "error", err)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if n, err := e.DecayManager.DecayAll(ctx); err != nil {
+					e.logger.Error("memory decay failed", "error", err)
 				} else if n > 0 {
-					e.logger.Info("social graph decay completed", "decayed", n)
+					e.logger.Info("memory decay completed", "decayed", n)
+				}
+
+				if n, err := e.DecayManager.CleanExpired(ctx); err != nil {
+					e.logger.Error("expired memory cleanup failed", "error", err)
+				} else if n > 0 {
+					e.logger.Info("expired memories cleaned", "count", n)
+				}
+
+				// DSN_41: social edge decay (λ per day). The hourly tick gates
+				// on 24h since the last decay; lastDecay round-trips through
+				// the graph snapshot across restarts.
+				if e.SocialGraph != nil && time.Since(e.SocialGraph.MetaLastDecay()) >= 24*time.Hour {
+					if n, err := e.SocialGraph.DecayAll(ctx); err != nil {
+						e.logger.Error("social graph decay failed", "error", err)
+					} else if n > 0 {
+						e.logger.Info("social graph decay completed", "decayed", n)
+					}
 				}
 			}
 		}
-	}
 	}()
 }
 

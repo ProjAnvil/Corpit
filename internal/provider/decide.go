@@ -6,20 +6,18 @@ import "context"
 // stage of the decide→answer pipeline split.
 //
 // Design rationale: historically every backend decided AND drafted the reply
-// in a single LLM call (the agent package's InnerMonologue). That couples two
-// concerns with very different resource profiles — decision-making wants a
-// cheap, no-tools, JSON-only call; answering wants the full tools-enabled
-// agent. The split is realized per backend:
+// in a single LLM call (the agent package's legacy InnerMonologue, removed in
+// DSN_46). That couples two concerns with very different resource profiles —
+// decision-making wants a cheap, no-tools, JSON-only call; answering wants the
+// full tools-enabled agent. The split is realized by the LangChain backend
+// (DSN_45/46: the only agent engine): a fixed langgraph graph (see
+// langchain_graph.go) runs an explicit decide node before the tools-enabled
+// answer node.
 //
-//   - LangChain backend (DSN_45: the only agent engine): a fixed langgraph
-//     graph (see langchain_graph.go) runs an explicit decide node before the
-//     tools-enabled answer node.
-//   - Direct-API providers (openai/gemini/ollama): keep the legacy
-//     InnerMonologue path; they do NOT implement ReplyDecider.
-//
-// Callers distinguish these cases with the (decision, ok, err) triple returned
-// by agent.Runtime.DecideReply: ok=true only for backends with an explicit
-// decide stage.
+// Callers dispatch on the (decision, ok, err) triple returned by
+// agent.Runtime.DecideReply: ok=true for backends with an explicit decide
+// stage (every production provider); ok=false is a defensive branch (test
+// stubs only) that degrades to silence.
 
 // DecideContext carries everything a decide stage needs to judge whether the
 // agent should reply to a triggering message. All fields are best-effort:

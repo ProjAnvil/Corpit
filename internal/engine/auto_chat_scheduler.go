@@ -81,13 +81,12 @@ type AutoChatScheduler struct {
 	episodicCounters map[string]int
 
 	// per-agent instances
-	monologues  map[string]*agent.InnerMonologue
 	workingMems map[string]*agent.WorkingMemory
 
 	// decisionEngineProvider supplies the live decision engine + config in
 	// one consistent read (DSN_44 §4.4). nil (tests, bare construction)
-	// means builtin — the CONSIDER branch falls through to the legacy
-	// decide paths unchanged.
+	// means builtin — the CONSIDER branch falls through to the explicit
+	// decide stage unchanged.
 	decisionEngineProvider func() (decision.Engine, *decision.EngineConfig)
 
 	turnCount  int
@@ -178,7 +177,6 @@ func NewAutoChatScheduler(
 		memManager:       memManager,
 		decisionRepo:     decisionRepo,
 		episodicCounters: make(map[string]int),
-		monologues:       make(map[string]*agent.InnerMonologue),
 		workingMems:      make(map[string]*agent.WorkingMemory),
 		done:             make(chan struct{}),
 		logger:           slog.With("component", "auto_chat_scheduler", "room", roomID),
@@ -575,19 +573,17 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 			return
 		}
 
-		// Decide→answer pipeline split: the CONSIDER branch dispatches on the
-		// agent's backend instead of always running the legacy monologue.
-		//
-		// (a) LangChain backend — explicit decide stage (fixed langgraph
-		//     graph, provider/langchain_graph.go). REPLY falls through to the
-		//     standard answer path (handleReplyNow → generateReply) so the
-		//     reply is drafted by the tools-enabled agent with [PASS] honored,
-		//     exactly like REPLY_NOW.
+		// DSN_46: the CONSIDER path is uniformly the explicit decide stage —
+		// every provider implements provider.ReplyDecider (LangChain's fixed
+		// decide→answer graph, provider/langchain_graph.go; langchain is the
+		// only agent engine). REPLY falls through to the standard answer path
+		// (handleReplyNow → generateReply) so the reply is drafted by the
+		// tools-enabled agent with [PASS] honored, exactly like REPLY_NOW.
 		if dec, ok, decErr := rt.DecideReply(ctx, s.buildReplyDecideContext(ctx, rt, msg, graphScore)); ok {
 			if decErr != nil {
 				// Construction-level failure (e.g. graph compile). The decide
-				// stage is auxiliary — degrade to silence like the monologue
-				// does on error rather than failing the pipeline.
+				// stage is auxiliary — degrade to silence rather than failing
+				// the pipeline.
 				s.logger.Warn("decide stage failed, treating as silence", "agent", rt.Profile.Name, "error", decErr)
 				dec = &provider.ReplyDecision{Reply: false, Reason: fmt.Sprintf("decide stage error: %v", decErr)}
 			}
@@ -609,80 +605,13 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 			return
 		}
 
-		// (b) Direct-API providers (openai/gemini/ollama) — legacy
-		//     InnerMonologue path, unchanged: one no-tools LLM call that
-		//     decides AND drafts the reply.
-		monologue := s.getMonologue(agentID, rt)
-		wm := s.getWorkingMemory(agentID)
-		wm.Update(msg)
-
-		topicSummary := ""
-		if s.topicTracker != nil {
-			if topic := s.topicTracker.GetTopic(s.roomID); topic != nil {
-				topicSummary = topic.Summary
-			}
-		}
-
-		// Get sender info
-		senderName, senderRole := s.getSenderInfo(ctx, msg.SenderID)
-
-		// Get context messages
-		contextMsgs, _ := s.chatMgr.GetMessages(ctx, s.roomID, 10)
-
-		// Retrieve memories
-		var episodicHits, semanticHits []memory.SearchResult
-		episodicHits, semanticHits, _ = monologue.RetrieveMemories(ctx, agentID, senderName, msg.Content)
-
-		input := &agent.MonologueInput{
-			Agent:         &rt.Profile,
-			Message:       msg,
-			ContextMsgs:   contextMsgs,
-			GraphScore:    graphScore,
-			EpisodicHits:  episodicHits,
-			SemanticHits:  semanticHits,
-			WorkingMemory: wm,
-			TopicSummary:  topicSummary,
-			SenderName:    senderName,
-			SenderRole:    senderRole,
-		}
-
-		// DSN_30 §5.2.3: monologue.Deliberate calls provider internally. The
-		// retries are silent (the monologue is auxiliary decision-making, not
-		// the main reply path), so we do NOT inject a retry callback here.
-		// Deliberate never returns an error — LLM/parse failures degrade to a
-		// SILENCE decision by contract.
-		decision := monologue.Deliberate(ctx, input)
-
-		s.logger.Info("monologue decision", "agent", rt.Profile.Name, "agent_id", agentID, "action", decision.Action, "content_len", len(decision.Content))
-		s.logCorp(slog.LevelInfo, "monologue_done",
-			"agent", rt.Profile.Name,
-			"agent_id", agentID,
-			"action", decision.Action,
-			"reason", decision.Reason,
-			"content_len", len(decision.Content))
-		record.MonologueAction = decision.Action
-		record.Reasoning = decision.Reason
-		if decision.Action == "REPLY" && decision.Content != "" && !IsPassResponse(decision.Content) {
-			s.coordinator.Submit(&SpeakRequest{
-				AgentID:   agentID,
-				RoomID:    s.roomID,
-				TriggerID: msg.ID,
-				Content:   decision.Content,
-				Score:     result.CompositeScore,
-			})
-			record.FinalAction = "REPLY"
-			s.postReplyMemoryUpdate(ctx, agentID, msg, decision.Content)
-		} else {
-			record.FinalAction = "SILENCE"
-			if IsPassResponse(decision.Content) {
-				s.eventBus.Publish(Event{
-					Type:    EventAgentPassed,
-					RoomID:  s.roomID,
-					AgentID: agentID,
-					Data:    map[string]string{"agent_id": agentID, "room_id": s.roomID},
-				})
-			}
-		}
+		// Defensive branch: DSN_46 made langchain the only agent engine and
+		// every production provider implements ReplyDecider, so this is
+		// reachable only by test stubs (or a future provider without a decide
+		// stage). Degrade to silence rather than crashing or improvising an
+		// ad-hoc decide+draft call.
+		s.logger.Warn("provider has no decide stage; treating as silence", "agent", rt.Profile.Name, "agent_id", agentID)
+		record.FinalAction = "SILENCE"
 		s.persistDecisionRecord(ctx, record)
 	}
 }
@@ -886,17 +815,38 @@ func (s *AutoChatScheduler) buildReplyDecideContext(ctx context.Context, rt *age
 			dc.TopicSummary = topic.Summary
 		}
 	}
-	// Best-effort memory recall — identical queries to the legacy monologue.
-	// Uses the monologue's RetrieveMemories helper (pure memory-manager
-	// access; no LLM call and no monologue prompt involved).
+	// Best-effort memory recall — identical dual-path queries to the legacy
+	// InnerMonologue.RetrieveMemories (removed in DSN_46): no LLM call, errors
+	// swallowed.
 	if s.memManager != nil {
-		monologue := s.getMonologue(rt.Profile.ID, rt)
-		episodic, semantic, _ := monologue.RetrieveMemories(ctx, rt.Profile.ID, dc.SenderName, msg.Content)
+		episodic, semantic := s.recallDecideMemories(ctx, rt.Profile.ID, dc.SenderName, msg.Content)
 		for _, hit := range append(episodic, semantic...) {
 			dc.Memories = append(dc.Memories, fmt.Sprintf("[%s] %s", hit.Category, hit.Content))
 		}
 	}
 	return dc
+}
+
+// recallDecideMemories performs the best-effort dual-path memory recall that
+// the legacy InnerMonologue.RetrieveMemories used to provide (episodic:
+// "interaction with <sender>"; semantic: message content; limit 5 each).
+// Search failures degrade to empty slices — the decide stage is auxiliary and
+// must never fail the pipeline.
+func (s *AutoChatScheduler) recallDecideMemories(ctx context.Context, agentID, senderName, msgContent string) (episodic, semantic []memory.SearchResult) {
+	if s.memManager == nil {
+		return nil, nil
+	}
+	episodic, err := s.memManager.Search(ctx, agentID, memory.ScopeAgent, "interaction with "+senderName, 5)
+	if err != nil {
+		s.logger.Warn("failed to retrieve episodic memories", "error", err)
+		episodic = nil
+	}
+	semantic, err = s.memManager.Search(ctx, agentID, memory.ScopeAgent, msgContent, 5)
+	if err != nil {
+		s.logger.Warn("failed to retrieve semantic memories", "error", err)
+		semantic = nil
+	}
+	return episodic, semantic
 }
 
 // persistDecisionRecord saves a decision record and publishes an observability event.
@@ -914,7 +864,7 @@ func (s *AutoChatScheduler) persistDecisionRecord(ctx context.Context, record *r
 }
 
 // handleDirectReply generates a reply for a direct (1-on-1) room, bypassing
-// the perception layer and inner monologue. The agent always responds.
+// the perception layer and the decide stage. The agent always responds.
 func (s *AutoChatScheduler) handleDirectReply(ctx context.Context, rt *agent.Runtime, agentID string, msg *repository.Message) {
 	s.handleDirectReplyWithMsgID(ctx, rt, agentID, msg, repository.NewID(), repository.NewID())
 }
@@ -1410,32 +1360,6 @@ func (s *AutoChatScheduler) silenceMonitor(ctx context.Context) {
 			}
 		}
 	}
-}
-
-func (s *AutoChatScheduler) getMonologue(agentID string, rt *agent.Runtime) *agent.InnerMonologue {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if im, ok := s.monologues[agentID]; ok {
-		return im
-	}
-
-	im := agent.NewInnerMonologue(rt.GetProvider(), s.memManager, s.logger)
-	s.monologues[agentID] = im
-	return im
-}
-
-func (s *AutoChatScheduler) getWorkingMemory(agentID string) *agent.WorkingMemory {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if wm, ok := s.workingMems[agentID]; ok {
-		return wm
-	}
-
-	wm := agent.NewWorkingMemory()
-	s.workingMems[agentID] = wm
-	return wm
 }
 
 // detectIgnored checks the last 5 messages before the current one.

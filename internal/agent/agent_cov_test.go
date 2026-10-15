@@ -108,32 +108,6 @@ func newCovMemMgr(t *testing.T) *memory.Manager {
 	return memory.NewManagerWithEngine(eng, db.DB)
 }
 
-func TestRetrieveMemories_SearchErrorsDegradeToEmpty(t *testing.T) {
-	db, err := storage.OpenMemory()
-	require.NoError(t, err)
-	require.NoError(t, storage.Migrate(db.DB))
-	t.Cleanup(func() { db.Close() })
-
-	eng, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
-		DB:       db.DB,
-		CorpID:   "cov-corp-err",
-		CorpName: "cov-corp-err",
-		ConfigJSON: `{"memory_engine":{"ladym_options":{"db_path":"` +
-			filepath.ToSlash(filepath.Join(t.TempDir(), "ladym.db")) + `"}}}`,
-	})
-	require.NoError(t, err)
-	memMgr := memory.NewManagerWithEngine(eng, db.DB)
-	// Close the engine so every Search fails; RetrieveMemories must swallow
-	// the errors and return empty slices.
-	require.NoError(t, eng.Close())
-
-	im := NewInnerMonologue(covStubProvider{}, memMgr, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	episodic, semantic, err := im.RetrieveMemories(context.Background(), "a", "Bob", "anything")
-	require.NoError(t, err)
-	assert.Empty(t, episodic)
-	assert.Empty(t, semantic)
-}
-
 func TestCreateMemoryToolsRoundTrip(t *testing.T) {
 	memMgr := newCovMemMgr(t)
 	rt := NewRuntime(Profile{ID: "mem-agent", Name: "MemAgent"}, covStubProvider{}, memMgr)

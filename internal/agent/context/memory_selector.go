@@ -22,8 +22,9 @@ type memorySearcher interface {
 }
 
 // memoryPerTurnLimit is the per-path retrieval cap (episodic and semantic
-// each fetch up to this many hits before merge/dedup). Matches the legacy
-// InnerMonologue.RetrieveMemories limit (inner_monologue.go:101,109).
+// each fetch up to this many hits before merge/dedup). Matches the retrieval
+// limit of the legacy InnerMonologue.RetrieveMemories (removed in DSN_46 —
+// historically 5 hits per path).
 const memoryPerTurnLimit = 5
 
 // memorySelectorImpl is the production MemorySelector (DSN_36 §4.5).

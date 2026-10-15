@@ -333,17 +333,17 @@ func (r *Runtime) GetProvider() provider.AIProvider {
 // DecideReply runs the backend's explicit decide stage (the LangChain fixed
 // decide→answer graph — see provider/langchain_graph.go).
 //
-// ok=false means the backend has no explicit decide stage: the Claude SDK
-// backend decides autonomously inside the main answer call via the [PASS]
-// protocol, and direct-API providers (claude-api/openai/gemini/ollama) keep
-// the legacy InnerMonologue path — callers must fall back accordingly.
+// Since DSN_46 langchain is the only agent engine: every production provider
+// implements provider.ReplyDecider, so ok=false is a purely defensive branch
+// (reachable only by test stubs or a future provider without a decide stage)
+// — callers must treat it as silence, never as a cue to run an alternative
+// decide path.
 //
-// ok=true is returned only when the provider implements provider.ReplyDecider
-// (today: LangChainProvider). Per the ReplyDecider contract, LLM/parse
-// failures inside the decide stage degrade to a SILENCE decision rather than
-// an error; a non-nil err indicates a construction-level failure and callers
-// decide their own fallback (fail-open for gating paths, silence for the
-// monologue-replacement path).
+// ok=true is returned only when the provider implements provider.ReplyDecider.
+// Per the ReplyDecider contract, LLM/parse failures inside the decide stage
+// degrade to a SILENCE decision rather than an error; a non-nil err indicates
+// a construction-level failure and callers decide their own fallback
+// (fail-open for gating paths, silence for the monologue-replacement path).
 func (r *Runtime) DecideReply(ctx context.Context, dc *provider.DecideContext) (dec *provider.ReplyDecision, ok bool, err error) {
 	decider, ok := r.provider.(provider.ReplyDecider)
 	if !ok {

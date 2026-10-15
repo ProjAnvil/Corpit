@@ -19,14 +19,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Tests for the decide→answer pipeline split across agent backends:
+// Tests for the decide→answer pipeline split:
 //
 //   - LangChain backend (any provider implementing provider.ReplyDecider):
-//     explicit decide stage gates the answer path.
-//   - Claude SDK backend (profile.Provider == "claude"): no decide/monologue
-//     call at all — the agent decides autonomously in the answer call via
-//     the [PASS] protocol.
-//   - Direct-API providers (openai etc.): legacy InnerMonologue, unchanged.
+//     explicit decide stage gates the answer path. Since DSN_46 langchain is
+//     the only agent engine, this is the ONLY production decide path.
+//   - A provider WITHOUT provider.ReplyDecider (test stubs only, post-DSN_46)
+//     degrades to SILENCE on CONSIDER — never an ad-hoc decide+draft call.
 
 // decidingMockProvider adds a controllable provider.ReplyDecider
 // implementation on top of the shared mockAIProvider, standing in for the
@@ -241,51 +240,36 @@ func setupDecideAutoChat(t *testing.T, providerName string, prov provider.AIProv
 	}
 }
 
-// TestAutoChat_Consider_ClaudeSDK_AutonomousDecide proves the Claude SDK
-// backend skips the monologue entirely on CONSIDER: exactly one provider call
-// is made (the answer path — its prompt is the reply prompt, NOT the monologue
-// prompt) and the agent's autonomous [PASS] is honored as silence +
-// EventAgentPassed.
-func TestAutoChat_Consider_DirectAPI_LegacyMonologue(t *testing.T) {
+// TestAutoChat_Consider_NoDecideStage_DegradesToSilence proves the post-DSN_46
+// CONSIDER contract: the path is uniformly the explicit decide stage
+// (rt.DecideReply). A provider that does NOT implement provider.ReplyDecider
+// — unreachable in production since langchain became the only engine, but
+// possible for test stubs — must degrade to SILENCE: no LLM call, no
+// coordinator submit, no panic, and a persisted SILENCE decision record.
+func TestAutoChat_Consider_NoDecideStage_DegradesToSilence(t *testing.T) {
 	prov := &recordingMockProvider{
-		response: `{"thinking":"与 golang 相关","action":"REPLY","reason":"专业匹配","content":"monologue drafted reply"}`,
+		// A monologue-shaped REPLY payload: before the DSN_46 consolidation
+		// the legacy InnerMonologue branch would have parsed it and posted
+		// the drafted content. Now it must never be invoked at all.
+		response: `{"thinking":"专业匹配","action":"REPLY","reason":"forced","content":"monologue drafted reply"}`,
 	}
 	f := setupDecideAutoChat(t, "openai", prov)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.coordinator.Start(ctx)
-	defer f.coordinator.Stop()
-
-	f.sched.Start(ctx)
-	defer f.sched.Stop()
+	ctx, participationCh := startDecideFixture(t, f, engine.EventParticipation)
 
 	_, err := f.chatMgr.SendMessage(ctx, f.roomID, "human", "let's talk about golang", repository.MessageTypeText)
 	require.NoError(t, err)
 
-	// The legacy monologue posts decision.Content through the speaking
-	// coordinator — poll until the agent message appears.
-	deadline := time.Now().Add(5 * time.Second)
-	var agentMsg *repository.Message
-	for time.Now().Before(deadline) {
-		msgs, err := f.chatMgr.GetMessages(ctx, f.roomID, 50)
-		require.NoError(t, err)
-		for _, m := range msgs {
-			if m.SenderID != "human" && m.SenderID != "system" {
-				agentMsg = m
-			}
-		}
-		if agentMsg != nil {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+	select {
+	case e := <-participationCh:
+		record, ok := e.Data.(*repository.DecisionRecord)
+		require.True(t, ok, "EventParticipation carries the decision record")
+		assert.Equal(t, "SILENCE", record.FinalAction)
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected EventParticipation from the no-decide-stage silence")
 	}
-	require.NotNil(t, agentMsg, "legacy monologue REPLY should post the drafted content")
-	assert.Equal(t, "monologue drafted reply", agentMsg.Content)
 
-	prompts := prov.Prompts()
-	require.Len(t, prompts, 1, "legacy monologue decides AND drafts in one call")
-	assert.Contains(t, prompts[0], "内心独白", "direct-API CONSIDER must use the monologue prompt")
+	assert.Equal(t, 0, prov.Calls(), "no LLM call may happen without a decide stage")
+	assert.Nil(t, waitAgentMessage(t, f.chatMgr, f.roomID, 300*time.Millisecond), "nothing may be posted without a decide stage")
 }
 
 // --- AutoChat CONSIDER: LangChain explicit decide stage ---------------------
@@ -477,32 +461,6 @@ func TestAutoChat_BuildReplyDecideContext_MemoryEnrichment(t *testing.T) {
 	assert.NotEmpty(t, prov.lastCtx.SenderName)
 	assert.NotEmpty(t, prov.lastCtx.ContextMessages)
 	assert.NotEmpty(t, prov.lastCtx.Memories, "recalled memories must enrich the decide context")
-}
-
-// TestAutoChat_Consider_DirectAPI_MonologuePassContent covers the legacy
-// monologue's [PASS]-content guard: a REPLY verdict whose drafted content is
-// a bare [PASS] is treated as silence with EventAgentPassed, never posted.
-func TestAutoChat_Consider_DirectAPI_MonologuePassContent(t *testing.T) {
-	prov := &recordingMockProvider{
-		response: `{"thinking":"nothing new","action":"REPLY","reason":"forced","content":"[PASS]"}`,
-	}
-	f := setupDecideAutoChat(t, "openai", prov)
-	ctx, passedCh := startDecideFixture(t, f, engine.EventAgentPassed)
-
-	_, err := f.chatMgr.SendMessage(ctx, f.roomID, "human", "let's talk about golang", repository.MessageTypeText)
-	require.NoError(t, err)
-
-	select {
-	case <-passedCh:
-		// expected: [PASS] content honored as a pass
-	case <-time.After(5 * time.Second):
-		t.Fatal("expected EventAgentPassed from monologue [PASS] content")
-	}
-
-	assert.Nil(t, waitAgentMessage(t, f.chatMgr, f.roomID, 300*time.Millisecond), "[PASS] content must never be persisted")
-	prompts := prov.Prompts()
-	require.Len(t, prompts, 1)
-	assert.Contains(t, prompts[0], "内心独白")
 }
 
 // --- EventDrivenScheduler: group decide-gate --------------------------------

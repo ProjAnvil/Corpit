@@ -727,7 +727,33 @@ func (s *AutoChatScheduler) runDecisionEngine(ctx context.Context, rt *agent.Run
 	record.EngineProbability = res.Probability
 	record.EngineLatencyMs = res.LatencyMs
 
-	// Engine failure: silence with an error record + visible pass indicator.
+	// Shadow mode: annotate only and fall through — the legacy decide paths
+	// still run and persist this record with their own verdicts, so one row
+	// carries both sides for agreement analysis. Shadow NEVER alters
+	// behavior: even an engine failure is recorded and swallowed here; the
+	// silencing error contract below applies to active mode only. The
+	// verdict lives in Reason (the orchestration slot) because the legacy
+	// paths own Reasoning.
+	if cfg.IsShadow() {
+		if res.Err != nil {
+			record.EngineMode = "error"
+			record.Reason = fmt.Sprintf("decision engine shadow call failed: %v", res.Err)
+		} else {
+			record.EngineMode = decision.ModeShadow
+			record.Reason = fmt.Sprintf("decision engine shadow: reply=%v p=%.2f (threshold %.2f)",
+				res.Reply, res.Probability, cfg.Normalized().Threshold)
+		}
+		s.logCorp(slog.LevelInfo, "decision_engine_shadow",
+			"agent", rt.Profile.Name, "agent_id", agentID,
+			"reply", res.Reply, "probability", fmt.Sprintf("%.2f", res.Probability),
+			"latency_ms", res.LatencyMs, "error", fmt.Sprintf("%v", res.Err))
+		return false
+	}
+
+	// Engine failure (active mode): silence with an error record and a
+	// visible pass indicator — mirroring the legacy decide-stage contract
+	// (decide.go: never fail the pipeline, degrade to SILENCE). There is
+	// deliberately NO fallback to the main model.
 	if res.Err != nil {
 		record.EngineMode = "error"
 		record.MonologueAction = "SILENCE"
@@ -739,21 +765,6 @@ func (s *AutoChatScheduler) runDecisionEngine(ctx context.Context, rt *agent.Run
 			"agent", rt.Profile.Name, "agent_id", agentID, "error", res.Err.Error())
 		s.persistDecisionRecord(ctx, record)
 		return true
-	}
-
-	// Shadow mode: annotate only — the legacy decide paths still run and
-	// persist this record with their own verdicts, so one row carries both
-	// sides for agreement analysis. The verdict lives in Reason (the
-	// orchestration slot) because the legacy paths own Reasoning.
-	if cfg.IsShadow() {
-		record.EngineMode = decision.ModeShadow
-		record.Reason = fmt.Sprintf("decision engine shadow: reply=%v p=%.2f (threshold %.2f)",
-			res.Reply, res.Probability, cfg.Normalized().Threshold)
-		s.logCorp(slog.LevelInfo, "decision_engine_shadow",
-			"agent", rt.Profile.Name, "agent_id", agentID,
-			"reply", res.Reply, "probability", fmt.Sprintf("%.2f", res.Probability),
-			"latency_ms", res.LatencyMs)
-		return false
 	}
 
 	record.EngineMode = decision.ModeActive

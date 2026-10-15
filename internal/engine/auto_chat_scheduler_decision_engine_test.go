@@ -329,3 +329,38 @@ func TestCorpConfig_DecisionAndMemorySegmentsCoexist(t *testing.T) {
 	assert.Equal(t, decision.TypeSystemOne, dcfg.Type)
 	assert.Equal(t, decision.ModeShadow, dcfg.Mode)
 }
+
+func TestDecisionEngine_ShadowError_NeverAltersBehavior(t *testing.T) {
+	// Shadow mode's contract is absolute: even an engine failure must not
+	// change the outcome — the legacy path still runs, and the failure is
+	// only annotated on the record (engine_mode=error).
+	f := setupConsiderFixture(t)
+	f.startScheduler(t, &stubDecisionEngine{
+		name: "stub",
+		res:  &decision.Result{Err: assert.AnError},
+	}, decision.ModeShadow)
+
+	_, err := f.chatMgr.SendMessage(context.Background(), f.roomID, "human", "数据库查询很慢", repository.MessageTypeText)
+	require.NoError(t, err)
+	time.Sleep(800 * time.Millisecond)
+
+	// The legacy path replied despite the engine error.
+	agentSet := map[string]bool{f.agentIDs[0]: true, f.agentIDs[1]: true}
+	msgs, err := f.chatMgr.GetMessages(context.Background(), f.roomID, 50)
+	require.NoError(t, err)
+	replied := false
+	for _, m := range msgs {
+		if agentSet[m.SenderID] {
+			replied = true
+		}
+	}
+	assert.True(t, replied, "shadow mode must swallow engine errors without silencing anyone")
+
+	records, err := f.decisionRepo.ListByRoom(context.Background(), f.roomID, 50)
+	require.NoError(t, err)
+	require.NotEmpty(t, records)
+	for _, rec := range records {
+		assert.Equal(t, "error", rec.EngineMode)
+		assert.Contains(t, rec.Reason, "shadow call failed")
+	}
+}

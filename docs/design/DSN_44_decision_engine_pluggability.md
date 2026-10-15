@@ -143,26 +143,26 @@ eng := s.engine.DecisionEngine()            // atomic 读,零配置时为 builti
 if eng.Name() != "builtin" {
     res := eng.Decide(ctx, buildDecisionRequest(rt, msg, ...))
     switch {
-    case res.Err != nil:   记录(engine_error)→ 走原路径?? 否——见 4.5:SILENCE
-    case cfg.Mode == "shadow": 记录(shadow,res) → 走原路径(不生效)
-    case res.Reply:        记录(active,jev 放行) → handleReplyNow
-    default:               记录(active,低置信 pass) → SILENCE + 聊天页 pass 提示
+    case cfg.Mode == "shadow": 记录(shadow 或 shadow 错误注记) → 走原路径(不生效,错误也绝不改变行为)
+    case res.Err != nil:       记录(engine_error)→ SILENCE + pass 指示(仅 active 模式)
+    case res.Reply:            记录(active,jev 放行) → handleReplyNow
+    default:                   记录(active,低置信 pass) → SILENCE + 聊天页 pass 指示
     }
 }
 ```
 
 - 记录统一走既有 DecisionRecord 通道(record.Engine/EngineProbability/EngineMode/Reasoning 补充);
-- **影子模式**:同一条 record 内 Jev 侧字段 + 原路径的 MonologueAction/FinalAction 并存——单表即可做一致率对比;
-- 影子/active 判定顺序:错误优先记录,然后 mode 分支。
+- **影子模式**:同一条 record 内 Jev 侧字段 + 原路径的 MonologueAction/FinalAction 并存——单表即可做一致率对比;**影子检查在错误检查之前**——影子模式下引擎调用失败也只注记(engine_mode=error + Reason),原路径照常运行,影子的"绝不改变行为"承诺对错误同样成立;
+- 影子/active 判定顺序:shadow 最先,错误次之。
 
 ### 4.5 错误与低置信语义(用户决策 3 的完整展开)
 
 | 情形 | 行为 | 聊天页 |
 |---|---|---|
 | active + noul ≥ 阈值 | handleReplyNow(全功能 agent 生成) | 正常回复气泡 |
-| active + noul < 阈值 | SILENCE,FinalAction="SILENCE",Reasoning="decision engine low confidence (p=0.xx)" | **轻量提示行**:"{agent} pass · 低置信"(metadata: kind=decision_pass, engine, probability) |
-| shadow(任意结果) | 只记录,照常走原路径 | 无(观察在 ThinkingView/记录) |
-| 调用错误/超时/key 未配 | SILENCE,Reasoning="decision engine error: ...",EngineMode="error" | 轻量提示行:"{agent} pass · 判断引擎不可用" |
+| active + noul < 阈值 | SILENCE,FinalAction="SILENCE",Reasoning="decision engine low confidence (p=0.xx)" | **轻量提示行**:"{agent} pass · 低置信"(variant=low_confidence) |
+| shadow(任意结果,**含引擎错误**) | 只注记记录,照常走原路径 | 无(可观测在 ThinkingView/记录) |
+| active + 调用错误/超时/key 未配 | SILENCE,Reasoning="decision engine error: ...",EngineMode="error" | 轻量提示行:"{agent} pass · 判断引擎不可用" |
 
 **不降级原则**:任何 Jev 侧失败都不回退主模型判断——与既有 decide 契约一致(provider 错误 → SILENCE,decide.go:60 注释),错误可见性由提示行 + 记录承担,群聊若因引擎故障持续沉默,运营者从提示行一眼可见并切回 builtin。
 

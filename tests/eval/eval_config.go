@@ -25,12 +25,16 @@ type EvalConfig struct {
 	Enabled bool
 
 	// Global default provider applied to all agents without per-agent override.
+	// DSN_46: langchain is the only production provider; the old direct
+	// names (openai/gemini/ollama) are auto-migrated to langchain at load
+	// time — see migrateDirectProvider.
 	Provider string
 	Model    string
 	APIKey   string
 	BaseURL  string
-	// Partner is the langchain partner backend (anthropic/openai/ollama).
-	// Required when Provider is "langchain"; ignored by other providers.
+	// Partner is the langchain partner backend
+	// (anthropic/openai/ollama/gemini).  Required — langchain is the only
+	// provider since DSN_46.
 	Partner string
 
 	// Per-agent overrides keyed by uppercased agent name.
@@ -59,8 +63,8 @@ type AgentOverride struct {
 	Model    string
 	APIKey   string
 	BaseURL  string
-	// Partner is the langchain partner backend; only meaningful when
-	// Provider is "langchain".
+	// Partner is the langchain partner backend
+	// (anthropic/openai/ollama/gemini).
 	Partner string
 }
 
@@ -273,6 +277,19 @@ func (c *EvalConfig) applyValues(kv map[string]string) {
 		}
 		c.AgentOverrides[name] = ov
 	}
+
+	// DSN_46 backward compatibility: the direct openai/gemini/ollama
+	// providers were collapsed into langchain partners, so old .env files
+	// carrying EVAL_PROVIDER=openai (or per-agent equivalents) are
+	// auto-migrated to langchain + partner=<old name>.  The mapping is 1:1
+	// and lossless (model/API key/base URL flow through the same opts), and
+	// without it the checked-in .env.example default would break outright.
+	// New configs should set EVAL_PROVIDER=langchain directly.
+	c.Provider, c.Partner = migrateDirectProvider(c.Provider, c.Partner)
+	for name, ov := range c.AgentOverrides {
+		ov.Provider, ov.Partner = migrateDirectProvider(ov.Provider, ov.Partner)
+		c.AgentOverrides[name] = ov
+	}
 }
 
 // Validate checks the configuration for correctness.  Returns an error if
@@ -287,10 +304,16 @@ func (c *EvalConfig) Validate() error {
 	if c.Model == "" {
 		return fmt.Errorf("EVAL_ENABLED=true but EVAL_MODEL is not set")
 	}
+	// DSN_46: langchain is the only production provider.  The old direct
+	// names (openai/gemini/ollama) are auto-migrated at load time, so any
+	// other value here is retired (e.g. "claude") or unknown.
+	if c.Provider != "langchain" {
+		return fmt.Errorf("EVAL_PROVIDER %q is invalid — DSN_46 collapsed the direct providers into langchain partners; use langchain with EVAL_PARTNER (old openai/gemini/ollama values are auto-migrated)", c.Provider)
+	}
 	if err := validateClaudeModel(c.Provider, c.Model); err != nil {
 		return err
 	}
-	// langchain requires a partner backend (anthropic/openai/ollama).
+	// langchain requires a partner backend (anthropic/openai/ollama/gemini).
 	if err := validateLangChainPartner(c.Provider, c.Partner); err != nil {
 		return err
 	}
@@ -319,11 +342,13 @@ func validateClaudeModel(_, _ string) error {
 }
 
 // langchainPartners lists the valid partner backends for the langchain
-// provider. Must stay in sync with internal/provider/langchain.go.
+// provider. Must stay in sync with internal/provider/langchain.go
+// (PartnerAnthropic/PartnerOpenAI/PartnerOllama/PartnerGemini).
 var langchainPartners = map[string]bool{
 	"anthropic": true,
 	"openai":    true,
 	"ollama":    true,
+	"gemini":    true,
 }
 
 // validateLangChainPartner returns an error when the provider is langchain but
@@ -335,10 +360,10 @@ func validateLangChainPartner(prov, partner string) error {
 		return nil
 	}
 	if partner == "" {
-		return fmt.Errorf("langchain provider requires EVAL_PARTNER (one of: anthropic, openai, ollama) — see DSN_35 Bug #3")
+		return fmt.Errorf("langchain provider requires EVAL_PARTNER (one of: anthropic, openai, ollama, gemini) — see DSN_35 Bug #3")
 	}
 	if !langchainPartners[partner] {
-		return fmt.Errorf("langchain partner %q is invalid (must be one of: anthropic, openai, ollama)", partner)
+		return fmt.Errorf("langchain partner %q is invalid (must be one of: anthropic, openai, ollama, gemini)", partner)
 	}
 	return nil
 }
@@ -347,24 +372,56 @@ func validateLangChainPartner(prov, partner string) error {
 // process environment so that provider constructors pick them up via their
 // env-var fallback chain (DSN_35 §5.3).  This bypasses the encrypted key
 // repo used in production.
-func SetProviderEnvVars(prov, apiKey, baseURL string) {
+//
+// DSN_46: the direct openai/gemini providers are gone — langchain (with a
+// partner backend) is the only registry provider, so only prov=="langchain"
+// is served here.  Any other name (e.g. "scripted" in scenario_env.go) is a
+// test-facility provider that owns its credentials and never reads these
+// env vars — no-op.
+func SetProviderEnvVars(prov, partner, apiKey, baseURL string) {
 	if apiKey == "" {
 		return
 	}
-	switch prov {
-	case "openai":
-		os.Setenv("OPENAI_API_KEY", apiKey)
-		if baseURL != "" {
-			os.Setenv("OPENAI_BASE_URL", baseURL)
-		}
-	case "gemini":
-		os.Setenv("GOOGLE_API_KEY", apiKey)
-	case "langchain":
-		// LangChain's buildPartnerChatModel falls back to LANGCHAIN_API_KEY
-		// (langchain.go:198). The factory already injects opts.APIKey
-		// directly, so this env var is only a belt-and-suspenders fallback.
-		os.Setenv("LANGCHAIN_API_KEY", apiKey)
+	if prov != "langchain" {
+		return
 	}
+	// LangChain's buildPartnerChatModel falls back to LANGCHAIN_API_KEY
+	// (langchain.go:244). The factory already injects opts.APIKey
+	// directly, so this env var is only a belt-and-suspenders fallback.
+	os.Setenv("LANGCHAIN_API_KEY", apiKey)
+	// The openai partner reads OPENAI_BASE_URL in its self-registered
+	// chatmodels factory (partners/openai/init.go:43), mirroring the OpenAI
+	// SDK convention; the other partners take their base URL only via
+	// modelconfig options.  opts.BaseURL already flows through
+	// makeProviderFactory, so this too is belt-and-suspenders.
+	if partner == "openai" && baseURL != "" {
+		os.Setenv("OPENAI_BASE_URL", baseURL)
+	}
+}
+
+// directProviderPartners maps the pre-DSN_46 direct provider names onto the
+// langchain partner that absorbed them (the registry now only registers
+// langchain).
+var directProviderPartners = map[string]string{
+	"openai": "openai",
+	"gemini": "gemini",
+	"ollama": "ollama",
+}
+
+// migrateDirectProvider rewrites a pre-DSN_46 direct provider name
+// (openai/gemini/ollama) to "langchain", filling the partner from the old
+// provider name when unset.  An explicitly configured partner always wins;
+// any other provider value passes through unchanged (Validate rejects
+// retired/unknown names afterwards).
+func migrateDirectProvider(prov, partner string) (string, string) {
+	mapped, ok := directProviderPartners[prov]
+	if !ok {
+		return prov, partner
+	}
+	if partner == "" {
+		partner = mapped
+	}
+	return "langchain", partner
 }
 
 // ResolveAgentProvider returns the effective provider/model/key/baseURL/partner

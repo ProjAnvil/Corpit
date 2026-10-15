@@ -45,8 +45,9 @@ func SetupEvalEnv(t *testing.T, cfg *EvalConfig) *EvalEnv {
 	prov, model, apiKey, baseURL, partner := cfg.ResolveAgentProvider("")
 
 	// Inject API key into process env so provider constructors pick it up
-	// via their env-var fallback chain (DSN_35 §5.3).
-	SetProviderEnvVars(prov, apiKey, baseURL)
+	// via their env-var fallback chain (DSN_35 §5.3).  DSN_46: keyed off
+	// langchain + partner (see SetProviderEnvVars).
+	SetProviderEnvVars(prov, partner, apiKey, baseURL)
 
 	// Build a standalone provider registry with all built-in providers.
 	// This is independent of the engine's registry but contains the same

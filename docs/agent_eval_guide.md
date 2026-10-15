@@ -78,17 +78,19 @@ eval 需要真实 LLM API（花钱、耗时、需联网），不能进常规 CI�
 
 ### 2.4 provider 矩阵配置（`.env`）
 
-一套 eval 可跨 provider 跑（claude/openai/gemini/ollama/langchain）。`.env`（gitignored）同时表达"全局默认"和"per-agent 覆盖"：
+一套 eval 以 langchain 引擎跑（`EVAL_PROVIDER=langchain`，`EVAL_PARTNER` 选上游 anthropic/openai/ollama/gemini；DSN_46 起直连 provider 退役，旧值自动迁移）。`.env`（gitignored）同时表达"全局默认"和"per-agent 覆盖"：
 
 ```bash
-EVAL_PROVIDER=openai              # 全局默认
+EVAL_PROVIDER=langchain          # 全局默认
+EVAL_PARTNER=openai
 EVAL_MODEL=deepseek-v4-pro
 EVAL_API_KEY=sk-...
 EVAL_BASE_URL=...
 
 # per-agent 覆盖（可选）
-EVAL_AGENT_ALICE_PROVIDER=claude
-EVAL_AGENT_ALICE_MODEL=sonnet
+EVAL_AGENT_ALICE_PROVIDER=langchain
+EVAL_AGENT_ALICE_PARTNER=anthropic
+EVAL_AGENT_ALICE_MODEL=claude-sonnet-4-5
 ```
 
 ### 2.5 断言层零 DB 依赖（DB-agnostic）
@@ -232,6 +234,8 @@ flowchart LR
 
 ### 4.3 provider model 别名撞端点（→ 强制 sonnet/opus/haiku 别名）
 
+> 历史条目：claude provider 已随 DSN_45 退役（2026-10）。保留作方法论记录；alias 约定不再适用，langchain/anthropic partner 直接使用具体 model ID。
+
 **现象**：用 claude provider 跑 eval，agent 启动即"429 限流"，但同一 key 在别处正常。
 
 **根因**：Corpit 的 claude provider 经由智谱端点代理。直接传 `claude-sonnet-4-xxx` 具体 model ID 会撞端点路由，返回一个 `error result: success` 的异常响应，被 provider 层误判为"429 限流"。实际上要用 `sonnet`/`opus`/`haiku` 别名，由 settings 层映射到智谱的 `glm-*` model。
@@ -305,7 +309,8 @@ eval 套件落地后，直接驱动了 4 个原本隐形的 bug 修复：
 复制 `.env` 模板（见 DSN_35 §5.2），填入真实 provider 凭证：
 
 ```bash
-EVAL_PROVIDER=openai
+EVAL_PROVIDER=langchain
+EVAL_PARTNER=openai
 EVAL_MODEL=deepseek-v4-pro
 EVAL_API_KEY=sk-...
 EVAL_BASE_URL=https://...
@@ -314,7 +319,7 @@ EVAL_PASS_THRESHOLD=0.6
 EVAL_REPORT_DIR=tests/eval/report/
 ```
 
-> claude provider 的 model 必须用 `sonnet`/`opus`/`haiku` 别名（见 §4.3）。
+> 历史条目：claude provider 的 model 别名约定已随 DSN_45 退役；langchain/anthropic partner 直接使用具体 model ID（见 §4.3 注）。
 
 ### 6.2 触发
 
@@ -409,9 +414,9 @@ result-ignore、output-fabrication（谎称已产出）、unnecessary-tool-use�
 描撞上同事名单 → 锚定 `- **Name**: `）、陈旧规则跨 case 劫持。
 
 **已知能力边界**（真 LLM 模式的预期发现，非 bug）：
-- `workfolder/文件产出` 仅 claude 后端有 Write 工具；openai/
-  langchain 后端 W1/K2 的 ArtifactExists 预期 FAIL —— 这是工具面
-  缺口，评估报告会如实呈现。
+- `workfolder/文件产出` W1/K2 的 ArtifactExists 预期 FAIL —— 这是工具面
+  缺口，评估报告会如实呈现（历史注：claude 后端曾独有 Write 工具，
+  已随 DSN_45 退役）。
 - 生产未接线 WorkCycleScheduler（仅测试使用），"分配后自主执行"
   需人类 @mention 推动一步（M2 场景设计如此）。
 - TaskOrchestrator 的 auto-assign 会与 M1 的"未分配任务"前提竞

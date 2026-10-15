@@ -19,6 +19,7 @@ import (
 	"github.com/projanvil/langchain-golang/langchain/agents"
 	lcTypes "github.com/projanvil/langchain-golang/langgraph/types"
 	anthropicpartner "github.com/projanvil/langchain-golang/partners/anthropic"
+	geminipartner "github.com/projanvil/langchain-golang/partners/gemini"
 	ollamapartner "github.com/projanvil/langchain-golang/partners/ollama"
 	openaipartner "github.com/projanvil/langchain-golang/partners/openai"
 )
@@ -40,6 +41,7 @@ const (
 	PartnerAnthropic = "anthropic"
 	PartnerOpenAI    = "openai"
 	PartnerOllama    = "ollama"
+	PartnerGemini    = "gemini"
 )
 
 // Retry configuration for transient langchain errors (429 rate limiting,
@@ -176,8 +178,8 @@ func withLangChainRetry[T any](ctx context.Context, onRetry RetryCallback, op fu
 // LangChainProvider implements AIProvider and StreamingProvider using the
 // langchain-golang CreateAgent execution engine. It is the second agent
 // engine alongside the Claude SDK provider, and is the only provider that
-// supports multiple partner backends (anthropic / openai / ollama) selected
-// per agent via QueryOptions.Partner.
+// supports multiple partner backends (anthropic / openai / ollama / gemini)
+// selected per agent via QueryOptions.Partner.
 type LangChainProvider struct {
 	chatModel language.ChatModel
 	tools     []ToolDefinition
@@ -199,7 +201,7 @@ type LangChainProvider struct {
 
 // NewLangChainProvider builds a provider over a langchain-golang agent. The
 // partner backend is selected by opts.Partner; it is required and must be one
-// of anthropic / openai / ollama.
+// of anthropic / openai / ollama / gemini.
 func NewLangChainProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, error) {
 	if opts == nil {
 		opts = &QueryOptions{}
@@ -207,7 +209,7 @@ func NewLangChainProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvide
 
 	partner := strings.TrimSpace(opts.Partner)
 	if partner == "" {
-		return nil, fmt.Errorf("langchain: partner field required (one of: anthropic, openai, ollama)")
+		return nil, fmt.Errorf("langchain: partner field required (one of: anthropic, openai, ollama, gemini)")
 	}
 
 	chatModel, err := buildPartnerChatModel(partner, opts)
@@ -254,8 +256,11 @@ func buildPartnerChatModel(partner string, opts *QueryOptions) (language.ChatMod
 		// ollama typically needs no API key; an empty key is fine.
 		cm := ollamapartner.NewChatModel(modelOpts...)
 		return cm, nil
+	case PartnerGemini:
+		cm := geminipartner.NewChatModel(modelOpts...)
+		return cm, nil
 	default:
-		return nil, fmt.Errorf("langchain: unsupported partner %q (one of: anthropic, openai, ollama)", partner)
+		return nil, fmt.Errorf("langchain: unsupported partner %q (one of: anthropic, openai, ollama, gemini)", partner)
 	}
 }
 

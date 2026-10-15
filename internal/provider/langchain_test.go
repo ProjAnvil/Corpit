@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -111,7 +112,7 @@ func TestNewLangChainProvider_MissingPartner_ReturnsError(t *testing.T) {
 }
 
 func TestNewLangChainProvider_InvalidPartner_ReturnsError(t *testing.T) {
-	_, err := NewLangChainProvider(nil, &QueryOptions{Partner: "gemini"})
+	_, err := NewLangChainProvider(nil, &QueryOptions{Partner: "pv_invalid_partner"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported partner")
 }
@@ -818,4 +819,23 @@ func TestLangChainProvider_QueryStream_LegacyFakeChatModel_FallsBackToInvoke(t *
 	require.Error(t, err, "non-streaming model must surface StreamEvents error")
 	assert.Contains(t, err.Error(), "streaming not supported",
 		"underlying Stream error must be preserved")
+}
+
+// TestBuildPartnerChatModel_Gemini covers the gemini partner branch of
+// buildPartnerChatModel (DSN_46 T1): the partner must construct a chat model
+// with no error, mirroring the anthropic/openai/ollama branches.
+func TestBuildPartnerChatModel_Gemini(t *testing.T) {
+	old, had := os.LookupEnv("LANGCHAIN_API_KEY")
+	os.Unsetenv("LANGCHAIN_API_KEY")
+	t.Cleanup(func() {
+		if had {
+			os.Setenv("LANGCHAIN_API_KEY", old)
+		} else {
+			os.Unsetenv("LANGCHAIN_API_KEY")
+		}
+	})
+
+	cm, err := buildPartnerChatModel(PartnerGemini, &QueryOptions{Model: "gemini-2.5-flash"})
+	require.NoError(t, err)
+	require.NotNil(t, cm, "gemini partner must construct a chat model")
 }

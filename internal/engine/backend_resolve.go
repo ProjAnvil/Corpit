@@ -25,6 +25,10 @@ import (
 //     a langchain default uses the corp-level LangChainPartner.
 //  3. An unrecognized corp default logs and falls back to langchain
 //     (DSN_45: langchain is the only backend).
+//  4. A direct-era agent provider ("openai" / "gemini" / "ollama") resolves
+//     to langchain with the old provider name as the partner (DSN_46). An
+//     explicit "partner" key in the agent's config JSON wins over the
+//     name-derived partner — it means the agent was migrated by hand.
 func resolveBackendForAgent(agentProvider, configJSON, corpBackend, corpPartner string, logger *slog.Logger, agentID, agentName string) (providerName, partner string) {
 	if agentProvider != "" {
 		// DSN_45 belt-and-braces: ddlCorpV19 repoints stored rows, but an
@@ -37,6 +41,21 @@ func resolveBackendForAgent(agentProvider, configJSON, corpBackend, corpPartner 
 				logger.Warn("agent provider is retired; resolving to langchain",
 					"agent_id", agentID, "agent_name", agentName, "provider", agentProvider)
 			}
+			agentProvider = "langchain"
+		}
+		// DSN_46 belt-and-braces: healDirectEraConfigs migrates stored rows,
+		// but an agent record can still carry a direct-era provider name in
+		// memory (a skipped heal, an older writer, a fixture). None of these
+		// names is registered any more, so each resolves to langchain with
+		// the old provider name as the partner. The config-JSON "partner"
+		// read below only overwrites this when the key exists, so an explicit
+		// JSON partner (hand-migrated agent) still wins.
+		if agentProvider == "openai" || agentProvider == "gemini" || agentProvider == "ollama" {
+			if logger != nil {
+				logger.Warn("agent provider is retired (DSN_46); resolving to langchain",
+					"agent_id", agentID, "agent_name", agentName, "provider", agentProvider)
+			}
+			partner = agentProvider
 			agentProvider = "langchain"
 		}
 		providerName = agentProvider

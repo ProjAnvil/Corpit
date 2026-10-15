@@ -63,11 +63,38 @@ func TestResolveBackendForAgent_ExplicitProviderWins(t *testing.T) {
 			wantPartner:  "anthropic",
 		},
 		{
-			name:         "direct-API provider passes through with empty partner",
+			// DSN_46: direct-era providers (openai/gemini/ollama) are retired
+			// and redirect to langchain with the old provider name as the
+			// partner. An explicit "partner" key in the config JSON wins over
+			// the name-derived partner (the agent was migrated by hand).
+			name:         "openai redirects to langchain; config JSON partner wins",
 			provider:     "openai",
 			configJSON:   `{"partner":"anthropic"}`,
-			wantProvider: "openai",
-			wantPartner:  "",
+			wantProvider: "langchain",
+			wantPartner:  "anthropic",
+		},
+		{
+			// DSN_46: config JSON from the direct era has no "partner" key,
+			// so the old provider name becomes the langchain partner.
+			name:         "openai without partner key derives partner from provider name",
+			provider:     "openai",
+			configJSON:   `{"model":"gpt-4o"}`,
+			wantProvider: "langchain",
+			wantPartner:  "openai",
+		},
+		{
+			name:         "gemini redirects to langchain with gemini partner",
+			provider:     "gemini",
+			configJSON:   `{}`,
+			wantProvider: "langchain",
+			wantPartner:  "gemini",
+		},
+		{
+			name:         "ollama redirects to langchain with ollama partner",
+			provider:     "ollama",
+			configJSON:   `{}`,
+			wantProvider: "langchain",
+			wantPartner:  "ollama",
 		},
 		{
 			name:         "custom/mock provider passes through untouched",

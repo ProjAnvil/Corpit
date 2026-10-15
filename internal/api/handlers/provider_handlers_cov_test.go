@@ -45,9 +45,9 @@ func TestHCCreateProvider_Validation(t *testing.T) {
 		status int
 	}{
 		{"invalid json", `{oops`, http.StatusBadRequest},
-		{"missing name", `{"type":"ollama"}`, http.StatusBadRequest},
+		{"missing name", `{"type":"langchain","partner":"ollama"}`, http.StatusBadRequest},
 		{"missing type", `{"name":"x"}`, http.StatusBadRequest},
-		{"api key without encryption initialized", `{"name":"nokey","type":"openai","api_key":"sk-x"}`, http.StatusInternalServerError},
+		{"api key without encryption initialized", `{"name":"nokey","type":"langchain","partner":"openai","api_key":"sk-x"}`, http.StatusInternalServerError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,7 +69,7 @@ func TestHCCreateProvider_WithAPIKeyAndDisabled(t *testing.T) {
 	}))
 
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers",
-		`{"name":"keyed","type":"openai","api_key":"sk-secret-123","model":"gpt-4o","partner":"x","enabled":false}`)
+		`{"name":"keyed","type":"langchain","partner":"openai","api_key":"sk-secret-123","model":"gpt-4o","enabled":false}`)
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	created := readBody(t, resp)
 	assert.Equal(t, true, created["has_api_key"])
@@ -92,7 +92,7 @@ func TestHCGetProviderAPIKey_MaskAndReveal(t *testing.T) {
 		PublicKey:  kp.PublicKeyPEM,
 		PrivateKey: kp.PrivateKeyPEM,
 	}))
-	id := hcCreateProvider(t, env, `{"name":"revealme","type":"openai","api_key":"sk-abcd1234efgh5678"}`)
+	id := hcCreateProvider(t, env, `{"name":"revealme","type":"langchain","partner":"openai","api_key":"sk-abcd1234efgh5678"}`)
 
 	t.Run("unknown provider 404", func(t *testing.T) {
 		resp := doGet(t, env.app, "/api/v1/providers/nonexistent/api-key")
@@ -115,7 +115,7 @@ func TestHCGetProviderAPIKey_MaskAndReveal(t *testing.T) {
 		assert.Equal(t, "sk-abcd1234efgh5678", body["api_key"])
 	})
 	t.Run("provider without key returns empty masked", func(t *testing.T) {
-		bare := hcCreateProvider(t, env, `{"name":"nokey-here","type":"ollama","model":"llama3"}`)
+		bare := hcCreateProvider(t, env, `{"name":"nokey-here","type":"langchain","partner":"ollama","model":"llama3"}`)
 		resp := doGet(t, env.app, "/api/v1/providers/"+bare+"/api-key")
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		body := readBody(t, resp)
@@ -128,7 +128,7 @@ func TestHCUpdateProvider_TableDriven(t *testing.T) {
 	env := hcProviderEnv(t)
 
 	t.Run("invalid json", func(t *testing.T) {
-		id := hcCreateProvider(t, env, `{"name":"upd-bad","type":"ollama","model":"llama3"}`)
+		id := hcCreateProvider(t, env, `{"name":"upd-bad","type":"langchain","partner":"ollama","model":"llama3"}`)
 		resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{oops`)
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	})
@@ -137,7 +137,7 @@ func TestHCUpdateProvider_TableDriven(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 	})
 	t.Run("update fields", func(t *testing.T) {
-		id := hcCreateProvider(t, env, `{"name":"upd-ok","type":"ollama","model":"llama3","base_url":"http://old:11434"}`)
+		id := hcCreateProvider(t, env, `{"name":"upd-ok","type":"langchain","partner":"ollama","model":"llama3","base_url":"http://old:11434"}`)
 		resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id,
 			`{"model":"qwen2","base_url":"http://new:11434","enabled":false}`)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -147,7 +147,7 @@ func TestHCUpdateProvider_TableDriven(t *testing.T) {
 		assert.Equal(t, false, body["enabled"])
 	})
 	t.Run("clear optional fields with empty strings", func(t *testing.T) {
-		id := hcCreateProvider(t, env, `{"name":"upd-clear","type":"ollama","model":"llama3","base_url":"http://x:11434"}`)
+		id := hcCreateProvider(t, env, `{"name":"upd-clear","type":"langchain","partner":"ollama","model":"llama3","base_url":"http://x:11434"}`)
 		resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id,
 			`{"model":"","base_url":""}`)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -156,7 +156,7 @@ func TestHCUpdateProvider_TableDriven(t *testing.T) {
 		assert.Empty(t, body["base_url"])
 	})
 	t.Run("api key without encryption initialized 500", func(t *testing.T) {
-		id := hcCreateProvider(t, env, `{"name":"upd-noenc","type":"openai"}`)
+		id := hcCreateProvider(t, env, `{"name":"upd-noenc","type":"langchain","partner":"openai"}`)
 		resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"api_key":"sk-zzz"}`)
 		assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 	})
@@ -167,7 +167,7 @@ func TestHCUpdateProvider_TableDriven(t *testing.T) {
 			PublicKey:  kp.PublicKeyPEM,
 			PrivateKey: kp.PrivateKeyPEM,
 		}))
-		id := hcCreateProvider(t, env, `{"name":"upd-rot","type":"openai"}`)
+		id := hcCreateProvider(t, env, `{"name":"upd-rot","type":"langchain","partner":"openai"}`)
 		resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"api_key":"sk-rotated"}`)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		assert.Equal(t, true, readBody(t, resp)["has_api_key"])
@@ -192,7 +192,7 @@ func TestHCPingProvider_TableDriven(t *testing.T) {
 	})
 	t.Run("unreachable ollama reports ok=false", func(t *testing.T) {
 		id := hcCreateProvider(t, env,
-			`{"name":"ping-dead","type":"ollama","model":"llama3","base_url":"http://127.0.0.1:1"}`)
+			`{"name":"ping-dead","type":"langchain","partner":"ollama","model":"llama3","base_url":"http://127.0.0.1:1"}`)
 		resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers/"+id+"/ping", "")
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		body := readBody(t, resp)
@@ -208,9 +208,10 @@ func TestHCPingProvider_TableDriven(t *testing.T) {
 		}))
 		// Key decryption path is exercised; the ping itself fails fast
 		// against the unreachable endpoint (ollama rejects instantly instead
-		// of timing out like the openai HTTP client).
+		// of timing out like the openai HTTP client). No explicit model:
+		// this also covers providerDefaultModel("langchain", "ollama").
 		id := hcCreateProvider(t, env,
-			`{"name":"ping-keyed","type":"ollama","api_key":"sk-ping","base_url":"http://127.0.0.1:1"}`)
+			`{"name":"ping-keyed","type":"langchain","partner":"ollama","api_key":"sk-ping","base_url":"http://127.0.0.1:1"}`)
 		resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers/"+id+"/ping", "")
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		assert.Equal(t, false, readBody(t, resp)["ok"])
@@ -219,8 +220,9 @@ func TestHCPingProvider_TableDriven(t *testing.T) {
 
 func TestHCPingTestProvider_UnreachableOllama(t *testing.T) {
 	env := hcProviderEnv(t)
+	// No explicit model: exercises providerDefaultModel("langchain", "ollama").
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers/ping-test",
-		`{"type":"ollama","base_url":"http://127.0.0.1:1"}`)
+		`{"type":"langchain","partner":"ollama","base_url":"http://127.0.0.1:1"}`)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	body := readBody(t, resp)
 	assert.Equal(t, false, body["ok"])

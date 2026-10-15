@@ -608,7 +608,7 @@ func TestHCProviderTableErrors(t *testing.T) {
 
 func TestHCProviderMalformedConfigBranches(t *testing.T) {
 	env := hcProviderEnv(t)
-	id := hcCreateProvider(t, env, `{"name":"badcfg","type":"ollama","model":"llama3"}`)
+	id := hcCreateProvider(t, env, `{"name":"badcfg","type":"langchain","partner":"ollama","model":"llama3"}`)
 	_, err := env.db.Exec(`UPDATE provider_configs SET config = ? WHERE id = ?`, `{not json`, id)
 	require.NoError(t, err)
 
@@ -633,7 +633,7 @@ func TestHCProviderAPIKey_DecryptFailures(t *testing.T) {
 		PublicKey:  kp.PublicKeyPEM,
 		PrivateKey: kp.PrivateKeyPEM,
 	}))
-	id := hcCreateProvider(t, env, `{"name":"gc","type":"openai","api_key":"sk-good"}`)
+	id := hcCreateProvider(t, env, `{"name":"gc","type":"langchain","partner":"openai","api_key":"sk-good"}`)
 
 	t.Run("undecryptable ciphertext 500", func(t *testing.T) {
 		_, err := env.db.Exec(`UPDATE provider_configs SET config = ? WHERE id = ?`,
@@ -644,7 +644,7 @@ func TestHCProviderAPIKey_DecryptFailures(t *testing.T) {
 	})
 
 	t.Run("encryption table gone 500", func(t *testing.T) {
-		id2 := hcCreateProvider(t, env, `{"name":"nk","type":"openai","api_key":"sk-2"}`)
+		id2 := hcCreateProvider(t, env, `{"name":"nk","type":"langchain","partner":"openai","api_key":"sk-2"}`)
 		hcDropTable(t, env, "encryption_keys")
 		resp := doGet(t, env.app, "/api/v1/providers/"+id2+"/api-key")
 		assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
@@ -653,20 +653,29 @@ func TestHCProviderAPIKey_DecryptFailures(t *testing.T) {
 
 func TestHCPingTestProvider_DefaultModelsPerType(t *testing.T) {
 	env := hcProviderEnv(t)
-	// Each type without an explicit model falls back to providerDefaultModel;
-	// the unreachable base URL makes the ping fail. Non-ollama HTTP clients
-	// retry with backoff, so allow a generous per-request timeout.
-	for _, ptype := range []string{"openai", "gemini"} {
+	// DSN_46: providerDefaultModel is partner-scoped for the langchain
+	// provider. Each partner without an explicit model falls back to its
+	// default; the unreachable base URL makes the ping fail. Non-ollama HTTP
+	// clients retry with backoff, so allow a generous per-request timeout.
+	for _, partner := range []string{"openai", "gemini"} {
 		req, _ := http.NewRequest(http.MethodPost, "/api/v1/providers/ping-test",
-			strings.NewReader(`{"type":"`+ptype+`","base_url":"http://127.0.0.1:1"}`))
+			strings.NewReader(`{"type":"langchain","partner":"`+partner+`","base_url":"http://127.0.0.1:1"}`))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := env.app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second})
-		require.NoError(t, err, ptype)
-		require.Equal(t, http.StatusOK, resp.StatusCode, ptype)
+		require.NoError(t, err, partner)
+		require.Equal(t, http.StatusOK, resp.StatusCode, partner)
 		body := readBody(t, resp)
-		assert.Equal(t, false, body["ok"], ptype)
-		assert.NotEmpty(t, body["error"], ptype)
+		assert.Equal(t, false, body["ok"], partner)
+		assert.NotEmpty(t, body["error"], partner)
 	}
+
+	t.Run("langchain without partner fails fast", func(t *testing.T) {
+		resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers/ping-test", `{"type":"langchain"}`)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		body := readBody(t, resp)
+		assert.Equal(t, false, body["ok"])
+		assert.Contains(t, body["error"], "partner field required")
+	})
 }
 
 func TestHCPingTestProvider_InvalidJSON(t *testing.T) {
@@ -714,7 +723,7 @@ func TestHCSecurityTableErrors(t *testing.T) {
 			PublicKey:  kp.PublicKeyPEM,
 			PrivateKey: kp.PrivateKeyPEM,
 		}))
-		hcCreateProvider(t, env, `{"name":"counted","type":"openai","api_key":"sk-count"}`)
+		hcCreateProvider(t, env, `{"name":"counted","type":"langchain","partner":"openai","api_key":"sk-count"}`)
 
 		resp := doGet(t, env.app, "/api/v1/security/encryption-status")
 		require.Equal(t, http.StatusOK, resp.StatusCode)

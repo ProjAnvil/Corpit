@@ -1022,12 +1022,15 @@ func TestCreateProvider_And_ListProviders(t *testing.T) {
 	body0 := readBody(t, resp0)
 	initialCount := len(body0["providers"].([]any))
 
-	body := `{"name":"my-ollama","type":"ollama","model":"llama3","base_url":"http://my-remote:11434"}`
+	// DSN_46: only the langchain provider is registered; an ollama backend is
+	// expressed as type=langchain + partner=ollama.
+	body := `{"name":"my-ollama","type":"langchain","partner":"ollama","model":"llama3","base_url":"http://my-remote:11434"}`
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
 	assert.Equal(t, http.StatusCreated, resp.StatusCode)
 	created := readBody(t, resp)
 	assert.Equal(t, "my-ollama", created["name"])
-	assert.Equal(t, "ollama", created["type"])
+	assert.Equal(t, "langchain", created["type"])
+	assert.Equal(t, "ollama", created["partner"])
 	assert.Equal(t, "llama3", created["model"])
 	assert.Equal(t, "http://my-remote:11434", created["base_url"])
 
@@ -1046,12 +1049,12 @@ func TestCreateProvider_MultipleSameType(t *testing.T) {
 	body0 := readBody(t, resp0)
 	initialCount := len(body0["providers"].([]any))
 
-	// Create two ollama configs with different names
-	body1 := `{"name":"ollama-local","type":"ollama","model":"llama3"}`
+	// Create two langchain+ollama configs with different names
+	body1 := `{"name":"ollama-local","type":"langchain","partner":"ollama","model":"llama3"}`
 	resp1 := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body1)
 	assert.Equal(t, http.StatusCreated, resp1.StatusCode)
 
-	body2 := `{"name":"ollama-remote","type":"ollama","model":"qwen2","base_url":"http://remote:11434"}`
+	body2 := `{"name":"ollama-remote","type":"langchain","partner":"ollama","model":"qwen2","base_url":"http://remote:11434"}`
 	resp2 := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body2)
 	assert.Equal(t, http.StatusCreated, resp2.StatusCode)
 
@@ -1064,7 +1067,7 @@ func TestCreateProvider_MultipleSameType(t *testing.T) {
 
 func TestCreateProvider_DuplicateName(t *testing.T) {
 	env := setupEnv(t)
-	body := `{"name":"dup","type":"ollama","model":"llama3"}`
+	body := `{"name":"dup","type":"langchain","partner":"ollama","model":"llama3"}`
 	resp1 := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
 	assert.Equal(t, http.StatusCreated, resp1.StatusCode)
 	resp2 := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
@@ -1080,7 +1083,7 @@ func TestCreateProvider_UnsupportedType(t *testing.T) {
 
 func TestUpdateProvider_BaseURL(t *testing.T) {
 	env := setupEnv(t)
-	body := `{"name":"upd-test","type":"ollama","model":"llama3"}`
+	body := `{"name":"upd-test","type":"langchain","partner":"ollama","model":"llama3"}`
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	created := readBody(t, resp)
@@ -1101,7 +1104,7 @@ func TestDeleteProvider(t *testing.T) {
 	body0 := readBody(t, resp0)
 	initialCount := len(body0["providers"].([]any))
 
-	body := `{"name":"del-test","type":"ollama","model":"llama3"}`
+	body := `{"name":"del-test","type":"langchain","partner":"ollama","model":"llama3"}`
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	created := readBody(t, resp)
@@ -1118,7 +1121,7 @@ func TestDeleteProvider(t *testing.T) {
 
 func TestGetProvider(t *testing.T) {
 	env := setupEnv(t)
-	body := `{"name":"get-test","type":"ollama","model":"llama3","base_url":"http://localhost:11434"}`
+	body := `{"name":"get-test","type":"langchain","partner":"ollama","model":"llama3","base_url":"http://localhost:11434"}`
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	created := readBody(t, resp)

@@ -378,7 +378,7 @@ func (h *Handler) PingProvider(c fiber.Ctx) error {
 
 	model := configData["model"]
 	if model == "" {
-		model = providerDefaultModel(existing.Type)
+		model = providerDefaultModel(existing.Type, configData["partner"])
 	}
 
 	opts := &provider.QueryOptions{
@@ -409,12 +409,19 @@ func (h *Handler) PingProvider(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true})
 }
 
-func providerDefaultModel(providerType string) string {
-	switch providerType {
+// providerDefaultModel returns the fallback model for a ping when the
+// request or saved config does not pin one. Only the langchain provider is
+// registered (DSN_46) and its default is scoped per partner; every other
+// type has no default.
+func providerDefaultModel(providerType, partner string) string {
+	if providerType != "langchain" {
+		return ""
+	}
+	switch partner {
+	case "anthropic":
+		return "claude-sonnet-4-5"
 	case "openai":
 		return "gpt-4o"
-	case "claude-api":
-		return "claude-sonnet-4-6"
 	case "gemini":
 		return "gemini-2.5-flash"
 	case "ollama":
@@ -451,9 +458,19 @@ func (h *Handler) PingTestProvider(c fiber.Ctx) error {
 		})
 	}
 
+	// langchain is the only registered type and needs a partner to build a
+	// chat model; fail fast in the ok:false ping shape instead of letting
+	// provider construction fail with the same message.
+	if req.Type == "langchain" && req.Partner == "" {
+		return c.JSON(fiber.Map{
+			"ok":    false,
+			"error": "partner field required (one of: anthropic, openai, ollama, gemini)",
+		})
+	}
+
 	model := req.Model
 	if model == "" {
-		model = providerDefaultModel(req.Type)
+		model = providerDefaultModel(req.Type, req.Partner)
 	}
 
 	opts := &provider.QueryOptions{Model: model, BaseURL: req.BaseURL, APIKey: req.APIKey, Partner: req.Partner}

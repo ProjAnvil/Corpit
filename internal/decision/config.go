@@ -16,12 +16,13 @@ const (
 	TypeSystemOne = "systemone"
 )
 
-// Run modes. Shadow records the engine verdict without letting it take
-// effect — the scheduler continues down its original decide path, and the
-// same DecisionRecord carries both sides for offline agreement analysis.
+// EngineMode values persisted in DecisionRecord.EngineMode. "active" is the
+// only run mode — the engine takes effect as soon as it is selected (user
+// ruling 2026-10-15: no shadow/intermediate state); "error" marks rows where
+// the engine call failed (the scheduler silenced per the decide contract).
 const (
 	ModeActive = "active"
-	ModeShadow = "shadow"
+	ModeError  = "error"
 )
 
 // SystemOne backends (SystemOneOptions.Backend). Both speak the same
@@ -48,8 +49,6 @@ type EngineConfig struct {
 	// Type selects the engine. Empty and "builtin" are equivalent (the
 	// scheduler falls through to the legacy decide paths).
 	Type string `json:"type,omitempty"`
-	// Mode is "active" (default) or "shadow".
-	Mode string `json:"mode,omitempty"`
 	// SystemOne configures the Jev-style engine. Required when Type is
 	// "systemone".
 	SystemOne *SystemOneOptions `json:"systemone,omitempty"`
@@ -84,9 +83,6 @@ func (c *EngineConfig) Normalized() *EngineConfig {
 	if out.Type == "" {
 		out.Type = TypeBuiltin
 	}
-	if out.Mode == "" {
-		out.Mode = ModeActive
-	}
 	if out.Threshold <= 0 {
 		out.Threshold = DefaultThreshold
 	}
@@ -118,11 +114,6 @@ func (c *EngineConfig) Validate() error {
 	if c == nil {
 		return nil
 	}
-	switch c.Mode {
-	case "", ModeActive, ModeShadow:
-	default:
-		return errConfig("mode must be one of active|shadow")
-	}
 	if c.Threshold != 0 && (c.Threshold < 0.1 || c.Threshold > 0.9) {
 		return errConfig("threshold must be within [0.1, 0.9]")
 	}
@@ -151,12 +142,6 @@ func (c *EngineConfig) Validate() error {
 // engine.
 func (c *EngineConfig) IsBuiltin() bool {
 	return c == nil || c.Type == "" || c.Type == TypeBuiltin
-}
-
-// IsShadow reports whether the engine verdict must be recorded but not
-// applied.
-func (c *EngineConfig) IsShadow() bool {
-	return c != nil && c.Mode == ModeShadow
 }
 
 type configError string

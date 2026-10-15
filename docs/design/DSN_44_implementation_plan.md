@@ -1,7 +1,7 @@
 # DSN_44 实施计划
 
 > **spec:[DSN_44_decision_engine_pluggability.md](DSN_44_decision_engine_pluggability.md)**
-> 路线:P0 迁移 → P1 decision 包 → P2 配置读写/热切换 → P3 API → P4 调度拦截 → P5 前端 → P6 全量回归。
+> 路线:P0 迁移 → P1 decision 包 → P2 配置读写/热切换 → P3 API → P4 调度拦截 → P5 前端 → P6 全量回归。v2(2026-10-15):影子模式按用户裁决移除,本计划中影子相关条目同步作废。
 
 ## P0 迁移与记录扩展
 
@@ -43,7 +43,7 @@
 
 ## P5 前端
 
-- `views/settings/DecisionSettings.vue`:状态条/引擎卡/systemone 双后端表单/测试连接/影子开关/阈值高级折叠/保存热切换+撤销;
+- `views/settings/DecisionSettings.vue`:状态条/引擎卡/systemone 双后端表单/测试连接/阈值高级折叠/保存热切换(v2:影子开关已随影子模式移除);
 - `SettingsView.vue` menuGroups AI 组加「发言判断」(Scale 图标,/settings/decision,memory 之后);router 注册;
 - `MessageBubble.vue`:system+decision_pass 单行提示渲染;
 - `thinking/ThinkingFeedCard.vue`:引擎徽标;

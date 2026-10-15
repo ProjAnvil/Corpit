@@ -570,7 +570,7 @@ export interface DecisionRecord {
   /** Decision-engine audit (DSN_44). Empty engine = legacy decide paths. */
   engine?: string
   engine_probability?: number
-  engine_mode?: 'active' | 'shadow' | 'error' | ''
+  engine_mode?: 'active' | 'error' | ''
   engine_latency_ms?: number
 }
 
@@ -675,7 +675,6 @@ export interface SystemOneOptions {
  */
 export interface DecisionEngineConfig {
   type: 'builtin' | 'systemone'
-  mode: 'active' | 'shadow'
   threshold?: number
   systemone?: SystemOneOptions
 }

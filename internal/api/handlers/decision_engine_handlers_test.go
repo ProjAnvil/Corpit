@@ -58,17 +58,15 @@ func TestDecisionEngine_GetDefaultsToBuiltin(t *testing.T) {
 
 	var dto struct {
 		Type string `json:"type"`
-		Mode string `json:"mode"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(body), &dto))
 	assert.Equal(t, decision.TypeBuiltin, dto.Type)
-	assert.Equal(t, decision.ModeActive, dto.Mode)
 }
 
 func TestDecisionEngine_PatchPersistsAndHotSwaps(t *testing.T) {
 	env, corp := setupDecisionEnv(t)
 
-	payload := `{"type":"systemone","mode":"shadow","threshold":0.65,` +
+	payload := `{"type":"systemone","threshold":0.65,` +
 		`"systemone":{"backend":"ollama","base_url":"http://localhost:11434","model":"tev1:0.8b"}}`
 	resp, body := deReq(t, env, http.MethodPatch, "/api/v1/corps/"+corp.ID+"/decision-engine", payload)
 	assert.Equal(t, 200, resp.StatusCode, body)
@@ -77,12 +75,11 @@ func TestDecisionEngine_PatchPersistsAndHotSwaps(t *testing.T) {
 	cfg, err := env.eng.CorpManager.GetCorpDecisionEngine(context.Background(), corp.ID)
 	require.NoError(t, err)
 	assert.Equal(t, decision.TypeSystemOne, cfg.Type)
-	assert.Equal(t, decision.ModeShadow, cfg.Mode)
 	require.NotNil(t, cfg.SystemOne)
 	assert.Equal(t, decision.BackendOllama, cfg.SystemOne.Backend)
 
 	// Hot swap took effect on the live engine.
-	assert.Equal(t, decision.ModeShadow, env.eng.DecisionEngineConfig().Mode)
+	assert.Equal(t, decision.TypeSystemOne, env.eng.DecisionEngineConfig().Type)
 
 	// Round trip back to builtin restores the fall-through.
 	resp, body = deReq(t, env, http.MethodPatch, "/api/v1/corps/"+corp.ID+"/decision-engine", `{"type":"builtin"}`)
@@ -99,7 +96,6 @@ func TestDecisionEngine_PatchRejectsInvalidConfig(t *testing.T) {
 		`{"type":"systemone","systemone":{"backend":"unknown"}}`,                     // bad backend
 		`{"type":"systemone","systemone":{"backend":"typesafe"}}`,                    // typesafe needs base_url
 		`{"type":"builtin","threshold":0.99}`,                                        // out of range
-		`{"type":"builtin","mode":"sometimes"}`,                                      // bad mode
 		`{"type":"systemone","systemone":{"backend":"ollama","base_url":"not a url"}}`, // bad URL
 	}
 	for _, payload := range cases {

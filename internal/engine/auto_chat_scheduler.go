@@ -703,14 +703,15 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 
 // runDecisionEngine applies the pluggable decision engine to a CONSIDER-zone
 // evaluation (DSN_44 §4.4/§4.5). It returns true when the branch is fully
-// resolved (active verdict or engine error — the scheduler must not run the
-// legacy decide paths), false when the legacy paths must proceed (builtin
-// engine, or shadow mode which only annotates the record).
+// resolved (verdict applied, or engine error — the scheduler must not run
+// the legacy decide paths), false when the legacy paths must proceed
+// (builtin engine).
 //
-// Error contract: a failed engine call resolves to SILENCE with an error
-// record and an engine_error pass event — mirroring the legacy decide-stage
-// contract (decide.go: never fail the pipeline, degrade to SILENCE). There is
-// deliberately NO fallback to the main model.
+// The selected engine takes effect immediately — there is no shadow or
+// intermediate mode. Error contract: a failed engine call resolves to SILENCE
+// with an error record and an engine_error pass event — mirroring the legacy
+// decide-stage contract (decide.go: never fail the pipeline, degrade to
+// SILENCE). There is deliberately NO fallback to the main model.
 func (s *AutoChatScheduler) runDecisionEngine(ctx context.Context, rt *agent.Runtime, agentID string, msg *repository.Message, record *repository.DecisionRecord, graphScore float64) bool {
 	if s.decisionEngineProvider == nil {
 		return false
@@ -727,35 +728,12 @@ func (s *AutoChatScheduler) runDecisionEngine(ctx context.Context, rt *agent.Run
 	record.EngineProbability = res.Probability
 	record.EngineLatencyMs = res.LatencyMs
 
-	// Shadow mode: annotate only and fall through — the legacy decide paths
-	// still run and persist this record with their own verdicts, so one row
-	// carries both sides for agreement analysis. Shadow NEVER alters
-	// behavior: even an engine failure is recorded and swallowed here; the
-	// silencing error contract below applies to active mode only. The
-	// verdict lives in Reason (the orchestration slot) because the legacy
-	// paths own Reasoning.
-	if cfg.IsShadow() {
-		if res.Err != nil {
-			record.EngineMode = "error"
-			record.Reason = fmt.Sprintf("decision engine shadow call failed: %v", res.Err)
-		} else {
-			record.EngineMode = decision.ModeShadow
-			record.Reason = fmt.Sprintf("decision engine shadow: reply=%v p=%.2f (threshold %.2f)",
-				res.Reply, res.Probability, cfg.Normalized().Threshold)
-		}
-		s.logCorp(slog.LevelInfo, "decision_engine_shadow",
-			"agent", rt.Profile.Name, "agent_id", agentID,
-			"reply", res.Reply, "probability", fmt.Sprintf("%.2f", res.Probability),
-			"latency_ms", res.LatencyMs, "error", fmt.Sprintf("%v", res.Err))
-		return false
-	}
-
-	// Engine failure (active mode): silence with an error record and a
-	// visible pass indicator — mirroring the legacy decide-stage contract
-	// (decide.go: never fail the pipeline, degrade to SILENCE). There is
-	// deliberately NO fallback to the main model.
+	// Engine failure: silence with an error record and a visible pass
+	// indicator — mirroring the legacy decide-stage contract (decide.go:
+	// never fail the pipeline, degrade to SILENCE). There is deliberately NO
+	// fallback to the main model.
 	if res.Err != nil {
-		record.EngineMode = "error"
+		record.EngineMode = decision.ModeError
 		record.MonologueAction = "SILENCE"
 		record.FinalAction = "SILENCE"
 		record.Reasoning = fmt.Sprintf("decision engine error: %v", res.Err)

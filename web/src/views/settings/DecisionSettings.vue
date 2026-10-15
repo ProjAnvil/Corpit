@@ -30,7 +30,6 @@ const form = reactive({
   baseURL: 'http://localhost:11434',
   model: 'tev1:0.8b',
   apiKey: '',
-  mode: 'shadow' as 'active' | 'shadow',
   threshold: 0.6,
   timeoutSec: 8,
 })
@@ -62,7 +61,6 @@ const canSave = computed(() => {
 
 function applyConfig(cfg: DecisionEngineConfig) {
   form.engine = cfg.type === 'systemone' ? 'systemone' : 'builtin'
-  form.mode = cfg.mode === 'active' ? 'active' : 'shadow'
   if (typeof cfg.threshold === 'number' && cfg.threshold > 0) {
     form.threshold = cfg.threshold
   }
@@ -100,7 +98,6 @@ async function loadCorpConfig(corpId: string) {
 function buildConfig(): DecisionEngineConfig {
   const cfg: DecisionEngineConfig = {
     type: form.engine,
-    mode: form.mode,
     threshold: form.threshold,
   }
   if (form.engine === 'systemone') {
@@ -215,7 +212,6 @@ watch(selectedCorpId, (id) => { if (id) loadCorpConfig(id) })
           <span class="font-semibold ml-1">
             {{ isSystemOne ? t('settings.decisionEngineSystemOne') : t('settings.decisionEngineBuiltin') }}
           </span>
-          <span v-if="isSystemOne && form.mode === 'shadow'" class="badge badge-warning badge-xs ml-2">shadow</span>
         </div>
       </div>
 
@@ -300,23 +296,6 @@ watch(selectedCorpId, (id) => { if (id) loadCorpConfig(id) })
                       {{ apiKeyConfigured ? t('settings.decisionApiKeyKeep') : '' }}
                     </span>
                   </div>
-                </div>
-              </div>
-
-              <!-- Run mode -->
-              <div class="space-y-2">
-                <div class="text-xs uppercase tracking-wider text-base-content/50">{{ t('settings.decisionMode') }}</div>
-                <div class="grid grid-cols-2 gap-2">
-                  <label class="flex items-center gap-2 rounded-lg border border-base-300 bg-base-100 px-3 py-2 cursor-pointer text-sm"
-                    :class="form.mode === 'shadow' ? 'border-primary/30 bg-primary/5' : ''">
-                    <input v-model="form.mode" type="radio" value="shadow" class="radio radio-xs radio-primary" />
-                    {{ t('settings.decisionModeShadow') }}
-                  </label>
-                  <label class="flex items-center gap-2 rounded-lg border border-base-300 bg-base-100 px-3 py-2 cursor-pointer text-sm"
-                    :class="form.mode === 'active' ? 'border-primary/30 bg-primary/5' : ''">
-                    <input v-model="form.mode" type="radio" value="active" class="radio radio-xs radio-primary" />
-                    {{ t('settings.decisionModeActive') }}
-                  </label>
                 </div>
               </div>
 

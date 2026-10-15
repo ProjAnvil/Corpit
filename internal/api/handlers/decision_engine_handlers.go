@@ -37,10 +37,10 @@ type systemOneReq struct {
 	APIKey     string `json:"api_key,omitempty"`
 }
 
-// decisionEngineReq is the request body for PATCH and test.
+// decisionEngineReq is the request body for PATCH and test. A stale "mode"
+// key (pre-shadow-removal clients) is simply ignored by the binder.
 type decisionEngineReq struct {
 	Type      string         `json:"type"`
-	Mode      string         `json:"mode"`
 	Threshold float64        `json:"threshold"`
 	SystemOne *systemOneReq  `json:"systemone,omitempty"`
 }
@@ -56,7 +56,6 @@ type systemOneDTO struct {
 
 type decisionEngineDTO struct {
 	Type      string        `json:"type"`
-	Mode      string        `json:"mode"`
 	Threshold float64       `json:"threshold"`
 	SystemOne *systemOneDTO `json:"systemone,omitempty"`
 }
@@ -65,7 +64,6 @@ type decisionEngineDTO struct {
 func (r *decisionEngineReq) toConfig() *decision.EngineConfig {
 	cfg := &decision.EngineConfig{
 		Type:      r.Type,
-		Mode:      r.Mode,
 		Threshold: r.Threshold,
 	}
 	if r.SystemOne != nil {
@@ -85,7 +83,6 @@ func toDecisionDTO(cfg *decision.EngineConfig, apiKeyConfigured bool) *decisionE
 	n := cfg.Normalized()
 	dto := &decisionEngineDTO{
 		Type:      n.Type,
-		Mode:      n.Mode,
 		Threshold: n.Threshold,
 	}
 	if n.SystemOne != nil {

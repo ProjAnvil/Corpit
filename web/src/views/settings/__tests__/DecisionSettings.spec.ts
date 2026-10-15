@@ -17,7 +17,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (k: string) => k }),
 }))
 
-const defaultCfg: DecisionEngineConfig = { type: 'builtin', mode: 'active' }
+const defaultCfg: DecisionEngineConfig = { type: 'builtin' }
 
 function mountPage() {
   return mount(DecisionSettings)
@@ -48,7 +48,6 @@ describe('DecisionSettings', () => {
   it('reveals the systemone form (backend/mode/advanced) on selection', async () => {
     vi.mocked(getCorpDecisionEngine).mockResolvedValue({
       type: 'systemone',
-      mode: 'shadow',
       threshold: 0.7,
       systemone: { backend: 'ollama', base_url: 'http://localhost:11434', model: 'tev1:0.8b', api_key_configured: false },
     })
@@ -56,19 +55,14 @@ describe('DecisionSettings', () => {
 
     const sys = w.find('input[value="systemone"]')
     expect((sys.element as HTMLInputElement).checked).toBe(true)
-    // Backend + mode pickers + test button visible.
+    // Backend picker + test button visible.
     expect(w.text()).toContain('settings.decisionBackend')
-    expect(w.text()).toContain('settings.decisionMode')
     expect(w.text()).toContain('settings.decisionTest')
-    // Shadow selected.
-    const shadow = w.find('input[value="shadow"]')
-    expect((shadow.element as HTMLInputElement).checked).toBe(true)
   })
 
   it('disables save until the typesafe backend has a key', async () => {
     vi.mocked(getCorpDecisionEngine).mockResolvedValue({
       type: 'systemone',
-      mode: 'active',
       systemone: { backend: 'typesafe', base_url: 'https://api.example.com', api_key_configured: false },
     })
     let w = await mounted()
@@ -86,7 +80,6 @@ describe('DecisionSettings', () => {
   it('keeps save enabled for typesafe when a key is already stored', async () => {
     vi.mocked(getCorpDecisionEngine).mockResolvedValue({
       type: 'systemone',
-      mode: 'active',
       systemone: { backend: 'typesafe', base_url: 'https://api.example.com', api_key_configured: true },
     })
     const w = await mounted()
@@ -98,7 +91,6 @@ describe('DecisionSettings', () => {
     vi.mocked(getCorpDecisionEngine).mockResolvedValue(defaultCfg)
     vi.mocked(updateCorpDecisionEngine).mockResolvedValue({
       type: 'systemone',
-      mode: 'shadow',
       threshold: 0.6,
       systemone: { backend: 'ollama', base_url: 'http://localhost:11434', model: 'tev1:0.8b', api_key_configured: false },
     })
@@ -121,7 +113,6 @@ describe('DecisionSettings', () => {
   it('tests the connection with unsaved form values and reports the verdict', async () => {
     vi.mocked(getCorpDecisionEngine).mockResolvedValue({
       type: 'systemone',
-      mode: 'active',
       systemone: { backend: 'ollama', base_url: 'http://localhost:11434', model: 'tev1:0.8b' },
     })
     vi.mocked(testCorpDecisionEngine).mockResolvedValue({
@@ -143,7 +134,6 @@ describe('DecisionSettings', () => {
   it('surfaces a failed connection test with the engine error', async () => {
     vi.mocked(getCorpDecisionEngine).mockResolvedValue({
       type: 'systemone',
-      mode: 'active',
       systemone: { backend: 'ollama', base_url: 'http://localhost:11434', model: 'tev1:0.8b' },
     })
     vi.mocked(testCorpDecisionEngine).mockResolvedValue({

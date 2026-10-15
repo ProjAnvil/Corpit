@@ -109,7 +109,7 @@ func setupConsiderFixture(t *testing.T) *considerFixture {
 	}
 }
 
-func (f *considerFixture) startScheduler(t *testing.T, eng *stubDecisionEngine, mode string) context.CancelFunc {
+func (f *considerFixture) startScheduler(t *testing.T, eng *stubDecisionEngine) context.CancelFunc {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	f.coordinator.Start(ctx)
@@ -123,7 +123,6 @@ func (f *considerFixture) startScheduler(t *testing.T, eng *stubDecisionEngine, 
 	sched.WithDecisionEngineProvider(func() (decision.Engine, *decision.EngineConfig) {
 		return eng, &decision.EngineConfig{
 			Type:      decision.TypeSystemOne,
-			Mode:      mode,
 			Threshold: 0.6,
 		}
 	})
@@ -141,7 +140,7 @@ func TestDecisionEngine_ActiveLowConfidence_PassesSilently(t *testing.T) {
 	f.startScheduler(t, &stubDecisionEngine{
 		name: "stub",
 		res:  &decision.Result{Reply: false, Probability: 0.14, LatencyMs: 5},
-	}, decision.ModeActive)
+	})
 
 	passes := 0
 	sub := f.eventBus.Subscribe(engine.EventAgentPassed, func(ev engine.Event) {
@@ -181,7 +180,7 @@ func TestDecisionEngine_ActiveReply_GeneratesViaMainAgent(t *testing.T) {
 	f.startScheduler(t, &stubDecisionEngine{
 		name: "stub",
 		res:  &decision.Result{Reply: true, Probability: 0.97, LatencyMs: 5},
-	}, decision.ModeActive)
+	})
 
 	_, err := f.chatMgr.SendMessage(context.Background(), f.roomID, "human", "数据库查询很慢", repository.MessageTypeText)
 	require.NoError(t, err)
@@ -208,49 +207,12 @@ func TestDecisionEngine_ActiveReply_GeneratesViaMainAgent(t *testing.T) {
 	}
 }
 
-func TestDecisionEngine_Shadow_RecordsButFallsThrough(t *testing.T) {
-	f := setupConsiderFixture(t)
-	// Shadow verdict says silence; the legacy path (mock provider) will
-	// still reply — both sides land in the same record.
-	f.startScheduler(t, &stubDecisionEngine{
-		name: "stub",
-		res:  &decision.Result{Reply: false, Probability: 0.30, LatencyMs: 5},
-	}, decision.ModeShadow)
-
-	_, err := f.chatMgr.SendMessage(context.Background(), f.roomID, "human", "数据库查询很慢", repository.MessageTypeText)
-	require.NoError(t, err)
-	time.Sleep(800 * time.Millisecond)
-
-	agentSet := map[string]bool{f.agentIDs[0]: true, f.agentIDs[1]: true}
-	msgs, err := f.chatMgr.GetMessages(context.Background(), f.roomID, 50)
-	require.NoError(t, err)
-	replied := false
-	for _, m := range msgs {
-		if agentSet[m.SenderID] {
-			replied = true
-		}
-	}
-	assert.True(t, replied, "shadow mode must not change the original path")
-
-	records, err := f.decisionRepo.ListByRoom(context.Background(), f.roomID, 50)
-	require.NoError(t, err)
-	require.NotEmpty(t, records)
-	for _, rec := range records {
-		assert.Equal(t, "stub", rec.Engine)
-		assert.Equal(t, decision.ModeShadow, rec.EngineMode)
-		assert.InDelta(t, 0.30, rec.EngineProbability, 1e-9)
-		assert.Contains(t, rec.Reason, "decision engine shadow")
-		// original-path verdict coexists for agreement analysis
-		assert.NotEmpty(t, rec.FinalAction)
-	}
-}
-
 func TestDecisionEngine_Error_SilencesWithVisiblePass(t *testing.T) {
 	f := setupConsiderFixture(t)
 	f.startScheduler(t, &stubDecisionEngine{
 		name: "stub",
 		res:  &decision.Result{Err: assert.AnError},
-	}, decision.ModeActive)
+	})
 
 	errPasses := 0
 	sub := f.eventBus.Subscribe(engine.EventAgentPassed, func(ev engine.Event) {
@@ -294,7 +256,6 @@ func TestDecisionEngine_Builtin_ZeroConfigIsNoop(t *testing.T) {
 	// Hot-swap round trip: systemone → back to builtin.
 	eng.SetDecisionEngine(&decision.EngineConfig{
 		Type:      decision.TypeSystemOne,
-		Mode:      decision.ModeShadow,
 		SystemOne: &decision.SystemOneOptions{Backend: decision.BackendOllama},
 	})
 	assert.Equal(t, decision.TypeSystemOne, eng.DecisionEngineConfig().Type)
@@ -311,7 +272,6 @@ func TestCorpConfig_DecisionAndMemorySegmentsCoexist(t *testing.T) {
 	require.NoError(t, eng.CorpManager.UpdateCorpMemoryEngine(ctx, corp.ID, &memory.EngineConfig{Type: string(memory.EngineTypeLadyM)}))
 	require.NoError(t, eng.CorpManager.UpdateCorpDecisionEngine(ctx, corp.ID, &decision.EngineConfig{
 		Type:      decision.TypeSystemOne,
-		Mode:      decision.ModeShadow,
 		SystemOne: &decision.SystemOneOptions{Backend: decision.BackendOllama},
 	}))
 
@@ -327,40 +287,4 @@ func TestCorpConfig_DecisionAndMemorySegmentsCoexist(t *testing.T) {
 	dcfg, err := eng.CorpManager.GetCorpDecisionEngine(ctx, corp.ID)
 	require.NoError(t, err)
 	assert.Equal(t, decision.TypeSystemOne, dcfg.Type)
-	assert.Equal(t, decision.ModeShadow, dcfg.Mode)
-}
-
-func TestDecisionEngine_ShadowError_NeverAltersBehavior(t *testing.T) {
-	// Shadow mode's contract is absolute: even an engine failure must not
-	// change the outcome — the legacy path still runs, and the failure is
-	// only annotated on the record (engine_mode=error).
-	f := setupConsiderFixture(t)
-	f.startScheduler(t, &stubDecisionEngine{
-		name: "stub",
-		res:  &decision.Result{Err: assert.AnError},
-	}, decision.ModeShadow)
-
-	_, err := f.chatMgr.SendMessage(context.Background(), f.roomID, "human", "数据库查询很慢", repository.MessageTypeText)
-	require.NoError(t, err)
-	time.Sleep(800 * time.Millisecond)
-
-	// The legacy path replied despite the engine error.
-	agentSet := map[string]bool{f.agentIDs[0]: true, f.agentIDs[1]: true}
-	msgs, err := f.chatMgr.GetMessages(context.Background(), f.roomID, 50)
-	require.NoError(t, err)
-	replied := false
-	for _, m := range msgs {
-		if agentSet[m.SenderID] {
-			replied = true
-		}
-	}
-	assert.True(t, replied, "shadow mode must swallow engine errors without silencing anyone")
-
-	records, err := f.decisionRepo.ListByRoom(context.Background(), f.roomID, 50)
-	require.NoError(t, err)
-	require.NotEmpty(t, records)
-	for _, rec := range records {
-		assert.Equal(t, "error", rec.EngineMode)
-		assert.Contains(t, rec.Reason, "shadow call failed")
-	}
 }

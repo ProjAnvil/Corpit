@@ -10,12 +10,11 @@ function badgeClass() {
   return 'badge-ghost'
 }
 
-/** DSN_44: engine badge for decision-engine records — jev 0.97 / 影子 0.37 / 引擎错误. */
+/** DSN_44: engine badge for decision-engine records — systemone 0.97 / 引擎错误. */
 const engineBadge = computed(() => {
   const rec = props.record
   if (!rec.engine) return null
   const p = rec.engine_probability ? rec.engine_probability.toFixed(2) : '?'
-  if (rec.engine_mode === 'shadow') return { text: `影子 ${p}`, cls: 'badge-ghost' }
   if (rec.engine_mode === 'error') return { text: '引擎错误', cls: 'badge-error' }
   return { text: `${rec.engine} ${p}`, cls: 'badge-secondary' }
 })

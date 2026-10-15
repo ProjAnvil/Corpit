@@ -16,7 +16,6 @@ func TestEngineConfig_NormalizeFillsDefaults(t *testing.T) {
 	cfg := &EngineConfig{Type: TypeSystemOne, SystemOne: &SystemOneOptions{Backend: BackendOllama}}
 	n := cfg.Normalized()
 
-	assert.Equal(t, ModeActive, n.Mode)
 	assert.InDelta(t, DefaultThreshold, n.Threshold, 1e-9)
 	assert.Equal(t, DefaultOllamaURL, n.SystemOne.BaseURL)
 	assert.Equal(t, DefaultOllamaModel, n.SystemOne.Model)
@@ -42,7 +41,6 @@ func TestEngineConfig_Validate(t *testing.T) {
 		{"systemone typesafe without url", &EngineConfig{Type: TypeSystemOne, SystemOne: &SystemOneOptions{Backend: BackendTypeSafe}}, false},
 		{"bad backend", &EngineConfig{Type: TypeSystemOne, SystemOne: &SystemOneOptions{Backend: "weird"}}, false},
 		{"bad type", &EngineConfig{Type: "magic"}, false},
-		{"bad mode", &EngineConfig{Type: TypeBuiltin, Mode: "sometimes"}, false},
 		{"threshold low", &EngineConfig{Type: TypeBuiltin, Threshold: 0.05}, false},
 		{"threshold high", &EngineConfig{Type: TypeBuiltin, Threshold: 0.95}, false},
 	}
@@ -65,10 +63,9 @@ func TestParseSegment(t *testing.T) {
 	_, ok = ParseSegment(`{"memory_engine":{"type":"ladym"}}`)
 	assert.False(t, ok)
 
-	cfg, ok := ParseSegment(`{"decision_engine":{"type":"systemone","mode":"shadow","threshold":0.7,"systemone":{"backend":"ollama"}}}`)
+	cfg, ok := ParseSegment(`{"decision_engine":{"type":"systemone","threshold":0.7,"systemone":{"backend":"ollama"}}}`)
 	require.True(t, ok)
 	assert.Equal(t, TypeSystemOne, cfg.Type)
-	assert.Equal(t, ModeShadow, cfg.Mode)
 	assert.InDelta(t, 0.7, cfg.Threshold, 1e-9)
 	require.NotNil(t, cfg.SystemOne)
 	assert.Equal(t, BackendOllama, cfg.SystemOne.Backend)

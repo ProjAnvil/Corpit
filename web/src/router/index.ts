@@ -81,6 +81,11 @@ const router = createRouter({
           component: () => import('@/views/settings/MemorySettings.vue'),
         },
         {
+          path: 'decision',
+          name: 'settings-decision',
+          component: () => import('@/views/settings/DecisionSettings.vue'),
+        },
+        {
           path: 'security',
           name: 'settings-security',
           component: () => import('@/views/settings/SecuritySettings.vue'),

@@ -33,6 +33,7 @@ var migrations = []Migration{
 	{Version: 17, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
 	{Version: 18, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
 	{Version: 19, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
+	{Version: 20, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -61,6 +62,7 @@ var corpMigrations = []Migration{
 	{Version: 16, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
 	{Version: 17, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
 	{Version: 18, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
+	{Version: 19, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -921,6 +923,18 @@ CREATE TABLE IF NOT EXISTS mcp_services (
     UNIQUE(corp_id, name)
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_services_corp ON mcp_services(corp_id);
+`
+
+// ddlCorpV18 extends decision_records with the decision-engine audit columns
+// (DSN_44 §4.6): which engine judged the CONSIDER zone, its noul probability,
+// the run mode at judgment time, and the engine call latency. Old rows carry
+// zero values (engine='' means the legacy paths — same backward-compatibility
+// convention as the reason/selected_by columns in ddlCorpV12).
+const ddlCorpV18 = `
+ALTER TABLE decision_records ADD COLUMN engine TEXT NOT NULL DEFAULT '';
+ALTER TABLE decision_records ADD COLUMN engine_probability REAL NOT NULL DEFAULT 0;
+ALTER TABLE decision_records ADD COLUMN engine_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE decision_records ADD COLUMN engine_latency_ms INTEGER NOT NULL DEFAULT 0;
 `
 
 // ddlMemoriesFTSTrigramRebuild rebuilds the memories_fts virtual table with

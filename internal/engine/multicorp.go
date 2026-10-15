@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"github.com/ProjAnvil/Corpit/internal/config"
+	"github.com/ProjAnvil/Corpit/internal/decision"
 	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 	"gopkg.in/yaml.v3"
@@ -124,30 +125,83 @@ func (cm *CorpManager) GetCorpMemoryEngine(ctx context.Context, corpID string) (
 // canonical shape consumed by memory.NewMemoryEngineWithDeps). When
 // engineConfig is nil the corp's Config is cleared (reverting to LadyM
 // defaults).
-func (cm *CorpManager) UpdateCorpMemoryEngine(ctx context.Context, corpID string, engineConfig *memory.EngineConfig) error {
+// updateConfigSegment merges a single top-level key into the corp's Config
+// JSON column, preserving every other segment (DSN_44 §4.2). remove=true
+// deletes the key. An unparsable existing Config is treated as empty — the
+// segments are the only documented citizens of that column.
+func (cm *CorpManager) updateConfigSegment(ctx context.Context, corpID, key string, value any, remove bool) error {
 	corp, err := cm.repo.GetByID(ctx, corpID)
 	if err != nil {
-		return fmt.Errorf("get corp for memory engine update: %w", err)
+		return fmt.Errorf("get corp for config segment update: %w", err)
 	}
 
-	if engineConfig == nil {
-		corp.Config = ""
-	} else {
-		wrapped := struct {
-			MemoryEngine *memory.EngineConfig `json:"memory_engine"`
-		}{MemoryEngine: engineConfig}
-		data, err := json.Marshal(wrapped)
-		if err != nil {
-			return fmt.Errorf("marshal engine config: %w", err)
+	segments := map[string]json.RawMessage{}
+	if corp.Config != "" {
+		if err := json.Unmarshal([]byte(corp.Config), &segments); err != nil {
+			segments = map[string]json.RawMessage{}
 		}
-		corp.Config = string(data)
 	}
+	if remove {
+		delete(segments, key)
+	} else {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return fmt.Errorf("marshal config segment %s: %w", key, err)
+		}
+		segments[key] = data
+	}
+
+	out, err := json.Marshal(segments)
+	if err != nil {
+		return fmt.Errorf("marshal corp config: %w", err)
+	}
+	corp.Config = string(out)
 
 	if err := cm.repo.Update(ctx, corp); err != nil {
 		return fmt.Errorf("update corp config: %w", err)
 	}
+	return nil
+}
+
+func (cm *CorpManager) UpdateCorpMemoryEngine(ctx context.Context, corpID string, engineConfig *memory.EngineConfig) error {
+	// DSN_44: segment-merge write. This used to replace Corp.Config with a
+	// blob containing only memory_engine — harmless while it was the sole
+	// segment owner, but it would silently wipe the decision_engine segment
+	// added by DSN_44. nil still reverts to LadyM defaults (segment removed).
+	if err := cm.updateConfigSegment(ctx, corpID, "memory_engine", engineConfig, engineConfig == nil); err != nil {
+		return fmt.Errorf("update corp memory engine: %w", err)
+	}
 	cm.logger.Info("corp memory engine config updated", "corp_id", corpID,
 		"has_config", engineConfig != nil)
+	return nil
+}
+
+// GetCorpDecisionEngine reads the corp's persisted decision_engine segment
+// (DSN_44 §4.2). Always returns a non-nil config — corps without the segment
+// (legacy, builtin) get Type="builtin" so API responses stay concrete.
+func (cm *CorpManager) GetCorpDecisionEngine(ctx context.Context, corpID string) (*decision.EngineConfig, error) {
+	corp, err := cm.repo.GetByID(ctx, corpID)
+	if err != nil {
+		return nil, fmt.Errorf("get corp for decision engine read: %w", err)
+	}
+	if seg, ok := decision.ParseSegment(corp.Config); ok {
+		return seg, nil
+	}
+	return &decision.EngineConfig{Type: decision.TypeBuiltin}, nil
+}
+
+// UpdateCorpDecisionEngine persists the decision_engine segment. The caller
+// is expected to hot-swap the live engine (Engine.SetDecisionEngine)
+// afterwards. nil removes the segment (builtin).
+func (cm *CorpManager) UpdateCorpDecisionEngine(ctx context.Context, corpID string, cfg *decision.EngineConfig) error {
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("validate decision engine config: %w", err)
+	}
+	if err := cm.updateConfigSegment(ctx, corpID, "decision_engine", cfg, cfg == nil); err != nil {
+		return fmt.Errorf("update corp decision engine: %w", err)
+	}
+	cm.logger.Info("corp decision engine config updated", "corp_id", corpID,
+		"type", cfg.Normalized().Type)
 	return nil
 }
 

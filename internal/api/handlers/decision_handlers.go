@@ -25,6 +25,12 @@ type decisionRecordDTO struct {
 	FinalAction     string  `json:"final_action"`
 	Reasoning       string  `json:"reasoning"`
 	CreatedAt       string  `json:"created_at"`
+
+	// Decision-engine audit (DSN_44 §4.6). Empty engine = legacy paths.
+	Engine            string  `json:"engine"`
+	EngineProbability float64 `json:"engine_probability"`
+	EngineMode        string  `json:"engine_mode"`
+	EngineLatencyMs   int64   `json:"engine_latency_ms"`
 }
 
 type triggerMessageDTO struct {
@@ -169,6 +175,8 @@ func toDecisionRecordDTO(rec *repository.DecisionRecord) decisionRecordDTO {
 		Decision: rec.Decision, MonologueAction: rec.MonologueAction,
 		FinalAction: rec.FinalAction, Reasoning: rec.Reasoning,
 		CreatedAt: fmtTime(rec.CreatedAt),
+		Engine: rec.Engine, EngineProbability: rec.EngineProbability,
+		EngineMode: rec.EngineMode, EngineLatencyMs: rec.EngineLatencyMs,
 	}
 }
 

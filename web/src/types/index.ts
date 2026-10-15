@@ -567,6 +567,11 @@ export interface DecisionRecord {
   final_action: FinalAction
   reasoning: string
   created_at: string
+  /** Decision-engine audit (DSN_44). Empty engine = legacy decide paths. */
+  engine?: string
+  engine_probability?: number
+  engine_mode?: 'active' | 'shadow' | 'error' | ''
+  engine_latency_ms?: number
 }
 
 export interface DecisionRecordDetail extends DecisionRecord {
@@ -642,6 +647,47 @@ export interface LadyMOptions {
 export interface MemoryEngineConfig {
   type?: MemoryEngineType
   ladym_options?: LadyMOptions
+}
+
+// --- Decision engine configuration (DSN_44) ---
+
+/** SystemOne backend selector: local Ollama or TypeSafe cloud. */
+export type SystemOneBackend = 'ollama' | 'typesafe'
+
+/**
+ * SystemOneOptions mirrors decision.SystemOneOptions (frontend shape).
+ * `api_key` is write-only (upserted into encrypted provider_configs on
+ * PATCH, used inline on test); responses only carry `api_key_configured`.
+ */
+export interface SystemOneOptions {
+  backend: SystemOneBackend
+  base_url?: string
+  model?: string
+  timeout_sec?: number
+  api_key?: string
+  api_key_configured?: boolean
+}
+
+/**
+ * DecisionEngineConfig mirrors decision.EngineConfig. Persisted in
+ * Corp.Config under the "decision_engine" key (segment-merged — other
+ * segments like memory_engine are preserved).
+ */
+export interface DecisionEngineConfig {
+  type: 'builtin' | 'systemone'
+  mode: 'active' | 'shadow'
+  threshold?: number
+  systemone?: SystemOneOptions
+}
+
+/** DecisionEngineTestResp is returned by POST /corps/:id/decision-engine/test. */
+export interface DecisionEngineTestResp {
+  ok: boolean
+  engine: string
+  probability?: number
+  reply?: boolean
+  latency_ms?: number
+  error?: string
 }
 
 /** EmbeddingModelInfo is a single entry returned by POST /memory/probe-embedding-models. */

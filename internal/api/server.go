@@ -156,6 +156,11 @@ func (s *Server) setupRoutes() {
 	api.Get("/corps/:id/memory/reindex", h.GetReindexStatus)
 	api.Post("/memory/probe-embedding-models", h.ProbeEmbeddingModels)
 
+	// Decision engine configuration (DSN_44)
+	api.Get("/corps/:id/decision-engine", h.GetCorpDecisionEngine)
+	api.Patch("/corps/:id/decision-engine", h.UpdateCorpDecisionEngine)
+	api.Post("/corps/:id/decision-engine/test", h.TestCorpDecisionEngine)
+
 	// Audit
 	api.Get("/logs", h.ListLogs)
 

@@ -528,11 +528,14 @@ func TestCcCorpManager_MemoryEngineRoundTrip(t *testing.T) {
 	require.NotNil(t, cfg)
 	assert.Equal(t, string(memory.EngineTypeLadyM), cfg.Type)
 
-	// Clear.
+	// Clear (DSN_44 segment semantics: removing the memory_engine segment
+	// leaves the remaining segments — an empty JSON object when it was the
+	// only one — instead of the pre-DSN_44 whole-column wipe).
 	require.NoError(t, eng.CorpManager.UpdateCorpMemoryEngine(ctx, corp.ID, nil))
 	got, err := eng.CorpManager.GetCorp(ctx, corp.ID)
 	require.NoError(t, err)
-	assert.Empty(t, got.Config)
+	assert.NotContains(t, got.Config, "memory_engine")
+	assert.NotContains(t, got.Config, "decision_engine")
 
 	// Unknown corp.
 	_, err = eng.CorpManager.GetCorpMemoryEngine(ctx, "ghost")

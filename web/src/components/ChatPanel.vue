@@ -107,10 +107,10 @@ const thinkingAgentList = computed(() =>
     .filter((a) => !!a.name),
 )
 
-/** Agents that decided to pass, with resolved info */
+/** Agents that decided to pass, with resolved info + decision-engine meta */
 const passedAgentList = computed(() =>
   [...roomsStore.passedInRoom(roomId).keys()]
-    .map((id) => ({ id, name: corpStore.agentName(id) }))
+    .map((id) => ({ id, name: corpStore.agentName(id), meta: roomsStore.passMetaInRoom(roomId).get(id) }))
     .filter((a) => !!a.name),
 )
 
@@ -576,7 +576,10 @@ async function handleStreamingRetry(agentId: string) {
               </div>
             </div>
           </div>
-          <!-- Agents that passed (subtle inline indicator, not a message) -->
+          <!-- Agents that passed (subtle inline indicator, not a message).
+               DSN_44: decision-engine passes carry the reason — low
+               confidence shows the engine probability; engine errors show
+               an unavailability hint. -->
           <div
             v-for="agent in passedAgentList"
             :key="'passed-' + agent.id"
@@ -584,7 +587,13 @@ async function handleStreamingRetry(agentId: string) {
           >
             <div class="flex items-center gap-1.5 text-[11px] text-base-content/25 px-2 py-0.5">
               <span>{{ agent.name }}</span>
-              <span class="text-base-content/20">选择跳过</span>
+              <span v-if="agent.meta?.variant === 'low_confidence'" class="text-warning/60">
+                pass · 低置信 ({{ agent.meta.probability.toFixed(2) }})
+              </span>
+              <span v-else-if="agent.meta?.variant === 'engine_error'" class="text-error/50">
+                pass · 判断引擎不可用
+              </span>
+              <span v-else class="text-base-content/20">选择跳过</span>
               <svg class="w-3 h-3 text-base-content/20 pass-check-anim" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="20 6 9 17 4 12" class="pass-check-path" />
               </svg>

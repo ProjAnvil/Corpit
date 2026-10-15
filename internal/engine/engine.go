@@ -19,6 +19,7 @@ import (
 	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/crypto"
+	"github.com/ProjAnvil/Corpit/internal/decision"
 	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
@@ -94,6 +95,12 @@ type Engine struct {
 	// lifecycle (with engine-driven affected-agent reboots); bootAgent
 	// resolves each agent's effective set via ResolveAgentMcp.
 	McpServiceRepo *repository.McpServiceRepo
+
+	// decisionCfg holds the corp's live decision-engine configuration
+	// (DSN_44). Hot-swapped by SetDecisionEngine (PATCH handler); schedulers
+	// read it per CONSIDER-zone evaluation via DecisionEngineConfig —
+	// lock-free, mirroring the SocialGraph published-snapshot pattern.
+	decisionCfg atomic.Pointer[decision.EngineConfig]
 
 	// EnableSandboxEnforcement toggles the PreToolUse sandbox hook. When true
 	// (default) every Claude built-in tool call (Bash/Write/Edit/Read) is
@@ -316,6 +323,15 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.corpName = corp.Name
 	e.corpMission = corp.Mission
 	e.corpWorkspaceScope = config.ParseCorpWorkspaceConfig(corp.Config).Scope
+
+	// DSN_44: hydrate the decision-engine hot-swap slot from the corp's
+	// persisted decision_engine segment. Absent segment = builtin (the
+	// scheduler falls through to the legacy decide paths).
+	if seg, ok := decision.ParseSegment(corp.Config); ok {
+		e.SetDecisionEngine(seg)
+	} else {
+		e.SetDecisionEngine(nil)
+	}
 
 	// DSN_38: LadyM is the sole memory engine. Rebuild it from the corp's
 	// persisted config on every boot — an empty config means LadyM defaults
@@ -858,6 +874,59 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 // (e.g. ollama), the loop still considers it a match if it carries a base_url,
 // so that proxy endpoints for keyless providers also work. Otherwise the row is
 // skipped and the search continues.
+// SetDecisionEngine hot-swaps the live decision-engine configuration
+// (DSN_44 §4.2). nil reverts to builtin. In-flight CONSIDER evaluations keep
+// whatever they already loaded.
+func (e *Engine) SetDecisionEngine(cfg *decision.EngineConfig) {
+	if cfg.IsBuiltin() {
+		e.decisionCfg.Store(&decision.EngineConfig{Type: decision.TypeBuiltin})
+		return
+	}
+	e.decisionCfg.Store(cfg.Normalized())
+}
+
+// DecisionEngineConfig returns the live decision-engine configuration; never
+// nil. Zero-value engines (tests, bare startup) read as builtin.
+func (e *Engine) DecisionEngineConfig() *decision.EngineConfig {
+	if cfg := e.decisionCfg.Load(); cfg != nil {
+		return cfg
+	}
+	return &decision.EngineConfig{Type: decision.TypeBuiltin}
+}
+
+// DecisionEngine returns the live decision engine. The builtin engine is a
+// no-op sentinel — schedulers fall through to the legacy decide paths.
+func (e *Engine) DecisionEngine() decision.Engine {
+	eng, _ := e.DecisionEngineWithConfig()
+	return eng
+}
+
+// DecisionEngineWithConfig returns the live decision engine and its config
+// (mode/threshold) from one atomic read, so a hot-swap between the two calls
+// can never mix generations (DSN_44 §4.2).
+func (e *Engine) DecisionEngineWithConfig() (decision.Engine, *decision.EngineConfig) {
+	cfg := e.DecisionEngineConfig()
+	if cfg.IsBuiltin() {
+		return decision.BuiltinEngine{}, cfg
+	}
+	return decision.NewSystemOneEngine(cfg, e.typeSafeKeyFunc()), cfg
+}
+
+// typeSafeKeyFunc resolves the TypeSafe cloud API key from the encrypted
+// provider_configs table (type "typesafe").
+func (e *Engine) typeSafeKeyFunc() decision.KeyFunc {
+	return func(ctx context.Context) (string, error) {
+		return e.ResolveTypeSafeAPIKey(ctx)
+	}
+}
+
+// ResolveTypeSafeAPIKey resolves the stored TypeSafe cloud API key for the
+// decision engine (DSN_44). Empty key with nil error means "not configured".
+func (e *Engine) ResolveTypeSafeAPIKey(ctx context.Context) (string, error) {
+	key, _, err := e.resolveProviderCredentials(ctx, "typesafe", "")
+	return key, err
+}
+
 func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, partner string) (apiKey, baseURL string, err error) {
 	if e.EncryptionKeyRepo == nil {
 		return "", "", nil
@@ -1836,6 +1905,9 @@ func (e *Engine) StartAutoConversation(ctx context.Context, roomID string, cfg A
 	// Room-scoped approval hook: DM rooms resolve to AutoChat, so
 	// supervised-mode approvals in 1-on-1 chats carry the room's ID too.
 	sched.SetToolApprovalManager(e.ToolApproval)
+	// DSN_44: decision-engine provider — read per CONSIDER evaluation so
+	// PATCH hot-swaps take effect on the next message.
+	sched.WithDecisionEngineProvider(e.DecisionEngineWithConfig)
 	// Feature flag (DSN_36 §6.2 B3.0): wire ContextAssembler when the
 	// corp's flag is ON. fetchLimit = 10 (hardcoded in the legacy
 	// generateReply / generateDirectReply / generateDirectReplyStream

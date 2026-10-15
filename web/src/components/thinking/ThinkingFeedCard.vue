@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { DecisionRecord } from '@/types'
 
 const props = defineProps<{ record: DecisionRecord; selected?: boolean; agentName: string; roomName: string }>()
@@ -8,6 +9,16 @@ function badgeClass() {
   if (props.record.decision === 'CONSIDER') return 'badge-warning'
   return 'badge-ghost'
 }
+
+/** DSN_44: engine badge for decision-engine records — jev 0.97 / 影子 0.37 / 引擎错误. */
+const engineBadge = computed(() => {
+  const rec = props.record
+  if (!rec.engine) return null
+  const p = rec.engine_probability ? rec.engine_probability.toFixed(2) : '?'
+  if (rec.engine_mode === 'shadow') return { text: `影子 ${p}`, cls: 'badge-ghost' }
+  if (rec.engine_mode === 'error') return { text: '引擎错误', cls: 'badge-error' }
+  return { text: `${rec.engine} ${p}`, cls: 'badge-secondary' }
+})
 </script>
 
 <template>
@@ -20,6 +31,7 @@ function badgeClass() {
         <div class="flex items-center gap-2">
           <span class="text-sm font-semibold truncate">{{ agentName }}</span>
           <span class="badge badge-sm" :class="badgeClass()">{{ record.decision }}</span>
+          <span v-if="engineBadge" class="badge badge-sm badge-outline" :class="engineBadge.cls">{{ engineBadge.text }}</span>
         </div>
         <p class="text-xs text-base-content/45 mt-0.5 truncate">{{ roomName }} · {{ new Date(record.created_at).toLocaleString() }}</p>
       </div>

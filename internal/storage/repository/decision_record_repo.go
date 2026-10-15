@@ -27,6 +27,14 @@ type DecisionRecord struct {
 	// Orchestration audit (DSN_27): backward-compatible — old rows have zero value "".
 	Reason     string // 人类可读的选择理由（如 "round_robin idx=2"）
 	SelectedBy string // 选择来源标识（perception / round_robin / sequential_order / ...）
+
+	// Decision-engine audit (DSN_44 §4.6): populated when the CONSIDER zone
+	// was judged (or shadow-judged) by a pluggable decision engine. Zero
+	// values mean the legacy decide paths decided.
+	Engine            string  // "systemone" | "" (legacy)
+	EngineProbability float64 // noul probability of "should reply"
+	EngineMode        string  // "active" | "shadow" | "error"
+	EngineLatencyMs   int64   // engine call round trip
 }
 
 // DecisionRecordRepo provides CRUD for the decision_records table.
@@ -68,12 +76,14 @@ func (r *DecisionRecordRepo) Create(ctx context.Context, rec *DecisionRecord) er
 		INSERT INTO decision_records (id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
 			decision, monologue_action, final_action, reasoning, created_at,
-			reason, selected_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			reason, selected_by,
+			engine, engine_probability, engine_mode, engine_latency_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.EventID, rec.AgentID, rec.RoomID,
 		rec.GraphScore, rec.SemanticScore, rec.TopicScore, rec.CompositeScore,
 		rec.Decision, rec.MonologueAction, rec.FinalAction, rec.Reasoning, now,
 		rec.Reason, rec.SelectedBy,
+		rec.Engine, rec.EngineProbability, rec.EngineMode, rec.EngineLatencyMs,
 	)
 	if err != nil {
 		return fmt.Errorf("create decision record: %w", err)
@@ -87,7 +97,9 @@ func (r *DecisionRecordRepo) GetByID(ctx context.Context, id string) (*DecisionR
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
 			decision, monologue_action, final_action, reasoning, created_at,
-			COALESCE(reason,''), COALESCE(selected_by,'')
+			COALESCE(reason,''), COALESCE(selected_by,''),
+			COALESCE(engine,''), COALESCE(engine_probability,0),
+			COALESCE(engine_mode,''), COALESCE(engine_latency_ms,0)
 		FROM decision_records WHERE id = ?
 	`, id))
 	if err != nil {
@@ -111,7 +123,9 @@ func (r *DecisionRecordRepo) List(ctx context.Context, filters DecisionRecordFil
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
 			decision, monologue_action, final_action, reasoning, created_at,
-			COALESCE(reason,''), COALESCE(selected_by,'')
+			COALESCE(reason,''), COALESCE(selected_by,''),
+			COALESCE(engine,''), COALESCE(engine_probability,0),
+			COALESCE(engine_mode,''), COALESCE(engine_latency_ms,0)
 		FROM decision_records`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
@@ -175,7 +189,9 @@ func (r *DecisionRecordRepo) ListByAgent(ctx context.Context, agentID string, li
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
 			decision, monologue_action, final_action, reasoning, created_at,
-			COALESCE(reason,''), COALESCE(selected_by,'')
+			COALESCE(reason,''), COALESCE(selected_by,''),
+			COALESCE(engine,''), COALESCE(engine_probability,0),
+			COALESCE(engine_mode,''), COALESCE(engine_latency_ms,0)
 		FROM decision_records WHERE agent_id = ?
 		ORDER BY created_at DESC LIMIT ?
 	`, agentID, limit)
@@ -199,7 +215,9 @@ func (r *DecisionRecordRepo) ListByRoom(ctx context.Context, roomID string, limi
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
 			decision, monologue_action, final_action, reasoning, created_at,
-			COALESCE(reason,''), COALESCE(selected_by,'')
+			COALESCE(reason,''), COALESCE(selected_by,''),
+			COALESCE(engine,''), COALESCE(engine_probability,0),
+			COALESCE(engine_mode,''), COALESCE(engine_latency_ms,0)
 		FROM decision_records WHERE room_id = ?
 		ORDER BY created_at DESC, id DESC LIMIT ?
 	`, roomID, limit)
@@ -216,7 +234,9 @@ func (r *DecisionRecordRepo) ListByEvent(ctx context.Context, eventID string) ([
 		SELECT id, event_id, agent_id, room_id,
 			graph_score, semantic_score, topic_score, composite_score,
 			decision, monologue_action, final_action, reasoning, created_at,
-			COALESCE(reason,''), COALESCE(selected_by,'')
+			COALESCE(reason,''), COALESCE(selected_by,''),
+			COALESCE(engine,''), COALESCE(engine_probability,0),
+			COALESCE(engine_mode,''), COALESCE(engine_latency_ms,0)
 		FROM decision_records WHERE event_id = ?
 		ORDER BY created_at ASC
 	`, eventID)
@@ -251,6 +271,7 @@ func scanDecisionRecord(scanner decisionRecordScanner) (*DecisionRecord, error) 
 		&rec.GraphScore, &rec.SemanticScore, &rec.TopicScore, &rec.CompositeScore,
 		&rec.Decision, &rec.MonologueAction, &rec.FinalAction, &rec.Reasoning, &createdAt,
 		&rec.Reason, &rec.SelectedBy,
+		&rec.Engine, &rec.EngineProbability, &rec.EngineMode, &rec.EngineLatencyMs,
 	); err != nil {
 		return nil, err
 	}

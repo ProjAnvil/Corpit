@@ -10,6 +10,7 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	ctxasm "github.com/ProjAnvil/Corpit/internal/agent/context"
+	"github.com/ProjAnvil/Corpit/internal/decision"
 	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
@@ -82,6 +83,12 @@ type AutoChatScheduler struct {
 	// per-agent instances
 	monologues  map[string]*agent.InnerMonologue
 	workingMems map[string]*agent.WorkingMemory
+
+	// decisionEngineProvider supplies the live decision engine + config in
+	// one consistent read (DSN_44 §4.4). nil (tests, bare construction)
+	// means builtin — the CONSIDER branch falls through to the legacy
+	// decide paths unchanged.
+	decisionEngineProvider func() (decision.Engine, *decision.EngineConfig)
 
 	turnCount  int
 	cancel     context.CancelFunc
@@ -181,6 +188,14 @@ func NewAutoChatScheduler(
 // WithCorpLogger sets a corp-level file logger for persistent scheduler logs.
 func (s *AutoChatScheduler) WithCorpLogger(l *slog.Logger) *AutoChatScheduler {
 	s.corpLogger = l.With("component", "auto_chat_scheduler", "room", s.roomID)
+	return s
+}
+
+// WithDecisionEngineProvider wires the decision-engine provider (DSN_44).
+// The scheduler calls it per CONSIDER-zone evaluation; hot-swaps via
+// Engine.SetDecisionEngine are picked up on the next message.
+func (s *AutoChatScheduler) WithDecisionEngineProvider(fn func() (decision.Engine, *decision.EngineConfig)) *AutoChatScheduler {
+	s.decisionEngineProvider = fn
 	return s
 }
 
@@ -551,6 +566,15 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 		s.logger.Info("processing message (consider)", "agent", rt.Profile.Name, "agent_id", agentID, "message_len", len(msg.Content))
 		s.logCorp(slog.LevelInfo, "consider_start", "agent", rt.Profile.Name, "agent_id", agentID, "trigger_msg", msg.ID)
 
+		// DSN_44 §4.4: pluggable decision-engine interception. Runs before
+		// the backend dispatch so a single insertion covers all three decide
+		// paths. Shadow mode records the verdict and falls through; active
+		// mode resolves REPLY/SILENCE right here — engine failures also
+		// resolve to SILENCE (never a fallback to the main model, §4.5).
+		if s.runDecisionEngine(ctx, rt, agentID, msg, record, graphScore) {
+			return
+		}
+
 		// Decide→answer pipeline split: the CONSIDER branch dispatches on the
 		// agent's backend instead of always running the legacy monologue.
 		//
@@ -675,6 +699,137 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 		}
 		s.persistDecisionRecord(ctx, record)
 	}
+}
+
+// runDecisionEngine applies the pluggable decision engine to a CONSIDER-zone
+// evaluation (DSN_44 §4.4/§4.5). It returns true when the branch is fully
+// resolved (active verdict or engine error — the scheduler must not run the
+// legacy decide paths), false when the legacy paths must proceed (builtin
+// engine, or shadow mode which only annotates the record).
+//
+// Error contract: a failed engine call resolves to SILENCE with an error
+// record and an engine_error pass event — mirroring the legacy decide-stage
+// contract (decide.go: never fail the pipeline, degrade to SILENCE). There is
+// deliberately NO fallback to the main model.
+func (s *AutoChatScheduler) runDecisionEngine(ctx context.Context, rt *agent.Runtime, agentID string, msg *repository.Message, record *repository.DecisionRecord, graphScore float64) bool {
+	if s.decisionEngineProvider == nil {
+		return false
+	}
+	eng, cfg := s.decisionEngineProvider()
+	if eng == nil || cfg.IsBuiltin() {
+		return false
+	}
+
+	req := s.buildDecisionRequest(ctx, rt, msg, graphScore)
+	res := eng.Decide(ctx, req)
+
+	record.Engine = eng.Name()
+	record.EngineProbability = res.Probability
+	record.EngineLatencyMs = res.LatencyMs
+
+	// Engine failure: silence with an error record + visible pass indicator.
+	if res.Err != nil {
+		record.EngineMode = "error"
+		record.MonologueAction = "SILENCE"
+		record.FinalAction = "SILENCE"
+		record.Reasoning = fmt.Sprintf("decision engine error: %v", res.Err)
+		s.publishDecisionPass(agentID, "engine_error", 0, eng.Name())
+		s.logger.Warn("decision engine failed, silencing", "agent", rt.Profile.Name, "agent_id", agentID, "error", res.Err)
+		s.logCorp(slog.LevelWarn, "decision_engine_error",
+			"agent", rt.Profile.Name, "agent_id", agentID, "error", res.Err.Error())
+		s.persistDecisionRecord(ctx, record)
+		return true
+	}
+
+	// Shadow mode: annotate only — the legacy decide paths still run and
+	// persist this record with their own verdicts, so one row carries both
+	// sides for agreement analysis. The verdict lives in Reason (the
+	// orchestration slot) because the legacy paths own Reasoning.
+	if cfg.IsShadow() {
+		record.EngineMode = decision.ModeShadow
+		record.Reason = fmt.Sprintf("decision engine shadow: reply=%v p=%.2f (threshold %.2f)",
+			res.Reply, res.Probability, cfg.Normalized().Threshold)
+		s.logCorp(slog.LevelInfo, "decision_engine_shadow",
+			"agent", rt.Profile.Name, "agent_id", agentID,
+			"reply", res.Reply, "probability", fmt.Sprintf("%.2f", res.Probability),
+			"latency_ms", res.LatencyMs)
+		return false
+	}
+
+	record.EngineMode = decision.ModeActive
+	if res.Reply {
+		record.MonologueAction = "REPLY"
+		record.Reasoning = fmt.Sprintf("decision engine p=%.2f ≥ threshold %.2f",
+			res.Probability, cfg.Normalized().Threshold)
+		s.logCorp(slog.LevelInfo, "decision_engine_reply",
+			"agent", rt.Profile.Name, "agent_id", agentID,
+			"probability", fmt.Sprintf("%.2f", res.Probability),
+			"latency_ms", res.LatencyMs)
+		s.handleReplyNow(ctx, rt, agentID, msg, record, record.CompositeScore)
+		return true
+	}
+
+	// Low confidence: pass — visible in the chat page as "pass · 低置信",
+	// never escalated to the main model (user decision, DSN_44 §1.3).
+	record.MonologueAction = "SILENCE"
+	record.FinalAction = "SILENCE"
+	record.Reasoning = fmt.Sprintf("decision engine low confidence (p=%.2f < threshold %.2f)",
+		res.Probability, cfg.Normalized().Threshold)
+	s.publishDecisionPass(agentID, "low_confidence", res.Probability, eng.Name())
+	s.logCorp(slog.LevelInfo, "decision_engine_pass",
+		"agent", rt.Profile.Name, "agent_id", agentID,
+		"probability", fmt.Sprintf("%.2f", res.Probability),
+		"latency_ms", res.LatencyMs)
+	s.persistDecisionRecord(ctx, record)
+	return true
+}
+
+// buildDecisionRequest assembles the curated engine input (DSN_44 §4.1):
+// identity, the trigger, sender, relation strength, topic, and a sliver of
+// room context — decision models degrade with context bloat, so the request
+// is deliberately narrow.
+func (s *AutoChatScheduler) buildDecisionRequest(ctx context.Context, rt *agent.Runtime, msg *repository.Message, graphScore float64) *decision.Request {
+	req := &decision.Request{
+		AgentName:  rt.Profile.Name,
+		AgentRole:  rt.Profile.Role,
+		Persona:    rt.Profile.Personality.Persona,
+		Message:    msg.Content,
+		GraphScore: graphScore,
+	}
+	if s.topicTracker != nil {
+		if topic := s.topicTracker.GetTopic(s.roomID); topic != nil {
+			req.TopicSummary = topic.Summary
+		}
+	}
+	req.SenderName, req.SenderRole = s.getSenderInfo(ctx, msg.SenderID)
+	if msgs, err := s.chatMgr.GetMessages(ctx, s.roomID, 3); err == nil {
+		for _, m := range msgs {
+			if m == nil || m.ID == msg.ID {
+				continue
+			}
+			req.RecentContext = append(req.RecentContext,
+				fmt.Sprintf("%s: %s", m.SenderID, m.Content))
+		}
+	}
+	return req
+}
+
+// publishDecisionPass emits the existing EventAgentPassed with decision-engine
+// metadata, so the chat page's transient pass indicator can show WHY the agent
+// passed (low_confidence | engine_error) without a new event type.
+func (s *AutoChatScheduler) publishDecisionPass(agentID, variant string, probability float64, engine string) {
+	s.eventBus.Publish(Event{
+		Type:    EventAgentPassed,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data: map[string]string{
+			"agent_id":    agentID,
+			"room_id":     s.roomID,
+			"variant":     variant,
+			"engine":      engine,
+			"probability": fmt.Sprintf("%.2f", probability),
+		},
+	})
 }
 
 // decideActionString maps a ReplyDecision onto the monologue-style action

@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, Building2, Server, Puzzle, Paintbrush, Cpu, Languages, ShieldCheck, ShieldAlert, Database, Package } from 'lucide-vue-next'
+import { ArrowLeft, Building2, Server, Puzzle, Paintbrush, Cpu, Languages, ShieldCheck, ShieldAlert, Database, Package, Scale } from 'lucide-vue-next'
 import type { Component } from 'vue'
 
 const route = useRoute()
@@ -33,6 +33,7 @@ const menuGroups: MenuGroup[] = [
     items: [
       { id: 'providers', labelKey: 'settings.modelServices', icon: Server, route: '/settings/providers' },
       { id: 'memory', labelKey: 'settings.memory', icon: Database, route: '/settings/memory' },
+      { id: 'decision', labelKey: 'settings.decision', icon: Scale, route: '/settings/decision' },
       { id: 'security', labelKey: 'settings.security', icon: ShieldCheck, route: '/settings/security' },
       { id: 'permissions', labelKey: 'settings.permissionBoundary', icon: ShieldAlert, route: '/settings/permissions' },
       { id: 'skills', labelKey: 'settings.skills', icon: Puzzle, route: '/settings/skills' },

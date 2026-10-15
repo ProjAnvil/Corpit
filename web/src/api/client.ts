@@ -35,6 +35,8 @@ import type {
   ProbeEmbeddingModelsReq,
   ProbeEmbeddingModelsResp,
   UpdateMemoryEngineResp,
+  DecisionEngineConfig,
+  DecisionEngineTestResp,
   ReindexJobStatus,
   UvBinaryStatus,
   SystemUvDetection,
@@ -744,6 +746,52 @@ export function updateCorpMemoryEngine(
 export function getCorpMemoryEngine(corpId: string): Promise<MemoryEngineConfig> {
   return request<MemoryEngineConfig>(
     `/corps/${encodeURIComponent(corpId)}/memory-engine`,
+  )
+}
+
+// --- Decision engine configuration (DSN_44) ---
+
+/**
+ * getCorpDecisionEngine reads the corp's persisted decision_engine segment
+ * (DSN_44). The response always carries a concrete `type` (corps without a
+ * segment return `{"type":"builtin"}`), so the settings form can bind
+ * directly without special-casing "no config".
+ */
+export function getCorpDecisionEngine(corpId: string): Promise<DecisionEngineConfig> {
+  return request<DecisionEngineConfig>(
+    `/corps/${encodeURIComponent(corpId)}/decision-engine`,
+  )
+}
+
+/**
+ * updateCorpDecisionEngine persists the decision_engine segment and hot-swaps
+ * the live engine — the next CONSIDER-zone message is judged by the new
+ * engine. An inline `systemone.api_key` is upserted into the encrypted
+ * provider_configs store; it is never echoed back.
+ */
+export function updateCorpDecisionEngine(
+  corpId: string,
+  config: DecisionEngineConfig,
+): Promise<DecisionEngineConfig> {
+  return request<DecisionEngineConfig>(
+    `/corps/${encodeURIComponent(corpId)}/decision-engine`,
+    { method: 'PATCH', body: JSON.stringify(config) },
+  )
+}
+
+/**
+ * testCorpDecisionEngine probes a decision engine with UNSAVED values: the
+ * endpoint fires one real /v1/systemone call with a sample participation
+ * state and reports ok / latency / probability. Nothing is persisted — both
+ * backends (local Ollama and TypeSafe cloud) can be validated before save.
+ */
+export function testCorpDecisionEngine(
+  corpId: string,
+  config: DecisionEngineConfig,
+): Promise<DecisionEngineTestResp> {
+  return request<DecisionEngineTestResp>(
+    `/corps/${encodeURIComponent(corpId)}/decision-engine/test`,
+    { method: 'POST', body: JSON.stringify(config) },
   )
 }
 

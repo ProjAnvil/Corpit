@@ -145,6 +145,34 @@ export const useRoomsStore = defineStore('rooms', () => {
     return passedByRoom.value.get(roomId) ?? new Map<string, number>()
   }
 
+  /**
+   * Decision-engine pass metadata (DSN_44): why an agent passed —
+   * variant ∈ low_confidence | engine_error, with the engine's probability.
+   * Lives alongside passedByRoom with the same 3s lifetime.
+   */
+  const passMetaByRoom = ref<Map<string, Map<string, PassMeta>>>(new Map())
+
+  interface PassMeta {
+    variant: 'low_confidence' | 'engine_error' | ''
+    engine: string
+    probability: number
+  }
+
+  /** per-room 访问器:指定房的 pass 元数据(无则空 Map)。 */
+  function passMetaInRoom(roomId: string): Map<string, PassMeta> {
+    return passMetaByRoom.value.get(roomId) ?? new Map<string, PassMeta>()
+  }
+
+  /** 写路径:取(必要时创建)指定房的 pass 元数据 Map。 */
+  function roomPassMetaMap(roomId: string): Map<string, PassMeta> {
+    let map = passMetaByRoom.value.get(roomId)
+    if (!map) {
+      map = new Map<string, PassMeta>()
+      passMetaByRoom.value.set(roomId, map)
+    }
+    return map
+  }
+
   /** per-room 访问器:指定房是否在等待回复。 */
   function waitingIn(roomId: string): boolean {
     return waitingRooms.value.has(roomId)
@@ -521,12 +549,22 @@ export const useRoomsStore = defineStore('rooms', () => {
           if (!agentId || !roomId) return
           stopThinking(roomId, agentId)
           roomPassedMap(roomId).set(agentId, Date.now())
+          // DSN_44: keep the decision-engine pass reason for the chip label.
+          roomPassMetaMap(roomId).set(agentId, {
+            variant: (String(rec.variant ?? '') as PassMeta['variant']) ?? '',
+            engine: String(rec.engine ?? ''),
+            probability: Number(rec.probability ?? 0) || 0,
+          })
           // Auto-remove pass indicator after 3 seconds
           setTimeout(() => {
             const map = passedByRoom.value.get(roomId)
             if (!map) return
             map.delete(agentId)
             if (map.size === 0) passedByRoom.value.delete(roomId)
+            const metaMap = passMetaByRoom.value.get(roomId)
+            if (!metaMap) return
+            metaMap.delete(agentId)
+            if (metaMap.size === 0) passMetaByRoom.value.delete(roomId)
           }, 3000)
         }
         if (evt.type === 'agent.status_change') {
@@ -790,6 +828,7 @@ export const useRoomsStore = defineStore('rooms', () => {
     waitingRooms,
     thinkingInRoom,
     passedInRoom,
+    passMetaInRoom,
     waitingIn,
     // 旧 API 兼容 shim(当前房间视图,只读)
     thinkingAgents,

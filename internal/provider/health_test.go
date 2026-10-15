@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -32,7 +31,23 @@ func TestHealthChecker_AllStates(t *testing.T) {
 	assert.Empty(t, states) // No probes have run yet
 }
 
-func TestHealthChecker_ProbeOnce_OllamaOK(t *testing.T) {
+// langChainPartnerFactory builds a factory constructing a langchain provider
+// pinned to the given partner and base URL. DSN_46 removed the direct
+// openai/gemini/ollama providers, so health-probe tests exercise the
+// equivalent langchain partner providers against the same mock servers.
+func langChainPartnerFactory(partner, baseURL, apiKey string) provider.ProviderFactory {
+	return func(tools []provider.ToolDefinition, opts *provider.QueryOptions) (provider.AIProvider, error) {
+		if opts == nil {
+			opts = &provider.QueryOptions{}
+		}
+		opts.Partner = partner
+		opts.BaseURL = baseURL
+		opts.APIKey = apiKey
+		return provider.NewLangChainProvider(tools, opts)
+	}
+}
+
+func TestHealthChecker_ProbeOnce_OllamaPartnerOK(t *testing.T) {
 	// Mock Ollama server that responds OK to both /api/chat and /api/tags
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -50,91 +65,92 @@ func TestHealthChecker_ProbeOnce_OllamaOK(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	os.Setenv("OLLAMA_HOST", srv.URL)
-	defer os.Unsetenv("OLLAMA_HOST")
-
 	reg := provider.NewRegistry(nil)
+	reg.Register("lc-ollama", langChainPartnerFactory(provider.PartnerOllama, srv.URL, ""))
 	hc := provider.NewHealthChecker(reg, 0, 1)
 
-	states := hc.ProbeOnce(context.Background(), []string{"ollama"})
+	states := hc.ProbeOnce(context.Background(), []string{"lc-ollama"})
 	require.Len(t, states, 1)
-	assert.Equal(t, "ollama", states[0].Name)
+	assert.Equal(t, "lc-ollama", states[0].Name)
 	assert.Equal(t, provider.HealthOK, states[0].Status)
 	assert.Empty(t, states[0].LastError)
 }
 
-func TestHealthChecker_ProbeOnce_OllamaDown(t *testing.T) {
-	// Mock Ollama server that returns 500 on /api/tags
+func TestHealthChecker_ProbeOnce_OllamaPartnerDown(t *testing.T) {
+	// Mock Ollama server that returns 500 on every request
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 
-	os.Setenv("OLLAMA_HOST", srv.URL)
-	defer os.Unsetenv("OLLAMA_HOST")
-
 	reg := provider.NewRegistry(nil)
 	// threshold=1 so first failure trips circuit
 	hc := provider.NewHealthChecker(reg, 0, 1)
+	reg.Register("lc-ollama", langChainPartnerFactory(provider.PartnerOllama, srv.URL, ""))
 
-	states := hc.ProbeOnce(context.Background(), []string{"ollama"})
+	states := hc.ProbeOnce(context.Background(), []string{"lc-ollama"})
 	require.Len(t, states, 1)
-	assert.Equal(t, "ollama", states[0].Name)
+	assert.Equal(t, "lc-ollama", states[0].Name)
 	assert.Equal(t, provider.HealthDown, states[0].Status)
 	assert.NotEmpty(t, states[0].LastError)
 }
 
-func TestHealthChecker_ProbeOnce_OpenAIOK(t *testing.T) {
+func TestHealthChecker_ProbeOnce_OpenAIPartnerOK(t *testing.T) {
+	// The openai partner's default Invoke posts to the OpenAI Responses
+	// API (/responses), so the mock answers with a minimal valid response
+	// payload containing one assistant output_text item.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/models" {
-			w.WriteHeader(http.StatusOK)
-			json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": []any{}})
-			return
-		}
 		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(map[string]any{
+			"id":    "resp_1",
+			"model": "gpt-4o-mini",
+			"output": []any{map[string]any{
+				"type": "message",
+				"role": "assistant",
+				"content": []any{map[string]any{
+					"type": "output_text",
+					"text": "ok",
+				}},
+			}},
+			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
+		})
 	}))
 	defer srv.Close()
 
-	os.Setenv("OPENAI_API_KEY", "test-key")
-	os.Setenv("OPENAI_BASE_URL", srv.URL)
-	defer os.Unsetenv("OPENAI_API_KEY")
-	defer os.Unsetenv("OPENAI_BASE_URL")
-
 	reg := provider.NewRegistry(nil)
+	reg.Register("lc-openai", langChainPartnerFactory(provider.PartnerOpenAI, srv.URL, "test-key"))
 	hc := provider.NewHealthChecker(reg, 0, 1)
 
-	states := hc.ProbeOnce(context.Background(), []string{"openai"})
+	states := hc.ProbeOnce(context.Background(), []string{"lc-openai"})
 	require.Len(t, states, 1)
-	assert.Equal(t, "openai", states[0].Name)
+	assert.Equal(t, "lc-openai", states[0].Name)
 	assert.Equal(t, provider.HealthOK, states[0].Status)
 }
 
 func TestHealthChecker_ProbeOnce_MultipleProviders(t *testing.T) {
-	// Ollama mock - healthy
+	// Ollama partner mock - healthy
 	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]any{})
+		json.NewEncoder(w).Encode(map[string]any{
+			"message": map[string]any{"role": "assistant", "content": "ok"},
+			"done":    true,
+		})
 	}))
 	defer ollamaSrv.Close()
 
-	// OpenAI mock - unauthorized
+	// OpenAI partner mock - unauthorized
 	openaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer openaiSrv.Close()
 
-	os.Setenv("OLLAMA_HOST", ollamaSrv.URL)
-	os.Setenv("OPENAI_BASE_URL", openaiSrv.URL)
-	os.Setenv("OPENAI_API_KEY", "bad-key")
-	defer os.Unsetenv("OLLAMA_HOST")
-	defer os.Unsetenv("OPENAI_BASE_URL")
-	defer os.Unsetenv("OPENAI_API_KEY")
-
 	reg := provider.NewRegistry(nil)
+	reg.Register("lc-ollama", langChainPartnerFactory(provider.PartnerOllama, ollamaSrv.URL, ""))
+	reg.Register("lc-openai", langChainPartnerFactory(provider.PartnerOpenAI, openaiSrv.URL, "bad-key"))
 	hc := provider.NewHealthChecker(reg, 0, 1)
 
-	states := hc.ProbeOnce(context.Background(), []string{"ollama", "openai"})
+	states := hc.ProbeOnce(context.Background(), []string{"lc-ollama", "lc-openai"})
 	require.Len(t, states, 2)
 
 	stateMap := map[string]provider.HealthState{}
@@ -142,6 +158,6 @@ func TestHealthChecker_ProbeOnce_MultipleProviders(t *testing.T) {
 		stateMap[s.Name] = s
 	}
 
-	assert.Equal(t, provider.HealthOK, stateMap["ollama"].Status)
-	assert.Equal(t, provider.HealthDown, stateMap["openai"].Status)
+	assert.Equal(t, provider.HealthOK, stateMap["lc-ollama"].Status)
+	assert.Equal(t, provider.HealthDown, stateMap["lc-openai"].Status)
 }

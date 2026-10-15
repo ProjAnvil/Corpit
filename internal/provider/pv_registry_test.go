@@ -24,8 +24,10 @@ func TestRegistry_ListRegistered_BuiltIns(t *testing.T) {
 	r := NewRegistry(nil)
 	names := r.ListRegistered()
 	// DSN_45: claude / claude-api removed with the Agent SDK engine.
+	// DSN_46: direct openai/gemini/ollama providers removed too — their
+	// models are reached through langchain with partner=<name>.
 	assert.ElementsMatch(t, []string{
-		"openai", "gemini", "ollama", "langchain",
+		"langchain",
 	}, names)
 }
 

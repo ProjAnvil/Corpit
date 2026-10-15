@@ -13,13 +13,16 @@ import (
 
 // DSN_45: claude / claude-api are no longer registered; langchain is the
 // engine every agent runs on.
+// DSN_46: direct openai/gemini/ollama providers are no longer registered
+// either; they are reached as langchain partners instead.
 func TestRegistry_CreateLangChain(t *testing.T) {
 	registry := provider.NewRegistry(nil)
 	assert.False(t, registry.Has("claude"))
 	assert.False(t, registry.Has("claude-api"))
+	assert.False(t, registry.Has("openai"))
+	assert.False(t, registry.Has("gemini"))
+	assert.False(t, registry.Has("ollama"))
 	assert.True(t, registry.Has("langchain"))
-	assert.True(t, registry.Has("openai"))
-	assert.True(t, registry.Has("ollama"))
 
 	p, err := registry.Create("langchain", nil, &provider.QueryOptions{
 		SystemPrompt: "test",

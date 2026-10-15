@@ -26,11 +26,9 @@ func NewRegistry(configRepo *repository.ProviderConfigRepo) *Registry {
 		configRepo: configRepo,
 	}
 	// DSN_45: "claude" (Agent SDK subprocess) and "claude-api" (direct
-	// Anthropic HTTP) are gone. Anthropic models are reached through the
-	// langchain provider with partner=anthropic instead.
-	r.Register("openai", NewOpenAIProvider)
-	r.Register("gemini", NewGeminiProvider)
-	r.Register("ollama", NewOllamaProvider)
+	// Anthropic HTTP) are gone. DSN_46: the direct openai/gemini/ollama
+	// providers are gone too. All models are reached through the langchain
+	// provider with partner=<anthropic|openai|gemini|ollama> instead.
 	r.Register("langchain", NewLangChainProvider)
 	return r
 }

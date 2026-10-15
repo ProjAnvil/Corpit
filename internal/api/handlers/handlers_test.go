@@ -1011,7 +1011,7 @@ func TestListProviders_Empty(t *testing.T) {
 	body := readBody(t, resp)
 	_ = body["providers"].([]any) // at least seeded providers
 	types := body["available_types"].([]any)
-	assert.True(t, len(types) >= 4) // openai, gemini, ollama, langchain
+	assert.Len(t, types, 1) // langchain only (DSN_46)
 }
 
 func TestCreateProvider_And_ListProviders(t *testing.T) {

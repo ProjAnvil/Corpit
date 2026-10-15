@@ -50,7 +50,7 @@ func SetupEvalEnv(t *testing.T, cfg *EvalConfig) *EvalEnv {
 
 	// Build a standalone provider registry with all built-in providers.
 	// This is independent of the engine's registry but contains the same
-	// factories (NewClaudeProvider, NewOpenAIProvider, etc.).
+	// factory (NewLangChainProvider; DSN_46 collapsed the direct providers).
 	registry := provider.NewRegistry(nil)
 
 	factory := makeProviderFactory(registry, prov, model, apiKey, baseURL)

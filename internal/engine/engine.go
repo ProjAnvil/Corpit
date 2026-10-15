@@ -395,6 +395,12 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 		e.roomRepo, e.messageRepo, e.agentRepo, e.EventBus, e.corpID,
 	)
 
+	// DSN_46: migrate direct-era rows and agents (openai/gemini/ollama) to
+	// langchain + partner BEFORE the Claude-era heal — the claude heal
+	// defaults empty partners to anthropic, which would clobber the correct
+	// partner for direct-era agents.
+	e.healDirectEraConfigs(ctx)
+
 	// DSN_45: repair stored Claude-era settings before any agent boots, so a
 	// corp created by an older binary keeps running on langchain.
 	e.healClaudeEraConfigs(ctx)

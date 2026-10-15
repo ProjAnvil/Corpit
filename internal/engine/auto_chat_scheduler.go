@@ -609,21 +609,7 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 			return
 		}
 
-		// (b) Claude SDK backend — NO separate decide/monologue LLM call by
-		//     design: the agent decides autonomously inside the main answer
-		//     call via the [PASS] protocol (the group prompt footer instructs
-		//     it to emit [PASS] when it has nothing to add). CONSIDER
-		//     therefore degrades to the REPLY_NOW path with [PASS] honored.
-		if backend, _ := provider.ProviderBackend(rt.Profile.Provider); backend == provider.BackendClaudeSDK {
-			s.logCorp(slog.LevelInfo, "consider_autonomous_decide",
-				"agent", rt.Profile.Name,
-				"agent_id", agentID,
-				"backend", string(provider.BackendClaudeSDK))
-			s.handleReplyNow(ctx, rt, agentID, msg, record, result.CompositeScore)
-			return
-		}
-
-		// (c) Direct-API providers (claude-api/openai/gemini/ollama) — legacy
+		// (b) Direct-API providers (openai/gemini/ollama) — legacy
 		//     InnerMonologue path, unchanged: one no-tools LLM call that
 		//     decides AND drafts the reply.
 		monologue := s.getMonologue(agentID, rt)

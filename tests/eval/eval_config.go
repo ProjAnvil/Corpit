@@ -64,15 +64,14 @@ type AgentOverride struct {
 	Partner string
 }
 
-// claudeModelWhitelist lists the allowed model aliases for the claude /
-// claude-api providers.  Using concrete model IDs (e.g.
-// "claude-sonnet-4-20250514") causes silent endpoint mismatches against
-// the GLM proxy (see MEMORY.md).
-var claudeModelWhitelist = map[string]bool{
-	"sonnet": true,
-	"opus":   true,
-	"haiku":  true,
-}
+// claudeModelWhitelist is retired. It listed the short model aliases
+// (sonnet/opus/haiku) that only the Claude CLI resolved through
+// ~/.claude/settings.json. DSN_45 removed that CLI engine, so no provider
+// accepts aliases any more and validateClaudeModel is a no-op kept only so
+// call sites stay unchanged.
+//
+//lint:ignore U1000 retained for call-site compatibility
+var claudeModelWhitelist = map[string]bool{}
 
 // LoadEvalConfig reads the .env file from the repository root and returns
 // the parsed configuration.  If the file does not exist, Enabled is false
@@ -312,14 +311,10 @@ func (c *EvalConfig) Validate() error {
 	return nil
 }
 
-// validateClaudeModel enforces the model alias whitelist for claude providers.
-func validateClaudeModel(prov, model string) error {
-	if prov != "claude" && prov != "claude-api" {
-		return nil
-	}
-	if !claudeModelWhitelist[model] {
-		return fmt.Errorf("claude provider model must be one of sonnet/opus/haiku (got %q) — see DSN_35 §5.3 / MEMORY.md", model)
-	}
+// validateClaudeModel is a no-op (DSN_45). The alias whitelist it enforced
+// belonged to the removed Claude CLI engine; every surviving provider takes
+// a concrete model ID and sends it verbatim.
+func validateClaudeModel(_, _ string) error {
 	return nil
 }
 
@@ -357,8 +352,6 @@ func SetProviderEnvVars(prov, apiKey, baseURL string) {
 		return
 	}
 	switch prov {
-	case "claude", "claude-api":
-		os.Setenv("ANTHROPIC_API_KEY", apiKey)
 	case "openai":
 		os.Setenv("OPENAI_API_KEY", apiKey)
 		if baseURL != "" {

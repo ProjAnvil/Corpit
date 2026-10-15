@@ -475,7 +475,7 @@ func TestCmSetupProvider_Unsupported(t *testing.T) {
 	err := setupProvider(context.Background(), db.DB, encRepo, "azure")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported provider")
-	assert.Contains(t, err.Error(), "openai, claude-api, gemini",
+	assert.Contains(t, err.Error(), "openai, langchain, gemini",
 		"error must list the supported providers")
 }
 
@@ -510,7 +510,7 @@ func TestCmSetupProvider_GetKeyFails(t *testing.T) {
 	// No encryption key seeded: encKeyRepo.Get must fail.
 	cmWithStdin(t, "sk-live-1234567890\n")
 
-	err := setupProvider(context.Background(), db.DB, encRepo, "claude-api")
+	err := setupProvider(context.Background(), db.DB, encRepo, "langchain")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "get encryption key")
 }

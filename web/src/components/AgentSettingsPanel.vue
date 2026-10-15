@@ -104,16 +104,14 @@ function onProviderConfigChange(configId: string) {
   partner.value = cfg.type === 'langchain' ? (cfg.partner ?? '') : ''
 }
 
-// providerLabel renders a human-readable name for each engine type. langchain
-// is the new second engine alongside the existing providers.
+// providerLabel renders a human-readable name for each engine type. DSN_45:
+// langchain is the only agent engine; the rest are direct-API providers.
 function providerLabel(t: string): string {
   const labels: Record<string, string> = {
     openai: 'OpenAI',
-    'claude-api': 'Claude API',
-    claude: 'Claude (Local)',
+    langchain: 'LangChain',
     gemini: 'Google Gemini',
     ollama: 'Ollama',
-    langchain: 'LangChain',
   }
   return labels[t] ?? t
 }
@@ -132,10 +130,10 @@ const modelPlaceholder = computed(() => {
   }
   switch (provider.value) {
     case 'openai':      return 'gpt-4o'
-    case 'claude-api':  return 'claude-sonnet-4-6'
+    case 'langchain':   return 'claude-sonnet-4-5'
     case 'gemini':      return 'gemini-2.5-flash'
     case 'ollama':      return 'llama3'
-    default:            return 'claude-sonnet-4-20250514'
+    default:            return ''
   }
 })
 

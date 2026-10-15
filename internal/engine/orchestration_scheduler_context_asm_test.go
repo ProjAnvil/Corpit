@@ -40,8 +40,8 @@ func setupOrchRoomForByteEqualTest(t *testing.T) orchAssemblerSetup {
 	agentRepo := repository.NewAgentRepo(db.DB)
 
 	agents := []*repository.Agent{
-		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"},
-		{CorpID: corp.ID, Name: "Bob", Role: "PM", Level: "Manager", Provider: "claude", Model: "sonnet", Config: "{}"},
+		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
+		{CorpID: corp.ID, Name: "Bob", Role: "PM", Level: "Manager", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
 	}
 	for _, a := range agents {
 		require.NoError(t, agentRepo.Create(context.Background(), a))
@@ -258,8 +258,8 @@ func TestOrchScheduler_ContextAssembler_RawSenderID_TimestampFormat(t *testing.T
 	agentRepo := repository.NewAgentRepo(db.DB)
 
 	agents := []*repository.Agent{
-		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"},
-		{CorpID: corp.ID, Name: "Bob", Role: "PM", Level: "Manager", Provider: "claude", Model: "sonnet", Config: "{}"},
+		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
+		{CorpID: corp.ID, Name: "Bob", Role: "PM", Level: "Manager", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
 	}
 	for _, a := range agents {
 		require.NoError(t, agentRepo.Create(context.Background(), a))
@@ -389,7 +389,7 @@ func TestOrchScheduler_ContextAssembler_EmptyRoom(t *testing.T) {
 
 	agent := &repository.Agent{
 		CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(context.Background(), agent))
 
@@ -420,7 +420,7 @@ func TestOrchScheduler_ContextAssembler_QuotedRoomName(t *testing.T) {
 
 	agent := &repository.Agent{
 		CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(context.Background(), agent))
 
@@ -460,7 +460,7 @@ func TestOrchScheduler_ContextAssembler_FetchLimitMatch(t *testing.T) {
 
 	agent := &repository.Agent{
 		CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(context.Background(), agent))
 

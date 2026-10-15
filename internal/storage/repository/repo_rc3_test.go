@@ -228,7 +228,7 @@ func TestRCRoleTemplateRepo_Upsert(t *testing.T) {
 	tmpl := &repository.RoleTemplate{
 		CorpID: corp.ID, Name: "engineer", DisplayName: "Engineer",
 		Level: "IC", Category: "engineering", MaxCount: 5,
-		DefaultProvider: "claude", DefaultModel: "sonnet",
+		DefaultProvider: "langchain", DefaultModel: "claude-sonnet-4-5",
 	}
 	require.NoError(t, repo.Upsert(ctx, tmpl))
 	assert.NotEmpty(t, tmpl.ID)

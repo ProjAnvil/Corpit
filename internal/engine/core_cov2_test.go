@@ -51,11 +51,11 @@ func TestCcStart_DelegatesToFirstCorp(t *testing.T) {
 	require.NoError(t, err)
 
 	// Install a capturing claude factory so agent boot never needs a real CLI.
-	reg, _ := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(db.DB))
+	reg, _ := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(db.DB))
 	eng.ProviderRegistry = reg
 	ag := &repository.Agent{
 		CorpID: corp.ID, Name: "Boot", Role: "CEO", Level: "CEO",
-		Provider: "claude", Model: "sonnet", Config: "{}", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}", Status: "idle",
 	}
 	require.NoError(t, repository.NewAgentRepo(db.DB).Create(ctx, ag))
 
@@ -157,7 +157,7 @@ func ccNewBootEnv(t *testing.T, mutate func(cfg *config.Config)) *ccBootEnv {
 	corp, err := eng.CorpManager.CreateCorp(context.Background(), "BootCorp", "boot")
 	require.NoError(t, err)
 
-	reg, cap := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(db.DB))
+	reg, cap := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(db.DB))
 	eng.ProviderRegistry = reg
 	return &ccBootEnv{eng: eng, corp: corp, db: db.DB, cap: cap}
 }
@@ -166,7 +166,7 @@ func (e *ccBootEnv) addAgent(t *testing.T, name, level, cfgJSON, workspaceDir st
 	t.Helper()
 	ag := &repository.Agent{
 		CorpID: e.corp.ID, Name: name, Role: "R", Level: level,
-		Provider: "claude", Model: "sonnet", Config: cfgJSON, Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: cfgJSON, Status: "idle",
 		WorkspaceDir: workspaceDir,
 	}
 	require.NoError(t, repository.NewAgentRepo(e.db).Create(context.Background(), ag))
@@ -191,17 +191,17 @@ func TestCcStartWithCorpID_FullBootWithSandboxAndSkills(t *testing.T) {
 	ag := env.addAgent(t, "Supervised Sam", "IC",
 		`{"permission_mode":"supervised","allowed_tools":["t1"]}`, wsDir)
 
-	// Seed an encrypted claude credential row so bootAgent wires APIKey+BaseURL.
+	// Seed an encrypted langchain/anthropic credential row so bootAgent wires APIKey+BaseURL.
 	ek, err := eng.EncryptionKeyRepo.Get(ctx)
 	require.NoError(t, err)
 	enc, err := crypto.Encrypt(ek.PublicKey, "sk-cc-boot")
 	require.NoError(t, err)
 	raw, err := json.Marshal(map[string]string{
-		"api_key_encrypted": enc, "base_url": "https://cc.example",
+		"api_key_encrypted": enc, "base_url": "https://cc.example", "partner": "anthropic",
 	})
 	require.NoError(t, err)
 	require.NoError(t, repository.NewProviderConfigRepo(env.db).Create(ctx, &repository.ProviderConfig{
-		Name: "claude", Type: "claude", Config: string(raw), Enabled: true,
+		Name: "langchain-anthropic", Type: "langchain", Config: string(raw), Enabled: true,
 	}))
 
 	// Seed a granted skill.
@@ -262,7 +262,7 @@ func TestCcBootAgent_MCPBridgeTools(t *testing.T) {
 	eng, _, _ := ccReadyEngine(t)
 	ctx := context.Background()
 
-	reg, cap := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(eng.GlobalDB))
+	reg, cap := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(eng.GlobalDB))
 	eng.ProviderRegistry = reg
 	eng.SetMCPBridge(ccMCPBridge{})
 	rec := newClaudeBootAgentRecord(config.PermissionModeOpen)
@@ -296,11 +296,11 @@ func TestCcBootAgent_CredentialResolutionFailure(t *testing.T) {
 	ctx := context.Background()
 	eng.SetCorpInfo("CredCorp", "m")
 
-	// A claude row whose api_key_encrypted cannot be decrypted.
-	raw, err := json.Marshal(map[string]string{"api_key_encrypted": "!!!not-ciphertext!!!"})
+	// A langchain row whose api_key_encrypted cannot be decrypted.
+	raw, err := json.Marshal(map[string]string{"api_key_encrypted": "!!!not-ciphertext!!!", "partner": "anthropic"})
 	require.NoError(t, err)
 	require.NoError(t, repository.NewProviderConfigRepo(eng.GlobalDB).Create(ctx, &repository.ProviderConfig{
-		Name: "claude", Type: "claude", Config: string(raw), Enabled: true,
+		Name: "langchain-anthropic", Type: "langchain", Config: string(raw), Enabled: true,
 	}))
 
 	rec := newClaudeBootAgentRecord("")
@@ -530,12 +530,12 @@ func TestCcHireAndBoot_Success(t *testing.T) {
 	dept := &repository.Department{CorpID: corp.ID, Name: "Eng", Description: "d"}
 	require.NoError(t, repository.NewDeptRepo(db.DB).Create(ctx, dept))
 
-	reg, _ := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(eng.GlobalDB))
+	reg, _ := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(eng.GlobalDB))
 	eng.ProviderRegistry = reg
 
 	rec, err := eng.HireAndBoot(ctx, HireRequest{
 		Name: "Hired", Role: "Dev", Level: "IC", DeptID: dept.ID,
-		Provider: "claude", Persona: "p", Temperament: "steady",
+		Provider: "langchain", Persona: "p", Temperament: "steady",
 	})
 	require.NoError(t, err)
 	assert.NotEmpty(t, rec.WorkspaceDir)
@@ -568,7 +568,7 @@ func TestCcAISettings(t *testing.T) {
 	eng.SetCorpID("")
 	s := eng.GetAISettings(ctx)
 	assert.True(t, s.StreamOutput)
-	assert.Equal(t, string(provider.BackendClaudeSDK), s.AgentBackend)
+	assert.Equal(t, string(provider.BackendLangChain), s.AgentBackend)
 
 	err := eng.UpdateAISettings(ctx, AISettings{StreamOutput: true})
 	require.Error(t, err, "no corp bound → repo error")
@@ -582,7 +582,7 @@ func TestCcAISettings(t *testing.T) {
 	require.NoError(t, eng.UpdateAISettings(ctx, AISettings{StreamOutput: false}))
 	got := eng.GetAISettings(ctx)
 	assert.False(t, got.StreamOutput)
-	assert.Equal(t, string(provider.BackendClaudeSDK), got.AgentBackend)
+	assert.Equal(t, string(provider.BackendLangChain), got.AgentBackend)
 	assert.Equal(t, provider.PartnerAnthropic, got.LangChainPartner)
 
 	require.NoError(t, eng.UpdateAISettings(ctx, AISettings{

@@ -33,7 +33,7 @@ func createTestAgent(t *testing.T, db *storage.DB, corpID, name, role, level str
 		Name:     name,
 		Role:     role,
 		Level:    level,
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "sonnet",
 		Config:   "{}",
 	}

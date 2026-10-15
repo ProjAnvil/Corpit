@@ -94,7 +94,7 @@ func setupSkillRegistryTest(t *testing.T) (
 			Name:     "Agent-" + level,
 			Role:     level,
 			Level:    level,
-			Provider: "claude",
+			Provider: "langchain",
 			Model:    "sonnet",
 			Config:   "{}",
 		}
@@ -425,7 +425,7 @@ func TestGrant_VPSameDepartmentOnly(t *testing.T) {
 	require.NoError(t, repository.NewDeptRepo(db.DB).Create(ctx2, otherDept))
 	otherAgent := &repository.Agent{
 		CorpID: corp.ID, DeptID: otherDept.ID, Name: "Sales-IC", Role: "Rep", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, repository.NewAgentRepo(db.DB).Create(ctx2, otherAgent))
 	_ = otherAgent // used to demonstrate scope but we test with same-DB agents

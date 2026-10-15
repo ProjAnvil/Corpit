@@ -10,9 +10,11 @@ import (
 // Compiled-in defaults for the corp-level agent backend settings. Kept as
 // plain strings (not provider.AgentBackend) because the provider package
 // imports this repository — importing back would create a cycle. The values
-// MUST stay in sync with provider.BackendClaudeSDK / provider.PartnerAnthropic.
+// MUST stay in sync with provider.BackendLangChain / provider.PartnerAnthropic.
+// DSN_45: claude_sdk is gone; a stale stored value is repaired by migration
+// `migrate_scheduler_config_claude_sdk_to_langchain`.
 const (
-	DefaultAgentBackend     = "claude_sdk"
+	DefaultAgentBackend     = "langchain"
 	DefaultLangChainPartner = "anthropic"
 )
 

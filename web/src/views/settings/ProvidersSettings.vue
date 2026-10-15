@@ -55,13 +55,13 @@ const dialogPingResult = ref<{ ok: boolean; error?: string } | null>(null)
 const needsApiKey = computed(() => {
   // langchain-ollama (like ollama) needs no key; langchain-anthropic/openai do.
   if (form.type === 'langchain') return form.partner !== 'ollama'
-  return form.type !== 'claude' && form.type !== 'ollama'
+  return form.type !== 'ollama'
 })
 
 // Whether the selected type supports base_url
 const supportsBaseUrl = computed(() => {
   if (form.type === 'langchain') return true // all three partners accept a custom endpoint
-  return ['ollama', 'openai', 'claude-api'].includes(form.type)
+  return ['ollama', 'openai', 'gemini'].includes(form.type)
 })
 
 // Validation error surfaced inline in the dialog
@@ -252,8 +252,6 @@ async function doDialogPingTest() {
 function typeLabel(t: string) {
   const labels: Record<string, string> = {
     openai: 'OpenAI',
-    'claude-api': 'Claude API',
-    claude: 'Claude (Local)',
     gemini: 'Google Gemini',
     ollama: 'Ollama',
     langchain: 'LangChain',

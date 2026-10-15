@@ -146,9 +146,10 @@ func TestSeedDefaultCorp_CreatesProviderConfig(t *testing.T) {
 	require.NoError(t, eng.SeedDefaultCorp(ctx))
 
 	provRepo := repository.NewProviderConfigRepo(db.DB)
-	prov, err := provRepo.GetByName(ctx, "claude")
+	prov, err := provRepo.GetByName(ctx, "langchain-anthropic")
 	require.NoError(t, err)
-	assert.Equal(t, "claude", prov.Type)
+	assert.Equal(t, "langchain", prov.Type)
+	assert.Contains(t, prov.Config, `"partner":"anthropic"`)
 	assert.True(t, prov.Enabled)
 }
 
@@ -233,22 +234,25 @@ func TestSeedCorpFromWizard_WithClaudeConfig(t *testing.T) {
 	err := eng.SeedCorpFromWizard(ctx, "ClaudeCorp", "Test mission", cc)
 	require.NoError(t, err)
 
-	// Verify provider config contains the Claude env info
+	// Verify the discovered Anthropic credential landed as a langchain config.
 	provRepo := repository.NewProviderConfigRepo(db.DB)
 	providers, err := provRepo.List(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, providers)
 
-	var claudeProvider *repository.ProviderConfig
+	var lcProvider *repository.ProviderConfig
 	for _, p := range providers {
-		if p.Name == "claude" {
-			claudeProvider = p
+		if p.Name == "langchain-anthropic" {
+			lcProvider = p
 			break
 		}
 	}
-	require.NotNil(t, claudeProvider)
-	assert.Contains(t, claudeProvider.Config, "sk-test-key")
-	assert.Contains(t, claudeProvider.Config, "https://proxy.example.com")
+	require.NotNil(t, lcProvider)
+	assert.Equal(t, "langchain", lcProvider.Type)
+	assert.Contains(t, lcProvider.Config, "https://proxy.example.com")
+	// The key is stored encrypted whenever an encryption keypair exists
+	// (the test engine has none), so the plaintext must NOT leak either way.
+	assert.NotContains(t, lcProvider.Config, "sk-test-key")
 }
 
 func TestSeedCorpFromWizard_WithoutClaudeConfig(t *testing.T) {
@@ -263,15 +267,15 @@ func TestSeedCorpFromWizard_WithoutClaudeConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, providers)
 
-	var claudeProvider *repository.ProviderConfig
+	var lcProvider *repository.ProviderConfig
 	for _, p := range providers {
-		if p.Name == "claude" {
-			claudeProvider = p
+		if p.Name == "langchain-anthropic" {
+			lcProvider = p
 			break
 		}
 	}
-	require.NotNil(t, claudeProvider)
-	assert.Equal(t, "{}", claudeProvider.Config)
+	require.NotNil(t, lcProvider)
+	assert.Contains(t, lcProvider.Config, `"partner":"anthropic"`)
 }
 
 func TestSeedDefaultCorp_AgentTemperament(t *testing.T) {

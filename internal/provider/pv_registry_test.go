@@ -23,8 +23,9 @@ func pvOpenTestDB(t *testing.T) *repository.ProviderConfigRepo {
 func TestRegistry_ListRegistered_BuiltIns(t *testing.T) {
 	r := NewRegistry(nil)
 	names := r.ListRegistered()
+	// DSN_45: claude / claude-api removed with the Agent SDK engine.
 	assert.ElementsMatch(t, []string{
-		"claude", "claude-api", "openai", "gemini", "ollama", "langchain",
+		"openai", "gemini", "ollama", "langchain",
 	}, names)
 }
 

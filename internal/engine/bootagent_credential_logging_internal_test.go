@@ -154,12 +154,12 @@ func TestBootAgent_LangchainEmptyPartner_LogsWarning(t *testing.T) {
 	// by the legacy binary that triggered the original incident.
 	rec := newBootAgentRecord("")
 
-	// bootAgent is expected to fail here because NewLangChainProvider rejects
-	// an empty partner. We care about the warning, not the boot outcome.
+	// bootAgent must still succeed: an absent partner now defaults to
+	// anthropic instead of rejecting the boot (DSN_45).
 	_ = eng.bootAgent(ctx, rec)
 
 	records := parseLogRecords(t, buf)
-	warnRec := findRecord(records, "langchain agent config has empty partner; boot will fail unless partner is set "+
+	warnRec := findRecord(records, "langchain agent config has empty partner; defaulting to anthropic "+
 		"(agent may have been created by an older binary that did not write the \"partner\" key)")
 	require.NotNil(t, warnRec, "expected a warning record for empty langchain partner; got: %v", records)
 	assert.Equal(t, "WARN", warnRec["level"], "missing-partner hint must be a warning, not error")

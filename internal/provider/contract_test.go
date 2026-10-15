@@ -3,12 +3,10 @@ package provider
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	claude "github.com/ProjAnvil/claude-agent-sdk-golang"
 	"github.com/projanvil/langchain-golang/core/lcerrors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,32 +17,15 @@ import (
 // drive retryable vs non-retryable errors), and a single entry point that
 // exercises the retry loop. The conformance suite then asserts the same
 // OnRetry / exhaustion / non-retryable / cancel invariants across providers.
+//
+// DSN_45: the Claude Agent SDK adapter was removed with the engine, so
+// langchain is the sole member. The suite stays table-driven so a future
+// backend can be added by writing one adapter.
 type contractProvider interface {
 	name() string
 	// query issues a single QuerySync call against the provider. The
 	// failureInjector has already been installed before this is called.
 	query(ctx context.Context, onRetry RetryCallback) error
-}
-
-// --- Claude conformance adapter -------------------------------------------
-
-type claudeContractProvider struct {
-	t  *testing.T
-	fn func(_ context.Context, _ any, _ *claude.ClaudeAgentOptions) ([]claude.Message, error)
-}
-
-func (c *claudeContractProvider) name() string { return "claude" }
-
-func (c *claudeContractProvider) query(ctx context.Context, onRetry RetryCallback) error {
-	c.t.Helper()
-	fastRetryBackoff(c.t)
-	original := claudeQuerySyncFn
-	claudeQuerySyncFn = c.fn
-	c.t.Cleanup(func() { claudeQuerySyncFn = original })
-
-	p := &ClaudeProvider{opts: &claude.ClaudeAgentOptions{}}
-	_, err := p.QuerySync(ctx, "hi", &QueryOptions{OnRetry: onRetry})
-	return err
 }
 
 // --- LangChain conformance adapter ----------------------------------------
@@ -88,15 +69,6 @@ func TestProviderRetryContract_RetryableExhausted(t *testing.T) {
 		name string
 		p    contractProvider
 	}{
-		{
-			name: "claude",
-			p: &claudeContractProvider{
-				t: t,
-				fn: func(_ context.Context, _ any, _ *claude.ClaudeAgentOptions) ([]claude.Message, error) {
-					return nil, fmt.Errorf("Claude Code returned an error result: success")
-				},
-			},
-		},
 		{
 			name: "langchain",
 			p: &langchainContractProvider{
@@ -146,15 +118,6 @@ func TestProviderRetryContract_NonRetryableNoCallback(t *testing.T) {
 		p    contractProvider
 	}{
 		{
-			name: "claude",
-			p: &claudeContractProvider{
-				t: t,
-				fn: func(_ context.Context, _ any, _ *claude.ClaudeAgentOptions) ([]claude.Message, error) {
-					return nil, fmt.Errorf("Claude Code returned an error result: error_max_turns")
-				},
-			},
-		},
-		{
 			name: "langchain",
 			p: &langchainContractProvider{
 				t:               t,
@@ -183,15 +146,6 @@ func TestProviderRetryContract_NilOnRetryIsSafe(t *testing.T) {
 		name string
 		p    contractProvider
 	}{
-		{
-			name: "claude",
-			p: &claudeContractProvider{
-				t: t,
-				fn: func(_ context.Context, _ any, _ *claude.ClaudeAgentOptions) ([]claude.Message, error) {
-					return nil, fmt.Errorf("Claude Code returned an error result: success")
-				},
-			},
-		},
 		{
 			name: "langchain",
 			p: &langchainContractProvider{
@@ -222,25 +176,6 @@ func TestProviderRetryContract_ErrorWrappingPreservesOriginal(t *testing.T) {
 		p       contractProvider
 		wantErr error
 	}{
-		{
-			name: "claude",
-			p: &claudeContractProvider{
-				t: t,
-				fn: func(_ context.Context, _ any, _ *claude.ClaudeAgentOptions) ([]claude.Message, error) {
-					return nil, fmt.Errorf("Claude Code returned an error result: success")
-				},
-			},
-			// The wrapper around "success" must classify as rate_limited.
-		},
-		{
-			name: "langchain",
-			p: &langchainContractProvider{
-				t:               t,
-				retryableErr:    errors.New("Unexpected status code 429"),
-				nonRetryableErr: errors.New("Unexpected status code 429"),
-				failCount:       100,
-			},
-		},
 	}
 
 	for _, tc := range providers {

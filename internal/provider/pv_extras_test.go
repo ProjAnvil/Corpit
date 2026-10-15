@@ -79,17 +79,3 @@ func TestConvertToolDefinition_Validation(t *testing.T) {
 	_, err = convertToolDefinition(ToolDefinition{Name: "pv_no_handler"})
 	assert.ErrorContains(t, err, "has no handler")
 }
-
-// TestClaudeProvider_Ping_CLINotFound covers the LookPath failure branch with
-// a PATH that contains no claude binary.
-func TestClaudeProvider_Ping_CLINotFound(t *testing.T) {
-	emptyDir := t.TempDir()
-	old := os.Getenv("PATH")
-	require.NoError(t, os.Setenv("PATH", emptyDir))
-	t.Cleanup(func() { os.Setenv("PATH", old) })
-
-	p := &ClaudeProvider{}
-	err := p.Ping(context.Background())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "claude CLI not found in PATH")
-}

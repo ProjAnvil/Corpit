@@ -25,9 +25,9 @@ describe('useSettingsStore', () => {
       expect(store.loaded).toBe(false)
     })
 
-    it('defaults agentBackend to claude_sdk and langChainPartner to anthropic', () => {
+    it('defaults agentBackend to langchain and langChainPartner to anthropic', () => {
       const store = useSettingsStore()
-      expect(store.agentBackend).toBe('claude_sdk')
+      expect(store.agentBackend).toBe('langchain')
       expect(store.langChainPartner).toBe('anthropic')
     })
   })
@@ -70,7 +70,7 @@ describe('useSettingsStore', () => {
     it('calls API and updates state', async () => {
       mockUpdateAISettings.mockResolvedValue({
         stream_output: false,
-        agent_backend: 'claude_sdk',
+        agent_backend: 'langchain',
         langchain_partner: 'anthropic',
       })
       const store = useSettingsStore()
@@ -106,7 +106,7 @@ describe('useSettingsStore', () => {
       mockUpdateAISettings.mockRejectedValue(new Error('fail'))
       const store = useSettingsStore()
       await expect(store.setAgentBackend('langchain')).rejects.toThrow('fail')
-      expect(store.agentBackend).toBe('claude_sdk')
+      expect(store.agentBackend).toBe('langchain')
     })
   })
 
@@ -114,7 +114,7 @@ describe('useSettingsStore', () => {
     it('calls API with langchain_partner and updates state', async () => {
       mockUpdateAISettings.mockResolvedValue({
         stream_output: true,
-        agent_backend: 'claude_sdk',
+        agent_backend: 'langchain',
         langchain_partner: 'ollama',
       })
       const store = useSettingsStore()

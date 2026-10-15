@@ -92,7 +92,7 @@ describe('AgentSettingsPanel', () => {
     mockListTools.mockResolvedValue({ tools: [] } as any)
     mockListProviders.mockResolvedValue({
       providers: providersOverride.providers ?? [],
-      available_types: providersOverride.available_types ?? ['claude'],
+      available_types: providersOverride.available_types ?? ['langchain'],
     } as any)
 
     const wrapper = mount(AgentSettingsPanel, {
@@ -205,9 +205,9 @@ describe('AgentSettingsPanel', () => {
     const wrapper = await mountPanel(
       {},
       {
-        available_types: ['claude', 'langchain', 'openai'],
+        available_types: ['langchain', 'openai', 'gemini'],
         providers: [
-          { id: 'p1', name: 'my-claude', type: 'claude', has_api_key: true, enabled: true },
+          { id: 'p1', name: 'langchain-anthropic', type: 'langchain', has_api_key: true, enabled: true },
           { id: 'p2', name: 'no-key', type: 'openai', has_api_key: false, enabled: true },
         ],
       },
@@ -240,8 +240,8 @@ describe('AgentSettingsPanel', () => {
 
   it('shows warning when no provider config has an api key', async () => {
     const wrapper = await mountPanel(
-      { provider: 'claude' },
-      { available_types: ['claude'], providers: [] },
+      { provider: 'langchain' },
+      { available_types: ['langchain'], providers: [] },
     )
     // Warning banner present; no partner dropdown.
     expect(wrapper.text()).toContain('尚未配置任何可用的 Provider')

@@ -2,7 +2,7 @@
 /**
  * The middle column of the MCP bench: the agent-scoped "allow all" switch bar
  * (DSN_40 appendix D2) plus the per-service whitelist. allow-all keeps the
- * whitelist visible but row-disabled; non-claude agents render an info banner
+ * whitelist visible but row-disabled; non-langchain agents render an info banner
  * and a read-only view.
  */
 import { computed } from 'vue'
@@ -54,7 +54,7 @@ const hint = computed(() => {
         <div class="text-xs text-base-content/40">{{ agent.role }}</div>
       </template>
 
-      <!-- Non-claude engine banner -->
+      <!-- Non-langchain engine banner -->
       <div v-if="providerBlocked && agent" class="alert alert-info py-2 px-3 text-xs">
         <Info class="w-4 h-4 shrink-0" />
         <span>{{ t('mcp.assembly.providerBanner', { name: agent.name, provider: agent.provider }) }}</span>

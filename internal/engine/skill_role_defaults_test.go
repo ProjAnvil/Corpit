@@ -147,7 +147,7 @@ func TestHireAndBootPersistsWorkspaceDir(t *testing.T) {
 
 	hired, err := eng.HireAndBoot(ctx, engine.HireRequest{
 		Name: "Eve New", Role: "前端工程师", Level: "IC",
-		Provider: "claude", Model: "sonnet",
+		Provider: "langchain", Model: "claude-sonnet-4-5",
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, hired.WorkspaceDir)

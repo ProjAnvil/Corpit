@@ -305,7 +305,7 @@ func TestHCSocialGraph_UnassignedDepartmentLabel(t *testing.T) {
 	// Agent with no department — node department must degrade to "unassigned".
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), Name: "Floater", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(context.Background(), ag))
 

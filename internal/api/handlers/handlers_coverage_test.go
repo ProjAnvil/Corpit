@@ -62,7 +62,7 @@ func hcNewAgent(t *testing.T, env *testEnv, name string) *repository.Agent {
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), DeptID: dept.ID,
 		Name: name, Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(context.Background(), ag))
 	return ag

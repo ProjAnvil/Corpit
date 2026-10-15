@@ -36,7 +36,7 @@ func setupCoordinatorTest(t *testing.T) (*engine.ChatRoomManager, *engine.EventB
 	// Create an agent and a room
 	agentRepo := repository.NewAgentRepo(db.DB)
 	for _, name := range []string{"agent1", "agent2", "agent3"} {
-		ag := &repository.Agent{CorpID: corp.ID, Name: name, Role: "engineer", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"}
+		ag := &repository.Agent{CorpID: corp.ID, Name: name, Role: "engineer", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
 		require.NoError(t, agentRepo.Create(context.Background(), ag))
 	}
 

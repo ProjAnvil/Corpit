@@ -21,8 +21,8 @@ const listSkillLibraryMock = vi.mocked(listSkillLibrary)
 const attachMock = vi.mocked(attachAgentSkill)
 
 const agents: Agent[] = [
-  { id: 'a1', name: 'Diana Zhang', role: '产品经理', level: 'Manager', dept_id: 'd1', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
-  { id: 'a2', name: 'Charlie Li', role: '后端工程师', level: 'IC', dept_id: 'd2', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
+  { id: 'a1', name: 'Diana Zhang', role: '产品经理', level: 'Manager', dept_id: 'd1', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
+  { id: 'a2', name: 'Charlie Li', role: '后端工程师', level: 'IC', dept_id: 'd2', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
 ]
 
 const library: SkillLibraryItem[] = [

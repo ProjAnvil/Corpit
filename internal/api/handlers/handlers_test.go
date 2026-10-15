@@ -229,7 +229,7 @@ func TestCreateTask_And_ListTasks(t *testing.T) {
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), DeptID: dept.ID,
 		Name: "Bob", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	// Task must be bound to a room context (room_id required).
@@ -254,7 +254,7 @@ func TestCreateTask_RequiresRoomID(t *testing.T) {
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), DeptID: dept.ID,
 		Name: "Dev", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	// Missing room_id must be rejected with 400, never auto-create a room.
@@ -277,7 +277,7 @@ func TestListArtifacts(t *testing.T) {
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), DeptID: dept.ID,
 		Name: "Carol", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	task, err := env.eng.TaskManager.CreateTask(ctx, "T1", "", ag.ID, 1, "")
@@ -296,8 +296,8 @@ func TestSocialGraphEndpoints(t *testing.T) {
 	ctx := context.Background()
 	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Engineering"}
 	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
-	alice := &repository.Agent{CorpID: env.eng.CorpID(), DeptID: dept.ID, Name: "Alice", Role: "Lead", Level: "Manager", Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle"}
-	bob := &repository.Agent{CorpID: env.eng.CorpID(), DeptID: dept.ID, Name: "Bob", Role: "Dev", Level: "IC", Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle"}
+	alice := &repository.Agent{CorpID: env.eng.CorpID(), DeptID: dept.ID, Name: "Alice", Role: "Lead", Level: "Manager", Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle"}
+	bob := &repository.Agent{CorpID: env.eng.CorpID(), DeptID: dept.ID, Name: "Bob", Role: "Dev", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle"}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, alice))
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, bob))
 	// DSN_41: seed via the live Vectra engine (the frozen table is no
@@ -353,7 +353,7 @@ func TestDecisionEndpoints(t *testing.T) {
 	ctx := context.Background()
 	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Engineering"}
 	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
-	ag := &repository.Agent{CorpID: env.eng.CorpID(), DeptID: dept.ID, Name: "Thinker", Role: "Architect", Level: "IC", Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle"}
+	ag := &repository.Agent{CorpID: env.eng.CorpID(), DeptID: dept.ID, Name: "Thinker", Role: "Architect", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle"}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "design", "api design", ag.ID)
 	require.NoError(t, err)
@@ -392,7 +392,7 @@ func TestSendMessage_And_ListMessages(t *testing.T) {
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), DeptID: dept.ID,
 		Name: "Dan", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "test-room", "testing", ag.ID)
@@ -415,7 +415,7 @@ func TestListRoomMembers(t *testing.T) {
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), DeptID: dept.ID,
 		Name: "Eve", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "room2", "testing", ag.ID)
@@ -457,7 +457,7 @@ func TestPagination(t *testing.T) {
 		ag := &repository.Agent{
 			CorpID: env.eng.CorpID(), DeptID: dept.ID,
 			Name: "Agent" + strings.Repeat("X", i), Role: "Dev",
-			Level: "IC", Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+			Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 		}
 		require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	}
@@ -526,7 +526,7 @@ func TestGetAgentSettings_Temperament(t *testing.T) {
 		Name:     "Tester",
 		Role:     "Dev",
 		Level:    "IC",
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "claude-sonnet-4-20250514",
 		Status:   "idle",
 		Config:   `{"personality":{"persona":"careful; formal; analytical","temperament":"steady"},"skills":["testing"]}`,
@@ -561,7 +561,7 @@ func TestUpdateAgentSettings_Temperament(t *testing.T) {
 		Name:     "Updater",
 		Role:     "Dev",
 		Level:    "IC",
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "claude-sonnet-4-20250514",
 		Status:   "idle",
 		Config:   `{"personality":{"persona":"calm; casual; pragmatic","temperament":"balanced"},"skills":["go"]}`,
@@ -599,7 +599,7 @@ func TestUpdateAgentSettings_PartialUpdate_KeepsTemperament(t *testing.T) {
 		Name:     "Partial",
 		Role:     "Dev",
 		Level:    "IC",
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "claude-sonnet-4-20250514",
 		Status:   "idle",
 		Config:   `{"personality":{"persona":"steady; formal; data-driven","temperament":"steady"},"skills":["go"],"max_turns":10}`,
@@ -937,7 +937,7 @@ func TestUpdateAgentSettings_PermissionMode_PersistsToDB(t *testing.T) {
 				Name:     "PermAgent-" + tc.name,
 				Role:     "Dev",
 				Level:    "IC",
-				Provider: "claude",
+				Provider: "langchain",
 				Model:    "claude-sonnet-4-20250514",
 				Status:   "idle",
 				Config:   `{"permission_mode":"restricted","personality":{"persona":"x","temperament":"balanced"},"max_turns":5}`,
@@ -981,7 +981,7 @@ func TestUpdateAgentSettings_PermissionMode_Omitted_KeepsExistingValue(t *testin
 		Name:     "PermKeep",
 		Role:     "Dev",
 		Level:    "IC",
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "claude-sonnet-4-20250514",
 		Status:   "idle",
 		Config:   `{"permission_mode":"open","personality":{"persona":"y","temperament":"balanced"},"max_turns":3}`,
@@ -1011,7 +1011,7 @@ func TestListProviders_Empty(t *testing.T) {
 	body := readBody(t, resp)
 	_ = body["providers"].([]any) // at least seeded providers
 	types := body["available_types"].([]any)
-	assert.True(t, len(types) >= 5) // claude, claude-api, openai, gemini, ollama
+	assert.True(t, len(types) >= 4) // openai, gemini, ollama, langchain
 }
 
 func TestCreateProvider_And_ListProviders(t *testing.T) {

@@ -77,8 +77,8 @@ func TestRoomRepo_Members(t *testing.T) {
 	corp := &repository.Corp{Name: "C", Mission: "M", Config: "{}"}
 	require.NoError(t, corpRepo.Create(ctx, corp))
 
-	agent1 := &repository.Agent{CorpID: corp.ID, Name: "Alice", Role: "CEO", Level: "CEO", Provider: "claude", Model: "sonnet", Config: "{}"}
-	agent2 := &repository.Agent{CorpID: corp.ID, Name: "Bob", Role: "CTO", Level: "VP", Provider: "claude", Model: "sonnet", Config: "{}"}
+	agent1 := &repository.Agent{CorpID: corp.ID, Name: "Alice", Role: "CEO", Level: "CEO", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
+	agent2 := &repository.Agent{CorpID: corp.ID, Name: "Bob", Role: "CTO", Level: "VP", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
 	require.NoError(t, agentRepo.Create(ctx, agent1))
 	require.NoError(t, agentRepo.Create(ctx, agent2))
 
@@ -120,7 +120,7 @@ func TestRoomRepo_ListRoomsByAgent(t *testing.T) {
 	corp := &repository.Corp{Name: "C", Mission: "M", Config: "{}"}
 	require.NoError(t, corpRepo.Create(ctx, corp))
 
-	agent1 := &repository.Agent{CorpID: corp.ID, Name: "Alice", Role: "CEO", Level: "CEO", Provider: "claude", Model: "sonnet", Config: "{}"}
+	agent1 := &repository.Agent{CorpID: corp.ID, Name: "Alice", Role: "CEO", Level: "CEO", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
 	require.NoError(t, agentRepo.Create(ctx, agent1))
 
 	r1 := &repository.ChatRoom{CorpID: corp.ID, Name: "room1", CreatedBy: "sys"}

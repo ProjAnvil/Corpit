@@ -8,7 +8,7 @@ defineProps<{
   selectedId: string | null
   loading?: boolean
   error?: string
-  /** Agent IDs that cannot participate in this bench (e.g. non-claude engines in the MCP bench, DSN_40). */
+  /** Agent IDs that cannot participate in this bench (e.g. non-langchain engines in the MCP bench, DSN_40). */
   lockedIds?: string[]
   /** Tooltip/aria-label explaining why a locked row is locked. */
   lockedReason?: string

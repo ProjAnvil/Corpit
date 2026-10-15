@@ -305,7 +305,7 @@ export default {
   },
   mcp: {
     assembly: {
-      subtitle: 'Assemble MCP services onto agents (Claude engine only)',
+      subtitle: 'Assemble MCP services onto agents (LangChain engine only)',
       allowAllLabel: 'Allow all MCP services',
       allowAllHintOn: 'Can use every enabled MCP service ({n} currently)',
       allowAllHintOff: 'Only the {n} assembled services below',
@@ -317,7 +317,7 @@ export default {
       emptyInstalledNoServices: 'No MCP services yet — create one first',
       createFirst: 'New service',
       detach: 'Detach',
-      providerBanner: 'MCP assembly currently works only for Claude-engine agents; {name} uses the {provider} engine',
+      providerBanner: 'MCP assembly currently works only for LangChain-engine agents; {name} uses the {provider} engine',
       providerLock: 'This agent engine does not support MCP',
       attachLockedByAllowAll: 'All allowed — no per-service assembly needed',
     },

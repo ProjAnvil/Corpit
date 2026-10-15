@@ -1101,7 +1101,7 @@ func TestCcEngine_RemainingBranches(t *testing.T) {
 	t.Run("ensure corp log dir failure warns", func(t *testing.T) {
 		db := ccOpenDB(t)
 		eng := ccNewEngineOn(t, db)
-		reg, _ := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(db.DB))
+		reg, _ := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(db.DB))
 		eng.ProviderRegistry = reg
 		bad := &repository.Corp{Name: "LogBlockCorp", Mission: "m"}
 		require.NoError(t, eng.CorpManager.CreateCorpRecord(ctx, bad))
@@ -1119,7 +1119,7 @@ func TestCcEngine_RemainingBranches(t *testing.T) {
 	t.Run("bad agent boot continues startup", func(t *testing.T) {
 		db := ccOpenDB(t)
 		eng := ccNewEngineOn(t, db)
-		reg, _ := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(db.DB))
+		reg, _ := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(db.DB))
 		eng.ProviderRegistry = reg
 		corp, err := eng.CorpManager.CreateCorp(ctx, "MixedBoot", "m")
 		require.NoError(t, err)
@@ -1127,7 +1127,7 @@ func TestCcEngine_RemainingBranches(t *testing.T) {
 			Provider: "no-such-provider", Model: "x", Config: "{}", Status: "idle"}
 		require.NoError(t, repository.NewAgentRepo(db.DB).Create(ctx, bad))
 		good := &repository.Agent{CorpID: corp.ID, Name: "Good", Role: "R", Level: "IC",
-			Provider: "claude", Model: "x", Config: "{}", Status: "idle"}
+			Provider: "langchain", Model: "x", Config: "{}", Status: "idle"}
 		require.NoError(t, repository.NewAgentRepo(db.DB).Create(ctx, good))
 
 		require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
@@ -1141,12 +1141,12 @@ func TestCcEngine_RemainingBranches(t *testing.T) {
 	t.Run("sandbox init failure warns during boot", func(t *testing.T) {
 		db := ccOpenDB(t)
 		eng := ccNewEngineOn(t, db)
-		reg, _ := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(db.DB))
+		reg, _ := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(db.DB))
 		eng.ProviderRegistry = reg
 		corp, err := eng.CorpManager.CreateCorp(ctx, "SbxBoot", "m")
 		require.NoError(t, err)
 		ag := &repository.Agent{CorpID: corp.ID, Name: "S", Role: "R", Level: "IC",
-			Provider: "claude", Model: "x", Config: "{}", Status: "idle"}
+			Provider: "langchain", Model: "x", Config: "{}", Status: "idle"}
 		require.NoError(t, repository.NewAgentRepo(db.DB).Create(ctx, ag))
 
 		// Broken sandbox repo: InitAgentPolicy fails → warn → boot continues.

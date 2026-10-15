@@ -59,6 +59,14 @@ var sseForwardedEventTypes = []engine.EventType{
 	// TestSSEWhitelist_IncludesRetryAndFailed (R9) guards against regressions.
 	engine.EventAgentRetry,
 	engine.EventAgentFailed,
+	// DSN_45: agent.participation carries the decision record the thinking
+	// page prepends to its feed. It was published since the page shipped but
+	// never forwarded, leaving web/src/stores/thinking.ts:119 dead code —
+	// new reasoning only appeared after a manual refetch.
+	engine.EventParticipation,
+	// DSN_45: social_graph.updated is the relationship page's refetch
+	// trigger; without it the graph is a snapshot frozen at mount time.
+	engine.EventSocialGraphUpdated,
 }
 
 // EventStream streams engine events to the client via Server-Sent Events.

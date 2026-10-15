@@ -23,7 +23,7 @@ func TestRoleTemplateRepo_Create(t *testing.T) {
 		Name:            "ceo",
 		DisplayName:     "CEO",
 		Level:           "CEO",
-		DefaultProvider: "claude",
+		DefaultProvider: "langchain",
 		DefaultModel:    "claude-sonnet-4-20250514",
 		Personality:     `{"traits":["visionary"]}`,
 		Skills:          `["leadership"]`,
@@ -46,7 +46,7 @@ func TestRoleTemplateRepo_GetByID(t *testing.T) {
 		Name:            "architect",
 		DisplayName:     "Architect",
 		Level:           "VP",
-		DefaultProvider: "claude",
+		DefaultProvider: "langchain",
 		DefaultModel:    "claude-sonnet-4-20250514",
 		Personality:     `{"traits":["analytical"]}`,
 		Skills:          `["system-design"]`,
@@ -58,7 +58,7 @@ func TestRoleTemplateRepo_GetByID(t *testing.T) {
 	assert.Equal(t, "architect", got.Name)
 	assert.Equal(t, "Architect", got.DisplayName)
 	assert.Equal(t, "VP", got.Level)
-	assert.Equal(t, "claude", got.DefaultProvider)
+	assert.Equal(t, "langchain", got.DefaultProvider)
 	assert.Equal(t, `{"traits":["analytical"]}`, got.Personality)
 	assert.Equal(t, `["system-design"]`, got.Skills)
 }
@@ -88,7 +88,7 @@ func TestRoleTemplateRepo_ListByCorpID(t *testing.T) {
 			Name:            name,
 			DisplayName:     name,
 			Level:           "IC",
-			DefaultProvider: "claude",
+			DefaultProvider: "langchain",
 			DefaultModel:    "sonnet",
 		}))
 	}
@@ -112,7 +112,7 @@ func TestRoleTemplateRepo_FindByName(t *testing.T) {
 		Name:            "engineer",
 		DisplayName:     "Engineer",
 		Level:           "IC",
-		DefaultProvider: "claude",
+		DefaultProvider: "langchain",
 		DefaultModel:    "sonnet",
 	}))
 
@@ -148,7 +148,7 @@ func TestRoleTemplateRepo_Update(t *testing.T) {
 		Name:            "ceo",
 		DisplayName:     "CEO",
 		Level:           "CEO",
-		DefaultProvider: "claude",
+		DefaultProvider: "langchain",
 		DefaultModel:    "sonnet",
 	}
 	require.NoError(t, repo.Create(ctx, tmpl))
@@ -177,7 +177,7 @@ func TestRoleTemplateRepo_Delete(t *testing.T) {
 		Name:            "ceo",
 		DisplayName:     "CEO",
 		Level:           "CEO",
-		DefaultProvider: "claude",
+		DefaultProvider: "langchain",
 		DefaultModel:    "sonnet",
 	}
 	require.NoError(t, repo.Create(ctx, tmpl))
@@ -202,7 +202,7 @@ func TestRoleTemplateRepo_UniqueName(t *testing.T) {
 		Name:            "ceo",
 		DisplayName:     "CEO",
 		Level:           "CEO",
-		DefaultProvider: "claude",
+		DefaultProvider: "langchain",
 		DefaultModel:    "sonnet",
 	}))
 
@@ -211,7 +211,7 @@ func TestRoleTemplateRepo_UniqueName(t *testing.T) {
 		Name:            "ceo",
 		DisplayName:     "CEO2",
 		Level:           "CEO",
-		DefaultProvider: "claude",
+		DefaultProvider: "langchain",
 		DefaultModel:    "sonnet",
 	})
 	assert.Error(t, err)

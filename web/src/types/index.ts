@@ -412,7 +412,8 @@ export interface StreamingEntry {
 }
 
 // Corp-level AI settings
-export type AgentBackend = 'claude_sdk' | 'langchain'
+// DSN_45: langchain is the only engine; the Claude Agent SDK backend was removed.
+export type AgentBackend = 'langchain'
 export type LangChainPartner = 'anthropic' | 'openai' | 'ollama'
 
 export interface AISettings {

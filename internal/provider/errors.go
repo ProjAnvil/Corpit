@@ -66,10 +66,9 @@ type ErrorInfo struct {
 // Provider-agnostic baseline: checks context.Canceled first (→ ErrCatCancelled,
 // silent) then context.DeadlineExceeded (→ ErrCatTimeout, retryable — the
 // system's ThinkTimeout fired, distinct from a user-initiated cancel), then
-// delegates to Claude-specific classification if the error carries the Claude
-// error-result signature. Non-Claude errors fall through to ErrCatUnknown
-// (retryable=true) until their providers wire their own subtype detection —
-// at which point this function extends (NOT a Classifier interface, YAGNI).
+// delegates to langchain's typed lcerrors classification. Untyped errors fall
+// through to ErrCatUnknown (retryable=true). This function extends as
+// providers wire their own detection (NOT a Classifier interface, YAGNI).
 //
 // This function MUST be safe to call on the error returned by ANY provider,
 // including nil and wrapped errors. It never panics.
@@ -95,29 +94,10 @@ func ClassifyError(err error) ErrorInfo {
 			Retryable: true,
 		}
 	}
-	// Claude-specific: reuse parseClaudeErrorSubtype (already in claude.go,
-	// package-private). This is the only provider-specific branch today.
-	if subtype := parseClaudeErrorSubtype(err); subtype != "" {
-		switch subtype {
-		case "error_max_turns":
-			return ErrorInfo{
-				Category:  ErrCatMaxTurns,
-				Message:   "exceeded max turns",
-				Retryable: false,
-			}
-		case "success":
-			// Canonical 429 signature: empty errors[] → subtype falls back to "success"
-			return ErrorInfo{
-				Category:  ErrCatRateLimited,
-				Message:   "rate limited (429)",
-				Retryable: true,
-			}
-		}
-	}
 	// LangChain-specific (DSN_42 W2): since v0.10 every partner HTTP/transport
 	// failure is wrapped into lcerrors.ProviderError by core/httpclient, so a
 	// typed probe gives exact categories that the old string sniffing could
-	// not (non-Claude providers used to fall through to unknown).
+	// not (untyped providers used to fall through to unknown).
 	var perr *lcerrors.ProviderError
 	if errors.As(err, &perr) {
 		switch perr.ModelKind {
@@ -141,9 +121,8 @@ func ClassifyError(err error) ErrorInfo {
 			return ErrorInfo{Category: ErrCatUnknown, Message: err.Error(), Retryable: perr.IsModelRetryable()}
 		}
 	}
-	// Conservative default for transport errors / CLI crashes / unknown subtypes
-	// / non-Claude provider errors. Matches isRetryableClaudeError's "retry
-	// unless we can definitively classify as non-transient" stance.
+	// Conservative default for transport errors / untyped model failures.
+	// Retry unless the error can be definitively classified as non-transient.
 	return ErrorInfo{
 		Category:  ErrCatUnknown,
 		Message:   err.Error(),

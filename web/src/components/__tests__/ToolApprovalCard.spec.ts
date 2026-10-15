@@ -41,7 +41,7 @@ describe('ToolApprovalCard — DSN_26 four-button layout', () => {
     setActivePinia(createPinia())
     const corpStore = useCorpStore()
     corpStore.agents = [
-      { id: 'a1', name: 'Alice', role: '工程师', level: 'IC', dept_id: 'd1', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '' },
+      { id: 'a1', name: 'Alice', role: '工程师', level: 'IC', dept_id: 'd1', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: '' },
     ]
     vi.clearAllMocks()
   })
@@ -165,7 +165,7 @@ describe('ToolApprovalCard — 决议提交失败提示 (P0)', () => {
     setActivePinia(createPinia())
     const corpStore = useCorpStore()
     corpStore.agents = [
-      { id: 'a1', name: 'Alice', role: '工程师', level: 'IC', dept_id: 'd1', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '' },
+      { id: 'a1', name: 'Alice', role: '工程师', level: 'IC', dept_id: 'd1', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: '' },
     ]
     vi.clearAllMocks()
   })

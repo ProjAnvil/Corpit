@@ -148,7 +148,7 @@ func TestSkillWithRealProvider(t *testing.T) {
 		ID:       env.AgentIDs["Alice"],
 		Name:     "Alice",
 		Role:     "Senior Engineer",
-		Provider: "claude",
+		Provider: "langchain",
 	}
 	systemPrompt := agent.NewPromptBuilder(profile).
 		WithCorp(env.CorpName, "Integration testing corp").

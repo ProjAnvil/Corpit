@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
-import type { AgentBackend, LangChainPartner } from '@/types'
-import { Cpu, Zap, FileText, Bot, Blocks, Cloud, Server } from 'lucide-vue-next'
+import type { LangChainPartner } from '@/types'
+import { Cpu, Zap, FileText, Blocks, Cloud, Server } from 'lucide-vue-next'
 
 const settingsStore = useSettingsStore()
 const saving = ref(false)
@@ -19,20 +19,6 @@ async function toggleStreamOutput(enabled: boolean) {
   success.value = ''
   try {
     await settingsStore.setStreamOutput(enabled)
-    success.value = '保存成功'
-    setTimeout(() => (success.value = ''), 2000)
-  } catch {
-    // revert visual
-  } finally {
-    saving.value = false
-  }
-}
-
-async function selectAgentBackend(backend: AgentBackend) {
-  saving.value = true
-  success.value = ''
-  try {
-    await settingsStore.setAgentBackend(backend)
     success.value = '保存成功'
     setTimeout(() => (success.value = ''), 2000)
   } catch {
@@ -126,63 +112,31 @@ async function selectLangChainPartner(partner: LangChainPartner) {
     <section>
       <h3 class="text-xs font-semibold uppercase tracking-wider text-base-content/40 mb-3">代理引擎</h3>
 
+      <!-- DSN_45: LangChain is the only engine. The Claude Agent SDK option
+           was removed; the section is still driven by settingsStore.agentBackend
+           so a future backend can be added without touching the layout. -->
       <div class="flex flex-col gap-2">
-        <!-- Claude Agent SDK option -->
         <label
-          class="flex items-start gap-4 p-4 rounded-xl cursor-pointer transition-colors border"
-          :class="settingsStore.agentBackend === 'claude_sdk'
-            ? 'bg-primary/5 border-primary/30'
-            : 'bg-base-200 border-base-300 hover:bg-base-300'"
-        >
-          <input
-            type="radio"
-            name="agent-backend"
-            class="radio radio-primary mt-0.5"
-            :checked="settingsStore.agentBackend === 'claude_sdk'"
-            :disabled="saving"
-            @change="selectAgentBackend('claude_sdk')"
-          />
-          <div class="flex-1">
-            <div class="flex items-center gap-2">
-              <Bot class="w-4 h-4 text-primary" />
-              <span class="text-sm font-semibold">Claude Agent SDK</span>
-              <span class="badge badge-xs badge-primary">默认</span>
-            </div>
-            <p class="text-xs text-base-content/50 mt-1">
-              以子进程方式运行 Claude CLI，具备完整的工具生态、权限分级与沙箱强制能力。
-            </p>
-          </div>
-        </label>
-
-        <!-- LangChain option -->
-        <label
-          class="flex items-start gap-4 p-4 rounded-xl cursor-pointer transition-colors border"
+          class="flex items-start gap-4 p-4 rounded-xl bg-base-200 border"
           :class="settingsStore.agentBackend === 'langchain'
-            ? 'bg-primary/5 border-primary/30'
-            : 'bg-base-200 border-base-300 hover:bg-base-300'"
+            ? 'border-primary/30'
+            : 'border-base-300'"
         >
-          <input
-            type="radio"
-            name="agent-backend"
-            class="radio radio-primary mt-0.5"
-            :checked="settingsStore.agentBackend === 'langchain'"
-            :disabled="saving"
-            @change="selectAgentBackend('langchain')"
-          />
           <div class="flex-1">
             <div class="flex items-center gap-2">
               <Blocks class="w-4 h-4 text-base-content/60" />
               <span class="text-sm font-semibold">LangChain</span>
+              <span class="badge badge-xs badge-primary">唯一引擎</span>
             </div>
             <p class="text-xs text-base-content/50 mt-1">
-              进程内运行的 langchain-golang Agent 循环，无需 Claude CLI，支持 Anthropic / OpenAI / Ollama 模型后端。
+              进程内运行的 langchain-golang Agent 循环，无需外部 CLI，支持 Anthropic / OpenAI / Ollama 模型后端。
             </p>
           </div>
         </label>
       </div>
 
       <!-- LangChain model partner -->
-      <div v-if="settingsStore.agentBackend === 'langchain'" class="mt-4">
+      <div class="mt-4">
         <h4 class="text-xs font-semibold uppercase tracking-wider text-base-content/40 mb-3">模型后端</h4>
         <div class="bg-base-200 rounded-xl p-4 flex flex-col gap-2">
           <!-- Anthropic -->

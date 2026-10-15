@@ -1865,8 +1865,13 @@ func (h *Handler) UpdateAISettings(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
 	}
 	if req.AgentBackend != "" && !provider.IsValidBackend(req.AgentBackend) {
+		// Derived from ListBackends so the message cannot drift from the enum.
+		ids := make([]string, 0, 2)
+		for _, b := range provider.ListBackends() {
+			ids = append(ids, string(b.ID))
+		}
 		return fiber.NewError(fiber.StatusBadRequest,
-			fmt.Sprintf("agent_backend must be one of: %s, %s", provider.BackendClaudeSDK, provider.BackendLangChain))
+			fmt.Sprintf("agent_backend must be one of: %s", strings.Join(ids, ", ")))
 	}
 	if req.LangChainPartner != "" && !provider.IsValidPartner(req.LangChainPartner) {
 		return fiber.NewError(fiber.StatusBadRequest,

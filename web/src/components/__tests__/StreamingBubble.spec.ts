@@ -37,7 +37,7 @@ describe('StreamingBubble — DSN_30 §5.4 4-state render', () => {
     setActivePinia(createPinia())
     const corpStore = useCorpStore()
     corpStore.agents = [
-      { id: 'a1', name: 'Alice', role: 'CTO', level: 'VP', dept_id: '', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '' },
+      { id: 'a1', name: 'Alice', role: 'CTO', level: 'VP', dept_id: '', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: '' },
     ]
   })
 

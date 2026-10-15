@@ -144,7 +144,7 @@ func setupMessageTypesTestDB(t *testing.T) (*engine.ChatRoomManager, *engine.Eve
 	agentRepo := repository.NewAgentRepo(db.DB)
 	ag := &repository.Agent{
 		CorpID: corp.ID, Name: "Alice", Role: "engineer",
-		Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}",
+		Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(context.Background(), ag))
 

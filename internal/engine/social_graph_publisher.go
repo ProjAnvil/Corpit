@@ -129,6 +129,7 @@ func (p *graphPublisher) publishOnce() {
 		return
 	}
 	clone := p.sg.live.Clone()
+	version := p.sg.version
 	p.sg.mu.Unlock()
 
 	if err := clone.Seal(); err != nil {
@@ -136,6 +137,7 @@ func (p *graphPublisher) publishOnce() {
 		return
 	}
 	p.sg.published.Store(clone)
+	p.sg.notifyPublished(version, clone.NodeCount(), clone.EdgeCount())
 }
 
 func (p *graphPublisher) isDirty() bool {

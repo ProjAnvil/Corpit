@@ -29,7 +29,7 @@ func TestSendMessage_SequentialRoomFallback_StartsOrchestrationScheduler(t *test
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), DeptID: dept.ID,
 		Name: "Seq", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "seq-room", "test", ag.ID)
@@ -75,7 +75,7 @@ func TestSendMessage_OrchestrationModes_AllRouteToOrchestrationScheduler(t *test
 			ag := &repository.Agent{
 				CorpID: env.eng.CorpID(), DeptID: dept.ID,
 				Name: "A", Role: "Dev", Level: "IC",
-				Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+				Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 			}
 			require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 			room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "r-"+m, "test", ag.ID)
@@ -110,7 +110,7 @@ func TestSendMessage_DMRoom_Fallback_AutoChat(t *testing.T) {
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), DeptID: dept.ID,
 		Name: "DM", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "dm-room", "direct:alice", ag.ID)
@@ -149,7 +149,7 @@ func TestSendMessage_FreeformRoom_Fallback_EventDriven(t *testing.T) {
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), DeptID: dept.ID,
 		Name: "Free", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "free-room", "test", ag.ID)

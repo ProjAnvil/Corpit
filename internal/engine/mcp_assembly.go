@@ -129,10 +129,11 @@ func (e *Engine) ResolveAgentMcp(ctx context.Context, agentID string) ([]provide
 // agentUsesMcpService reports whether the agent's effective set includes the
 // named service (allow-all agents count as users of every enabled service).
 // mcpRebootCandidate reports whether the agent's provider mounts external
-// MCP services: claude via the vendored SDK, langchain via the partners/mcp
-// adapter (DSN_42 W1). Only these providers need a reboot on service CRUD.
+// MCP services. DSN_45: langchain (via the partners/mcp adapter, DSN_42 W1)
+// is the only remaining engine that does, so it is the only one that needs a
+// reboot on service CRUD.
 func mcpRebootCandidate(ag *repository.Agent) bool {
-	return ag.Provider == "claude" || ag.Provider == "langchain"
+	return ag.Provider == "langchain"
 }
 
 func agentUsesMcpService(cfgBytes, serviceName string, serviceEnabled bool) bool {
@@ -155,8 +156,8 @@ func agentUsesMcpService(cfgBytes, serviceName string, serviceEnabled bool) bool
 }
 
 // RebootAgentsAffectedByMcpChange re-boots every agent whose effective MCP
-// set may have changed: claude-provider agents that either allow all or
-// explicitly list serviceName (DSN_40 §5). Failures are logged per agent.
+// set may have changed: langchain agents that either allow all or explicitly
+// list serviceName (DSN_40 §5). Failures are logged per agent.
 func (e *Engine) RebootAgentsAffectedByMcpChange(ctx context.Context, serviceName string, serviceEnabled bool) {
 	agents, err := e.OrgManager.ListAgents(ctx)
 	if err != nil {

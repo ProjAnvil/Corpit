@@ -59,8 +59,8 @@ func newResolveAgentTestServer(t *testing.T, seedAgents ...*repository.Agent) (*
 // same ID unchanged. The existence check must not alter the value on the happy
 // path.
 func TestResolveAgentID_ValidIDReturnsID(t *testing.T) {
-	alice := &repository.Agent{Name: "Alice", Role: "CEO", Level: "CEO", Provider: "claude", Model: "sonnet", Config: "{}"}
-	bob := &repository.Agent{Name: "Bob", Role: "SWE", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"}
+	alice := &repository.Agent{Name: "Alice", Role: "CEO", Level: "CEO", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
+	bob := &repository.Agent{Name: "Bob", Role: "SWE", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
 	s, _ := newResolveAgentTestServer(t, alice, bob)
 
 	sess := &Session{AgentID: alice.ID}
@@ -76,7 +76,7 @@ func TestResolveAgentID_ValidIDReturnsID(t *testing.T) {
 // failure). This is the exact failure mode exposed by the eval suite when an
 // LLM hallucinated an agent_id.
 func TestResolveAgentID_InvalidIDReturnsNotFound(t *testing.T) {
-	alice := &repository.Agent{Name: "Alice", Role: "CEO", Level: "CEO", Provider: "claude", Model: "sonnet", Config: "{}"}
+	alice := &repository.Agent{Name: "Alice", Role: "CEO", Level: "CEO", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
 	s, _ := newResolveAgentTestServer(t, alice)
 
 	sess := &Session{AgentID: alice.ID}
@@ -90,8 +90,8 @@ func TestResolveAgentID_InvalidIDReturnsNotFound(t *testing.T) {
 // unchanged by the fix: passing an agent_name that matches exactly one agent
 // must still resolve to that agent's ID.
 func TestResolveAgentID_ValidNameResolves(t *testing.T) {
-	alice := &repository.Agent{Name: "Alice", Role: "CEO", Level: "CEO", Provider: "claude", Model: "sonnet", Config: "{}"}
-	bob := &repository.Agent{Name: "Bob", Role: "SWE", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"}
+	alice := &repository.Agent{Name: "Alice", Role: "CEO", Level: "CEO", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
+	bob := &repository.Agent{Name: "Bob", Role: "SWE", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
 	s, _ := newResolveAgentTestServer(t, alice, bob)
 
 	sess := &Session{AgentID: alice.ID}
@@ -103,8 +103,8 @@ func TestResolveAgentID_ValidNameResolves(t *testing.T) {
 // TestResolveAgentID_IDPreferredOverName verifies that when both agent_id and
 // agent_name are supplied, agent_id wins (and is still validated for existence).
 func TestResolveAgentID_IDPreferredOverName(t *testing.T) {
-	alice := &repository.Agent{Name: "Alice", Role: "CEO", Level: "CEO", Provider: "claude", Model: "sonnet", Config: "{}"}
-	bob := &repository.Agent{Name: "Bob", Role: "SWE", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"}
+	alice := &repository.Agent{Name: "Alice", Role: "CEO", Level: "CEO", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
+	bob := &repository.Agent{Name: "Bob", Role: "SWE", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
 	s, _ := newResolveAgentTestServer(t, alice, bob)
 
 	sess := &Session{AgentID: alice.ID}

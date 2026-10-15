@@ -34,7 +34,7 @@ export function currentI18nLocale(): AppLanguage {
 
 export const useSettingsStore = defineStore('settings', () => {
   const streamOutput = ref(true)
-  const agentBackend = ref<AgentBackend>('claude_sdk')
+  const agentBackend = ref<AgentBackend>('langchain')
   const langChainPartner = ref<LangChainPartner>('anthropic')
   const loaded = ref(false)
   const language = ref<AppLanguage>(initialLanguage())
@@ -51,7 +51,7 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       const s = await getAISettings()
       streamOutput.value = s.stream_output
-      agentBackend.value = s.agent_backend ?? 'claude_sdk'
+      agentBackend.value = s.agent_backend ?? 'langchain'
       langChainPartner.value = s.langchain_partner ?? 'anthropic'
       loaded.value = true
     } catch {

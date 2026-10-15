@@ -34,6 +34,7 @@ var migrations = []Migration{
 	{Version: 18, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
 	{Version: 19, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 	{Version: 20, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
+	{Version: 21, SQL: ddlCorpV19},                   // DSN_45: retire claude_sdk / claude / claude-api
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -63,6 +64,7 @@ var corpMigrations = []Migration{
 	{Version: 17, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
 	{Version: 18, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 	{Version: 19, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
+	{Version: 20, SQL: ddlCorpV19},                   // DSN_45: retire claude_sdk / claude / claude-api
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -935,6 +937,26 @@ ALTER TABLE decision_records ADD COLUMN engine TEXT NOT NULL DEFAULT '';
 ALTER TABLE decision_records ADD COLUMN engine_probability REAL NOT NULL DEFAULT 0;
 ALTER TABLE decision_records ADD COLUMN engine_mode TEXT NOT NULL DEFAULT '';
 ALTER TABLE decision_records ADD COLUMN engine_latency_ms INTEGER NOT NULL DEFAULT 0;
+`
+
+// ddlCorpV19 retires the Claude Agent SDK (DSN_45). Corpit now runs only on
+// projanvil's langchain-golang engine, so every stored reference to the old
+// engines is repointed at startup-upgrade time:
+//
+//   - scheduler_configs.agent_backend 'claude_sdk' → 'langchain'. The column
+//     DEFAULT stays 'claude_sdk' for databases created before this migration
+//     (SQLite bakes the default into the CREATE TABLE), which is why the row
+//     UPDATE is required rather than relying on the default alone.
+//   - agents.provider 'claude' (SDK subprocess) and 'claude-api' (direct
+//     Anthropic HTTP) → 'langchain'. Agents keep whatever partner their
+//     config JSON already declares; a missing "partner" is repaired by
+//     engine.healClaudeProviderConfigs, which also re-types the stored
+//     credential rows.
+//
+// Idempotent: both UPDATEs are no-ops once no matching rows remain.
+const ddlCorpV19 = `
+UPDATE scheduler_configs SET agent_backend = 'langchain' WHERE agent_backend = 'claude_sdk';
+UPDATE agents SET provider = 'langchain' WHERE provider IN ('claude', 'claude-api');
 `
 
 // ddlMemoriesFTSTrigramRebuild rebuilds the memories_fts virtual table with

@@ -98,8 +98,8 @@ function onProviderConfigChange(configId: string) {
 
 function providerLabel(t: string): string {
   const labels: Record<string, string> = {
-    openai: 'OpenAI', 'claude-api': 'Claude API', claude: 'Claude (Local)',
-    gemini: 'Google Gemini', ollama: 'Ollama', langchain: 'LangChain',
+    openai: 'OpenAI', langchain: 'LangChain',
+    gemini: 'Google Gemini', ollama: 'Ollama',
   }
   return labels[t] ?? t
 }
@@ -257,8 +257,8 @@ const newAgent = ref({
   deptId: '',
   persona: '',
   temperament: 'balanced' as Temperament,
-  provider: 'claude',
-  model: 'claude-sonnet-4-20250514',
+  provider: 'langchain',
+  model: 'claude-sonnet-4-5',
   // Selected provider config id (the agent inherits provider/model/partner
   // from the chosen config instance — see DSN_25 / provider-binding refactor).
   providerConfigId: '' as string,
@@ -338,7 +338,7 @@ function isTemplateDisabled(tmpl: RoleTemplate): boolean {
 }
 
 function openCreateModalFresh() {
-  newAgent.value = { name: '', templateName: '', role: '', level: 'IC', deptId: '', persona: '', temperament: 'balanced', provider: 'claude', model: 'claude-sonnet-4-20250514', providerConfigId: '', partner: '', toolMode: 'restricted', disabledBuiltinTools: [] }
+  newAgent.value = { name: '', templateName: '', role: '', level: 'IC', deptId: '', persona: '', temperament: 'balanced', provider: 'langchain', model: 'claude-sonnet-4-5', providerConfigId: '', partner: '', toolMode: 'restricted', disabledBuiltinTools: [] }
   openCreateModal()
 }
 
@@ -393,8 +393,8 @@ async function handleCreate() {
       role: newAgent.value.role.trim(),
       level: newAgent.value.level,
       dept_id: newAgent.value.deptId,
-      provider: newAgent.value.provider || 'claude',
-      model: newAgent.value.model || 'claude-sonnet-4-20250514',
+      provider: newAgent.value.provider || 'langchain',
+      model: newAgent.value.model || 'claude-sonnet-4-5',
       partner: newAgent.value.provider === 'langchain' && newAgent.value.partner
         ? newAgent.value.partner
         : undefined,
@@ -587,7 +587,7 @@ watch(activeSettingsTab, (tab) => {
               </div>
               <div>
                 <span class="text-base-content/40 text-xs">模型</span>
-                <div class="font-medium font-mono text-xs mt-0.5">{{ provider || 'claude' }} / {{ model || 'default' }}</div>
+                <div class="font-medium font-mono text-xs mt-0.5">{{ provider || 'langchain' }} / {{ model || 'default' }}</div>
               </div>
               <div>
                 <span class="text-base-content/40 text-xs">最大回合数</span>

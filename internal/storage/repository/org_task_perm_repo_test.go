@@ -28,7 +28,7 @@ func setupOrgFixtures(t *testing.T) (*storage.DB, *repository.Corp, *repository.
 
 	ag := &repository.Agent{
 		CorpID: corp.ID, DeptID: dept.ID, Name: "Alice", Role: "SWE",
-		Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}", Status: "idle",
+		Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}", Status: "idle",
 	}
 	require.NoError(t, agentRepo.Create(ctx, ag))
 	return db, corp, ag
@@ -301,7 +301,7 @@ func TestAgentRepo_Update(t *testing.T) {
 
 	ag := &repository.Agent{
 		CorpID: corp.ID, DeptID: dept.ID, Name: "Alice", Role: "SWE",
-		Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}", Status: "idle",
+		Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}", Status: "idle",
 	}
 	require.NoError(t, agentRepo.Create(ctx, ag))
 
@@ -329,7 +329,7 @@ func TestAgentRepo_FindByName(t *testing.T) {
 
 	ag := &repository.Agent{
 		CorpID: corp.ID, DeptID: dept.ID, Name: "Alice", Role: "SWE",
-		Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}", Status: "idle",
+		Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}", Status: "idle",
 	}
 	require.NoError(t, agentRepo.Create(ctx, ag))
 
@@ -352,14 +352,14 @@ func TestAgentRepo_ListSubordinates(t *testing.T) {
 
 	boss := &repository.Agent{
 		CorpID: corp.ID, DeptID: dept.ID, Name: "Boss", Role: "CTO",
-		Level: "VP", Provider: "claude", Model: "sonnet", Config: "{}", Status: "idle",
+		Level: "VP", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}", Status: "idle",
 	}
 	require.NoError(t, agentRepo.Create(ctx, boss))
 
 	for _, name := range []string{"Alice", "Bob"} {
 		require.NoError(t, agentRepo.Create(ctx, &repository.Agent{
 			CorpID: corp.ID, DeptID: dept.ID, Name: name, Role: "SWE",
-			Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}",
+			Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 			Status: "idle", ReportsTo: boss.ID,
 		}))
 	}

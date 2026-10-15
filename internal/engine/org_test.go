@@ -36,7 +36,7 @@ func TestOrgManager_HireAgent(t *testing.T) {
 		Name:     "Alice",
 		Role:     "SWE",
 		Level:    "IC",
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "sonnet",
 	})
 	require.NoError(t, err)
@@ -61,7 +61,7 @@ func TestOrgManager_HireAgent_WithDept(t *testing.T) {
 		Role:     "SWE",
 		Level:    "IC",
 		DeptName: "Engineering",
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "sonnet",
 	})
 	require.NoError(t, err)
@@ -80,24 +80,24 @@ func TestOrgManager_FireAgent_ReassignsSubordinates(t *testing.T) {
 
 	// Create hierarchy: CEO -> VP -> IC1, IC2
 	ceo, err := mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "CEO", Role: "CEO", Level: "CEO", Provider: "claude", Model: "sonnet",
+		Name: "CEO", Role: "CEO", Level: "CEO", Provider: "langchain", Model: "claude-sonnet-4-5",
 	})
 	require.NoError(t, err)
 
 	vp, err := mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "VP", Role: "VP", Level: "VP", Provider: "claude", Model: "sonnet",
+		Name: "VP", Role: "VP", Level: "VP", Provider: "langchain", Model: "claude-sonnet-4-5",
 		ReportsTo: ceo.ID,
 	})
 	require.NoError(t, err)
 
 	ic1, err := mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "IC1", Role: "SWE", Level: "IC", Provider: "claude", Model: "sonnet",
+		Name: "IC1", Role: "SWE", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5",
 		ReportsTo: vp.ID,
 	})
 	require.NoError(t, err)
 
 	ic2, err := mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "IC2", Role: "SWE", Level: "IC", Provider: "claude", Model: "sonnet",
+		Name: "IC2", Role: "SWE", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5",
 		ReportsTo: vp.ID,
 	})
 	require.NoError(t, err)
@@ -127,7 +127,7 @@ func TestOrgManager_PromoteAgent(t *testing.T) {
 	})
 
 	ag, err := mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "Alice", Role: "SWE", Level: "IC", Provider: "claude", Model: "sonnet",
+		Name: "Alice", Role: "SWE", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5",
 	})
 	require.NoError(t, err)
 
@@ -158,7 +158,7 @@ func TestOrgManager_ReassignAgent(t *testing.T) {
 
 	ag, err := mgr.HireAgent(ctx, engine.HireRequest{
 		Name: "Alice", Role: "SWE", Level: "IC", DeptID: dept1.ID,
-		Provider: "claude", Model: "sonnet",
+		Provider: "langchain", Model: "claude-sonnet-4-5",
 	})
 	require.NoError(t, err)
 
@@ -177,18 +177,18 @@ func TestOrgManager_BuildOrgTree(t *testing.T) {
 	ctx := context.Background()
 
 	ceo, err := mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "CEO", Role: "CEO", Level: "CEO", Provider: "claude", Model: "sonnet",
+		Name: "CEO", Role: "CEO", Level: "CEO", Provider: "langchain", Model: "claude-sonnet-4-5",
 	})
 	require.NoError(t, err)
 
 	_, err = mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "VP1", Role: "VP Engineering", Level: "VP", Provider: "claude", Model: "sonnet",
+		Name: "VP1", Role: "VP Engineering", Level: "VP", Provider: "langchain", Model: "claude-sonnet-4-5",
 		ReportsTo: ceo.ID,
 	})
 	require.NoError(t, err)
 
 	_, err = mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "VP2", Role: "VP Sales", Level: "VP", Provider: "claude", Model: "sonnet",
+		Name: "VP2", Role: "VP Sales", Level: "VP", Provider: "langchain", Model: "claude-sonnet-4-5",
 		ReportsTo: ceo.ID,
 	})
 	require.NoError(t, err)
@@ -211,18 +211,18 @@ func TestOrgManager_GetReportingChain(t *testing.T) {
 	ctx := context.Background()
 
 	ceo, err := mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "CEO", Role: "CEO", Level: "CEO", Provider: "claude", Model: "sonnet",
+		Name: "CEO", Role: "CEO", Level: "CEO", Provider: "langchain", Model: "claude-sonnet-4-5",
 	})
 	require.NoError(t, err)
 
 	vp, err := mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "VP", Role: "VP", Level: "VP", Provider: "claude", Model: "sonnet",
+		Name: "VP", Role: "VP", Level: "VP", Provider: "langchain", Model: "claude-sonnet-4-5",
 		ReportsTo: ceo.ID,
 	})
 	require.NoError(t, err)
 
 	ic, err := mgr.HireAgent(ctx, engine.HireRequest{
-		Name: "IC", Role: "SWE", Level: "IC", Provider: "claude", Model: "sonnet",
+		Name: "IC", Role: "SWE", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5",
 		ReportsTo: vp.ID,
 	})
 	require.NoError(t, err)
@@ -247,7 +247,7 @@ func TestOrgManager_CreateDeptAndSetHead(t *testing.T) {
 
 	ag, err := mgr.HireAgent(ctx, engine.HireRequest{
 		Name: "Alice", Role: "Tech Lead", Level: "Manager",
-		DeptID: dept.ID, Provider: "claude", Model: "sonnet",
+		DeptID: dept.ID, Provider: "langchain", Model: "claude-sonnet-4-5",
 	})
 	require.NoError(t, err)
 

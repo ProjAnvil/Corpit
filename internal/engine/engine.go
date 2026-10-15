@@ -395,6 +395,10 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 		e.roomRepo, e.messageRepo, e.agentRepo, e.EventBus, e.corpID,
 	)
 
+	// DSN_45: repair stored Claude-era settings before any agent boots, so a
+	// corp created by an older binary keeps running on langchain.
+	e.healClaudeEraConfigs(ctx)
+
 	// Initialize auto group-chat infrastructure
 	// DSN_41: the social graph runs on the embedded Vectra engine. The
 	// corpName set above scopes the snapshot file; the frozen legacy table
@@ -532,10 +536,12 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		Aliases:      agentCfg.Aliases,
 	}
 
-	// Build system prompt
+	// Build system prompt. DSN_45: no WithToolPrefix — the "mcp__<server>__"
+	// namespace was a Claude Agent SDK convention. langchain-golang exposes
+	// corp tools under their registered names, so telling the model to
+	// expect a prefix pointed it at tool names that do not exist.
 	builder := agent.NewPromptBuilder(profile).
-		WithCorp(e.corpName, e.corpMission).
-		WithToolPrefix(fmt.Sprintf("mcp__%s__", provider.MCPServerKey))
+		WithCorp(e.corpName, e.corpMission)
 
 	// Inject colleagues list into system prompt (Layer 2)
 	allAgents, err := e.OrgManager.ListAgents(ctx)
@@ -1714,6 +1720,8 @@ func (e *Engine) newSocialGraphDeps() SocialGraphDeps {
 	}
 	deps := SocialGraphDeps{
 		CorpName: e.corpName,
+		CorpID:   e.corpID,
+		EventBus: e.EventBus,
 		Cfg:      cfg,
 		AgentInfo: func(id string) (name, role string, ok bool) {
 			if e.agentRepo == nil {
@@ -2342,7 +2350,7 @@ func (e *Engine) ResumeConversation(roomID string) {
 // AgentBackend / LangChainPartner are the corp-level defaults used when an
 // agent boots without an explicit provider (see backend_resolve.go). Empty
 // strings on input mean "keep the current value"; reads always return the
-// effective value (compiled-in defaults claude_sdk / anthropic when unset).
+// effective value (compiled-in defaults langchain / anthropic when unset).
 type AISettings struct {
 	StreamOutput     bool   `json:"stream_output"`
 	AgentBackend     string `json:"agent_backend"`
@@ -2353,7 +2361,7 @@ type AISettings struct {
 func (e *Engine) GetAISettings(ctx context.Context) AISettings {
 	s := AISettings{
 		StreamOutput:     true,
-		AgentBackend:     string(provider.BackendClaudeSDK),
+		AgentBackend:     string(provider.BackendLangChain),
 		LangChainPartner: provider.PartnerAnthropic,
 	}
 	if e.schedulerConfigRepo == nil || e.corpID == "" {

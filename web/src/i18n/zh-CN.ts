@@ -306,7 +306,7 @@ export default {
   },
   mcp: {
     assembly: {
-      subtitle: '将 MCP 服务装配给 Agent（仅 Claude 引擎）',
+      subtitle: '将 MCP 服务装配给 Agent（仅 LangChain 引擎）',
       allowAllLabel: '允许使用全部 MCP 服务',
       allowAllHintOn: '可使用全部已启用的 MCP 服务（当前 {n} 个）',
       allowAllHintOff: '仅使用下方已装配的 {n} 个服务',
@@ -318,7 +318,7 @@ export default {
       emptyInstalledNoServices: '还没有 MCP 服务，先创建一个',
       createFirst: '新建服务',
       detach: '卸下',
-      providerBanner: 'MCP 装配目前仅对 Claude 引擎的 Agent 生效，{name} 使用 {provider} 引擎',
+      providerBanner: 'MCP 装配目前仅对 LangChain 引擎的 Agent 生效，{name} 使用 {provider} 引擎',
       providerLock: '该 Agent 引擎不支持 MCP',
       attachLockedByAllowAll: '已允许使用全部，无需逐个装配',
     },

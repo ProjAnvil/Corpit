@@ -11,12 +11,15 @@ type AgentBackend string
 
 // Supported agent backends.
 const (
-	// BackendClaudeSDK runs agents through the Claude Agent SDK subprocess
-	// engine (registry provider "claude"). Requires the claude CLI on the host.
-	BackendClaudeSDK AgentBackend = "claude_sdk"
 	// BackendLangChain runs agents through the in-process langchain-golang
 	// engine (registry provider "langchain") against a configurable partner
 	// (anthropic / openai / ollama).
+	//
+	// It is the only backend: the Claude Agent SDK subprocess engine was
+	// removed (DSN_45) so Corpit runs exclusively on projanvil's own
+	// langchain-golang stack. The AgentBackend indirection is kept because it
+	// is a persisted, user-facing setting — a second backend can be added
+	// without another migration.
 	BackendLangChain AgentBackend = "langchain"
 )
 
@@ -37,12 +40,6 @@ type BackendInfo struct {
 func ListBackends() []BackendInfo {
 	return []BackendInfo{
 		{
-			ID:          BackendClaudeSDK,
-			DisplayName: "Claude Agent SDK",
-			Description: "Runs agents through the Claude Agent SDK subprocess engine; requires the claude CLI on the host.",
-			RequiresCLI: true,
-		},
-		{
 			ID:          BackendLangChain,
 			DisplayName: "LangChain",
 			Description: "Runs agents through the in-process langchain-golang engine against a configurable partner API.",
@@ -57,8 +54,6 @@ func ListBackends() []BackendInfo {
 // unknown backends.
 func MapBackendToProvider(b AgentBackend) (string, error) {
 	switch b {
-	case BackendClaudeSDK:
-		return "claude", nil
 	case BackendLangChain:
 		return "langchain", nil
 	default:
@@ -67,12 +62,10 @@ func MapBackendToProvider(b AgentBackend) (string, error) {
 }
 
 // ProviderBackend is the reverse of MapBackendToProvider: it maps a registry
-// provider name back to its agent backend. Direct-API providers (claude-api,
-// openai, gemini, ollama) are not agent backends and return ("", false).
+// provider name back to its agent backend. Direct-API providers (openai,
+// gemini, ollama) are not agent backends and return ("", false).
 func ProviderBackend(providerName string) (AgentBackend, bool) {
 	switch providerName {
-	case "claude":
-		return BackendClaudeSDK, true
 	case "langchain":
 		return BackendLangChain, true
 	default:
@@ -82,7 +75,7 @@ func ProviderBackend(providerName string) (AgentBackend, bool) {
 
 // IsValidBackend reports whether s is a supported agent backend ID.
 func IsValidBackend(s string) bool {
-	return AgentBackend(s) == BackendClaudeSDK || AgentBackend(s) == BackendLangChain
+	return AgentBackend(s) == BackendLangChain
 }
 
 // IsValidPartner reports whether s is a supported langchain partner ID.

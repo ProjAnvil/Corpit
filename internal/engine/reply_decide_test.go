@@ -246,50 +246,6 @@ func setupDecideAutoChat(t *testing.T, providerName string, prov provider.AIProv
 // is made (the answer path — its prompt is the reply prompt, NOT the monologue
 // prompt) and the agent's autonomous [PASS] is honored as silence +
 // EventAgentPassed.
-func TestAutoChat_Consider_ClaudeSDK_AutonomousDecide(t *testing.T) {
-	prov := &recordingMockProvider{response: "[PASS]"}
-	f := setupDecideAutoChat(t, "claude", prov)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.coordinator.Start(ctx)
-	defer f.coordinator.Stop()
-
-	passedCh := make(chan engine.Event, 4)
-	f.eventBus.Subscribe(engine.EventAgentPassed, func(e engine.Event) { passedCh <- e })
-
-	f.sched.Start(ctx)
-	defer f.sched.Stop()
-
-	_, err := f.chatMgr.SendMessage(ctx, f.roomID, "human", "let's talk about golang", repository.MessageTypeText)
-	require.NoError(t, err)
-
-	select {
-	case <-passedCh:
-		// expected: the agent autonomously passed inside the answer call
-	case <-time.After(5 * time.Second):
-		t.Fatal("expected EventAgentPassed from autonomous [PASS]")
-	}
-
-	prompts := prov.Prompts()
-	require.Len(t, prompts, 1, "claude_sdk must make exactly one LLM call (the answer); a monologue call would be a second one")
-	assert.Contains(t, prompts[0], "Recent conversation:", "the single call must be the reply-generation prompt")
-	assert.NotContains(t, prompts[0], "内心独白", "the monologue prompt must never be built for claude_sdk")
-
-	// [PASS] honored as silence: no agent message posted (the room only holds
-	// the system creation notice and the human trigger).
-	msgs, err := f.chatMgr.GetMessages(ctx, f.roomID, 50)
-	require.NoError(t, err)
-	for _, m := range msgs {
-		assert.Contains(t, []string{"human", "system"}, m.SenderID, "no agent message should be posted after [PASS]")
-		assert.NotContains(t, m.Content, "[PASS]", "the [PASS] token must never be persisted")
-	}
-}
-
-// TestAutoChat_Consider_DirectAPI_LegacyMonologue proves direct-API providers
-// keep the legacy InnerMonologue path on CONSIDER: the single provider call
-// carries the monologue prompt, and a REPLY verdict's drafted content is
-// posted verbatim (no separate answer call).
 func TestAutoChat_Consider_DirectAPI_LegacyMonologue(t *testing.T) {
 	prov := &recordingMockProvider{
 		response: `{"thinking":"与 golang 相关","action":"REPLY","reason":"专业匹配","content":"monologue drafted reply"}`,

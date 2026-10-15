@@ -2,7 +2,6 @@ package engine_test
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/engine"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/projanvil/langchain-golang/core/lcerrors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -126,7 +126,9 @@ func TestEventDrivenScheduler_InvokeAgent_FailurePublishesAgentFailed(t *testing
 
 	// Register an agent whose provider always 429s.
 	agDB := createTestAgent(t, db, corp.ID, "Alice", "CTO", "VP")
-	prov := &failProvider{err: errors.New("Claude Code returned an error result: success")}
+	// DSN_45: the Claude error-result string no longer classifies. The engine
+	// reports rate limiting through langchain's typed ProviderError.
+	prov := &failProvider{err: lcerrors.NewProviderError("anthropic", "/v1/messages", 429, "rate limited", 0)}
 	rt := agent.NewRuntime(agent.Profile{
 		ID:    agDB.ID,
 		Name:  "Alice",
@@ -167,7 +169,7 @@ func TestEventDrivenScheduler_InvokeAgent_FailurePublishesAgentFailed(t *testing
 	data, ok := failedEv.Data.(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "rate_limited", data["category"],
-		"Claude success-subtype error must classify as rate_limited")
+		"typed 429 ProviderError must classify as rate_limited")
 	assert.Equal(t, true, data["retryable"])
 	assert.NotEmpty(t, data["message_id"], "message_id must be present for frontend correlation")
 }

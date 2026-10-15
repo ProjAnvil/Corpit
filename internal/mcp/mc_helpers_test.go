@@ -116,7 +116,7 @@ func mcPersistAgent(t *testing.T, env *mcTestEnv, agentRepo *repository.AgentRep
 		Name:     name,
 		Role:     role,
 		Level:    level,
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "sonnet",
 		Config:   "{}",
 	}

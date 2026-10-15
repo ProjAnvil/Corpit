@@ -68,7 +68,7 @@ func TestAgentRepo_CRUD(t *testing.T) {
 		Name:     "Alice",
 		Role:     "CTO",
 		Level:    "VP",
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "sonnet",
 		Config:   "{}",
 		Status:   "idle",

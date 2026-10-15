@@ -21,7 +21,7 @@ func taskEnvFixture(t *testing.T) (*testEnv, *repository.Agent, string, *reposit
 
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), Name: "Dev", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "m", Status: "idle",
+		Provider: "langchain", Model: "m", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "task-room", "for task", ag.ID)

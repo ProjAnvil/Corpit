@@ -50,7 +50,7 @@ func buildFullAgentPrompt(t *testing.T, env *TestEnv, agentName string) string {
 		Role:       "Senior Engineer",
 		Department: "Engineering",
 		Level:      agent.LevelIC,
-		Provider:   "claude",
+		Provider:   "langchain",
 	}
 
 	return agent.NewPromptBuilder(profile).
@@ -227,7 +227,7 @@ func TestAgent_BobHasLessSkills(t *testing.T) {
 		Role:       "Junior Engineer",
 		Department: "Engineering",
 		Level:      agent.LevelIC,
-		Provider:   "claude",
+		Provider:   "langchain",
 	}
 
 	systemPrompt := agent.NewPromptBuilder(profile).

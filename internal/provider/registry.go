@@ -25,8 +25,9 @@ func NewRegistry(configRepo *repository.ProviderConfigRepo) *Registry {
 		factories:  make(map[string]ProviderFactory),
 		configRepo: configRepo,
 	}
-	r.Register("claude", NewClaudeProvider)
-	r.Register("claude-api", NewClaudeAPIProvider)
+	// DSN_45: "claude" (Agent SDK subprocess) and "claude-api" (direct
+	// Anthropic HTTP) are gone. Anthropic models are reached through the
+	// langchain provider with partner=anthropic instead.
 	r.Register("openai", NewOpenAIProvider)
 	r.Register("gemini", NewGeminiProvider)
 	r.Register("ollama", NewOllamaProvider)

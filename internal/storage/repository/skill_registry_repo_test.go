@@ -27,7 +27,7 @@ func setupSkillRepoTest(t *testing.T) (*repository.SkillRegistryRepo, *repositor
 		Name:     "Alice",
 		Role:     "Engineer",
 		Level:    "IC",
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "sonnet",
 		Config:   "{}",
 	}
@@ -245,7 +245,7 @@ func TestSkillRegistryRepo_IsGranted_RoleDefault(t *testing.T) {
 	// IC agent.
 	icAgent := &repository.Agent{
 		CorpID: corp.ID, Name: "IC-Alice", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(ctx, icAgent))
 
@@ -269,7 +269,7 @@ func TestSkillRegistryRepo_IsGranted_RoleDefault(t *testing.T) {
 	// VP agent is NOT granted (only IC role default set).
 	vpAgent := &repository.Agent{
 		CorpID: corp.ID, Name: "VP-Bob", Role: "VP", Level: "VP",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(ctx, vpAgent))
 	granted, err = repo.IsGranted(ctx, vpAgent.ID, "role-test")
@@ -306,7 +306,7 @@ func TestSkillRegistryRepo_ListGranted(t *testing.T) {
 	agentRepo := repository.NewAgentRepo(db.DB)
 	ag := &repository.Agent{
 		CorpID: corp.ID, Name: "ListAgent", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(ctx, ag))
 
@@ -440,12 +440,12 @@ func TestSkillRegistryRepo_DeleteGrantsByAgentAndGrantedBy(t *testing.T) {
 	agentRepo := repository.NewAgentRepo(db.DB)
 	alice := &repository.Agent{
 		CorpID: corp.ID, Name: "Alice", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(ctx, alice))
 	bob := &repository.Agent{
 		CorpID: corp.ID, Name: "Bob", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(ctx, bob))
 
@@ -607,7 +607,7 @@ func TestSkillRegistryRepo_CountGrantsByAgentIDs(t *testing.T) {
 	ctx := context.Background()
 
 	agentRepo := repository.NewAgentRepo(repo.DB())
-	other := &repository.Agent{CorpID: corp.ID, Name: "Bob", Role: "Engineer", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"}
+	other := &repository.Agent{CorpID: corp.ID, Name: "Bob", Role: "Engineer", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"}
 	require.NoError(t, agentRepo.Create(ctx, other))
 
 	s1 := insertSkillForTest(t, repo, corp.ID, "s1", "bundled")

@@ -76,7 +76,7 @@ func newClaudeBootAgentRecord(permissionMode string) *repository.Agent {
 		ID:       "agent-claude-test",
 		CorpID:   "corp-test",
 		Name:     "ClaudeAgent",
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "claude-sonnet-4-5",
 		Config:   string(raw),
 	}
@@ -115,7 +115,7 @@ func TestBootAgent_PassesResolvedPermissionModeToProvider(t *testing.T) {
 			// can inspect the exact opts bootAgent constructs. The registry
 			// keeps a real configRepo so resolveProviderCredentials can read
 			// the (empty) provider_configs table without erroring.
-			reg, cap := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(eng.GlobalDB))
+			reg, cap := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(eng.GlobalDB))
 			eng.ProviderRegistry = reg
 
 			rec := newClaudeBootAgentRecord(tc.dbMode)
@@ -146,7 +146,7 @@ func TestBootAgent_EnableSandboxEnforcementFalse_DoesNotWireEnforcer(t *testing.
 	assert.False(t, eng.EnableSandboxEnforcement,
 		"zero value must be false — this is the footgun Bug B fixed at the cmd call site")
 
-	reg, cap := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(eng.GlobalDB))
+	reg, cap := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(eng.GlobalDB))
 	eng.ProviderRegistry = reg
 
 	rec := newClaudeBootAgentRecord(config.PermissionModeOpen)
@@ -178,7 +178,7 @@ func TestBootAgent_EnableSandboxEnforcementTrue_FlagsHonored(t *testing.T) {
 	// reaching the if-condition rather than being dead).
 	eng.EnableSandboxEnforcement = true
 
-	reg, cap := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(eng.GlobalDB))
+	reg, cap := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(eng.GlobalDB))
 	eng.ProviderRegistry = reg
 
 	rec := newClaudeBootAgentRecord(config.PermissionModeOpen)

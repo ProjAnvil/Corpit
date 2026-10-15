@@ -23,11 +23,14 @@ func TestResolveBackendForAgent_ExplicitProviderWins(t *testing.T) {
 		wantPartner  string
 	}{
 		{
-			name:         "claude ignores corp defaults and partner",
+			// DSN_45: a stale stored "claude" provider is repointed by
+			// ddlCorpV19; if one still reaches here it falls back to
+			// langchain rather than an unregistered provider name.
+			name:         "stale claude provider falls back to langchain",
 			provider:     "claude",
 			configJSON:   `{"partner":"openai"}`,
-			wantProvider: "claude",
-			wantPartner:  "",
+			wantProvider: "langchain",
+			wantPartner:  "openai",
 		},
 		{
 			name:         "langchain reads partner from config JSON",
@@ -37,31 +40,33 @@ func TestResolveBackendForAgent_ExplicitProviderWins(t *testing.T) {
 			wantPartner:  "openai",
 		},
 		{
-			name:         "langchain with missing partner key resolves empty partner",
+			// Empty partner no longer dead-ends the boot: it defaults to
+			// anthropic so Claude-era agents keep running (DSN_45).
+			name:         "langchain with missing partner key defaults to anthropic",
 			provider:     "langchain",
 			configJSON:   `{}`,
 			wantProvider: "langchain",
-			wantPartner:  "",
+			wantPartner:  "anthropic",
 		},
 		{
-			name:         "langchain with empty config resolves empty partner",
+			name:         "langchain with empty config defaults to anthropic",
 			provider:     "langchain",
 			configJSON:   "",
 			wantProvider: "langchain",
-			wantPartner:  "",
+			wantPartner:  "anthropic",
 		},
 		{
-			name:         "langchain with malformed config resolves empty partner",
+			name:         "langchain with malformed config defaults to anthropic",
 			provider:     "langchain",
 			configJSON:   `{invalid`,
 			wantProvider: "langchain",
-			wantPartner:  "",
+			wantPartner:  "anthropic",
 		},
 		{
 			name:         "direct-API provider passes through with empty partner",
-			provider:     "claude-api",
+			provider:     "openai",
 			configJSON:   `{"partner":"anthropic"}`,
-			wantProvider: "claude-api",
+			wantProvider: "openai",
 			wantPartner:  "",
 		},
 		{
@@ -95,11 +100,13 @@ func TestResolveBackendForAgent_EmptyProviderUsesCorpDefault(t *testing.T) {
 		wantPartner  string
 	}{
 		{
-			name:         "claude_sdk default maps to claude with empty partner",
+			// DSN_45: claude_sdk is retired. A stale stored value must still
+			// boot on langchain rather than dead-end on an unknown provider.
+			name:         "stale claude_sdk default maps to langchain",
 			corpBackend:  "claude_sdk",
 			corpPartner:  "anthropic",
-			wantProvider: "claude",
-			wantPartner:  "",
+			wantProvider: "langchain",
+			wantPartner:  "anthropic",
 		},
 		{
 			name:         "langchain default uses corp langchain partner",
@@ -116,18 +123,18 @@ func TestResolveBackendForAgent_EmptyProviderUsesCorpDefault(t *testing.T) {
 			wantPartner:  "ollama",
 		},
 		{
-			name:         "empty corp default falls back to claude",
+			name:         "empty corp default falls back to langchain",
 			corpBackend:  "",
 			corpPartner:  "anthropic",
-			wantProvider: "claude",
-			wantPartner:  "",
+			wantProvider: "langchain",
+			wantPartner:  "anthropic",
 		},
 		{
-			name:         "invalid corp default falls back to claude_sdk without erroring",
+			name:         "invalid corp default falls back to langchain without erroring",
 			corpBackend:  "bogus",
 			corpPartner:  "openai",
-			wantProvider: "claude",
-			wantPartner:  "",
+			wantProvider: "langchain",
+			wantPartner:  "openai",
 		},
 	}
 

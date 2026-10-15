@@ -67,7 +67,7 @@ func TestCcStartedEngine_SchedulerWiring(t *testing.T) {
 func TestCcStartWithCorpID_SyncRoleTemplatesWarn(t *testing.T) {
 	db := ccOpenDB(t)
 	eng := ccNewEngineOn(t, db)
-	reg, _ := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(db.DB))
+	reg, _ := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(db.DB))
 	eng.ProviderRegistry = reg
 	corp, err := eng.CorpManager.CreateCorp(ctx7(), "TplWarn", "m")
 	require.NoError(t, err)
@@ -80,7 +80,7 @@ func TestCcStartWithCorpID_SyncRoleTemplatesWarn(t *testing.T) {
 
 func TestCcBootAgent_SandboxInitWarn(t *testing.T) {
 	eng, _, _ := ccReadyEngine(t)
-	reg, _ := newCapturingRegistry(t, "claude", repository.NewProviderConfigRepo(eng.GlobalDB))
+	reg, _ := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(eng.GlobalDB))
 	eng.ProviderRegistry = reg
 
 	brokenDB := ccOpenDB(t)

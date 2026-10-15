@@ -55,7 +55,7 @@ func setupOnboardingTest(t *testing.T) (
 	} {
 		ag := &repository.Agent{
 			CorpID: corp.ID, Name: info.name, Role: info.role,
-			Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}",
+			Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 		}
 		require.NoError(t, agentRepo.Create(context.Background(), ag))
 		rt := agent.NewRuntime(agent.Profile{

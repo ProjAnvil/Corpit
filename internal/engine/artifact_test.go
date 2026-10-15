@@ -43,7 +43,7 @@ func TestArtifactVersioning(t *testing.T) {
 	ag := &repository.Agent{
 		CorpID: eng.CorpID(), DeptID: dept.ID,
 		Name: "Alice", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, eng.OrgManager.CreateAgent(ctx, ag))
 
@@ -83,14 +83,14 @@ func TestArtifactReview(t *testing.T) {
 	author := &repository.Agent{
 		CorpID: eng.CorpID(), DeptID: dept.ID,
 		Name: "Bob", Role: "Dev", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, eng.OrgManager.CreateAgent(ctx, author))
 
 	reviewer := &repository.Agent{
 		CorpID: eng.CorpID(), DeptID: dept.ID,
 		Name: "Carol", Role: "Lead", Level: "Manager",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, eng.OrgManager.CreateAgent(ctx, reviewer))
 

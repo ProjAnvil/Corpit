@@ -26,7 +26,7 @@ func createTestAgentWithConfig(t *testing.T, db *storage.DB, corpID, name, role,
 		Name:     name,
 		Role:     role,
 		Level:    level,
-		Provider: "claude",
+		Provider: "langchain",
 		Model:    "sonnet",
 		Config:   string(raw),
 	}

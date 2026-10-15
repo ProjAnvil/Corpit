@@ -11,19 +11,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRegistry_CreateClaude(t *testing.T) {
+// DSN_45: claude / claude-api are no longer registered; langchain is the
+// engine every agent runs on.
+func TestRegistry_CreateLangChain(t *testing.T) {
 	registry := provider.NewRegistry(nil)
-	assert.True(t, registry.Has("claude"))
+	assert.False(t, registry.Has("claude"))
+	assert.False(t, registry.Has("claude-api"))
+	assert.True(t, registry.Has("langchain"))
 	assert.True(t, registry.Has("openai"))
 	assert.True(t, registry.Has("ollama"))
 
-	p, err := registry.Create("claude", nil, &provider.QueryOptions{
+	p, err := registry.Create("langchain", nil, &provider.QueryOptions{
 		SystemPrompt: "test",
-		Model:        "sonnet",
+		Model:        "claude-sonnet-4-5",
 		MaxTurns:     5,
+		Partner:      provider.PartnerAnthropic,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "claude", p.Name())
+	assert.Equal(t, "langchain", p.Name())
 	assert.True(t, p.SupportsTools())
 }
 
@@ -44,26 +49,6 @@ func TestRegistry_CustomFactory(t *testing.T) {
 	p, err := registry.Create("mock", nil, &provider.QueryOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "mock", p.Name())
-}
-
-func TestClaudeProvider_WithTools(t *testing.T) {
-	tools := []provider.ToolDefinition{
-		{
-			Name:        "test_tool",
-			Description: "A test tool",
-			InputSchema: map[string]any{"type": "object"},
-		},
-	}
-	p, err := provider.NewClaudeProvider(tools, &provider.QueryOptions{
-		SystemPrompt: "test",
-		Model:        "sonnet",
-		MaxTurns:     5,
-		WorkingDir:   "/tmp",
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "claude", p.Name())
-	assert.True(t, p.SupportsTools())
-	assert.NoError(t, p.Close())
 }
 
 type mockProvider struct{}

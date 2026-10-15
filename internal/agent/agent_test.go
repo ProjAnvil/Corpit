@@ -19,7 +19,7 @@ func makeTestProfile() agent.Profile {
 		Department: "Engineering",
 		Level:      agent.LevelVP,
 		ReportsTo:  "Bob",
-		Provider:   "claude",
+		Provider:   "langchain",
 		Model:      "sonnet",
 		Personality: agent.PersonalityConfig{
 			Persona: "我是一个注重数据驱动的技术领导者，喜欢用架构图和代码审查来推动团队前进。沟通风格偏正式，做决策讲究有理有据。",

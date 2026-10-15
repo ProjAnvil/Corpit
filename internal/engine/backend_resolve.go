@@ -23,9 +23,22 @@ import (
 //  2. Empty agentProvider falls back to the corp-level default backend
 //     (AISettings.AgentBackend) mapped through provider.MapBackendToProvider;
 //     a langchain default uses the corp-level LangChainPartner.
-//  3. An unrecognized corp default logs and falls back to claude_sdk.
+//  3. An unrecognized corp default logs and falls back to langchain
+//     (DSN_45: langchain is the only backend).
 func resolveBackendForAgent(agentProvider, configJSON, corpBackend, corpPartner string, logger *slog.Logger, agentID, agentName string) (providerName, partner string) {
 	if agentProvider != "" {
+		// DSN_45 belt-and-braces: ddlCorpV19 repoints stored rows, but an
+		// agent record can still carry "claude" / "claude-api" in memory
+		// (fixtures, a skipped migration, an older writer). Neither name is
+		// registered any more, so both resolve to langchain instead of
+		// dead-ending on "unknown provider".
+		if agentProvider == "claude" || agentProvider == "claude-api" {
+			if logger != nil {
+				logger.Warn("agent provider is retired; resolving to langchain",
+					"agent_id", agentID, "agent_name", agentName, "provider", agentProvider)
+			}
+			agentProvider = "langchain"
+		}
 		providerName = agentProvider
 		if agentProvider == "langchain" && configJSON != "" {
 			var raw map[string]any
@@ -40,33 +53,52 @@ func resolveBackendForAgent(agentProvider, configJSON, corpBackend, corpPartner 
 		// "partner" key in their config JSON.
 		if agentProvider == "langchain" && partner == "" {
 			logger.Warn(
-				"langchain agent config has empty partner; boot will fail unless partner is set "+
+				"langchain agent config has empty partner; defaulting to anthropic "+
 					"(agent may have been created by an older binary that did not write the \"partner\" key)",
 				"agent_id", agentID,
 				"agent_name", agentName,
 				"provider", agentProvider,
 			)
 		}
-		return providerName, partner
+		return providerName, defaultLangChainPartner(providerName, partner, logger, agentID, agentName)
 	}
 
 	// Empty provider → resolve via the corp-level default backend.
 	name, err := provider.MapBackendToProvider(provider.AgentBackend(corpBackend))
 	if err != nil {
 		logger.Warn(
-			"invalid corp default agent backend; falling back to claude_sdk",
+			"invalid corp default agent backend; falling back to langchain",
 			"agent_id", agentID,
 			"agent_name", agentName,
 			"corp_backend", corpBackend,
 			"error", err,
 		)
-		name, _ = provider.MapBackendToProvider(provider.BackendClaudeSDK)
+		name, _ = provider.MapBackendToProvider(provider.BackendLangChain)
 	}
 	providerName = name
 	if providerName == "langchain" {
 		partner = corpPartner
 	}
-	return providerName, partner
+	return providerName, defaultLangChainPartner(providerName, partner, logger, agentID, agentName)
+}
+
+// defaultLangChainPartner keeps a langchain boot alive when no partner
+// resolves. An empty partner makes NewLangChainProvider reject the boot, and
+// DSN_45 repoints every stored Claude-era agent at langchain — so falling
+// back to anthropic is what lets those agents (and any corp config predating
+// the partner column) start at all.
+func defaultLangChainPartner(providerName, partner string, logger *slog.Logger, agentID, agentName string) string {
+	if providerName != "langchain" || partner != "" {
+		return partner
+	}
+	if logger != nil {
+		logger.Warn(
+			"langchain agent resolved without a partner; defaulting to anthropic",
+			"agent_id", agentID,
+			"agent_name", agentName,
+		)
+	}
+	return provider.PartnerAnthropic
 }
 
 // corpBackendDefaults returns the corp-level default agent backend and

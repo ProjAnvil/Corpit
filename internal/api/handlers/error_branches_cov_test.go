@@ -656,7 +656,7 @@ func TestHCPingTestProvider_DefaultModelsPerType(t *testing.T) {
 	// Each type without an explicit model falls back to providerDefaultModel;
 	// the unreachable base URL makes the ping fail. Non-ollama HTTP clients
 	// retry with backoff, so allow a generous per-request timeout.
-	for _, ptype := range []string{"openai", "claude-api", "gemini"} {
+	for _, ptype := range []string{"openai", "gemini"} {
 		req, _ := http.NewRequest(http.MethodPost, "/api/v1/providers/ping-test",
 			strings.NewReader(`{"type":"`+ptype+`","base_url":"http://127.0.0.1:1"}`))
 		req.Header.Set("Content-Type", "application/json")

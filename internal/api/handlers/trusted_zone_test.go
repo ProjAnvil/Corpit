@@ -34,7 +34,7 @@ func addAgentWithSandbox(t *testing.T, env *testEnv, name string) *repository.Ag
 	ctx := context.Background()
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), Name: name, Role: "SWE", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	// Initialize sandbox policy with a temp workspace so the default zone is
@@ -96,7 +96,7 @@ func TestListTrustedZones_EmptyForAgentWithoutZones(t *testing.T) {
 	ctx := context.Background()
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), Name: "Bare", Role: "SWE", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 	// Deliberately do NOT call InitAgentPolicy.
@@ -159,7 +159,7 @@ func TestRemoveTrustedZone_UnknownZoneID_Idempotent(t *testing.T) {
 	ctx := context.Background()
 	ag := &repository.Agent{
 		CorpID: env.eng.CorpID(), Name: "Idem", Role: "SWE", Level: "IC",
-		Provider: "claude", Model: "claude-sonnet-4-20250514", Status: "idle",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
 	}
 	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
 

@@ -11,13 +11,11 @@ import "context"
 // cheap, no-tools, JSON-only call; answering wants the full tools-enabled
 // agent. The split is realized per backend:
 //
-//   - LangChain backend: a fixed langgraph graph (see langchain_graph.go)
-//     runs an explicit decide node before the tools-enabled answer node.
-//   - Claude SDK backend: no explicit decide stage at all — the agent decides
-//     autonomously inside the main answer call via the [PASS] protocol, so
-//     ClaudeProvider deliberately does NOT implement ReplyDecider.
-//   - Direct-API providers (claude-api/openai/gemini/ollama): keep the legacy
-//     InnerMonologue path; they do NOT implement ReplyDecider either.
+//   - LangChain backend (DSN_45: the only agent engine): a fixed langgraph
+//     graph (see langchain_graph.go) runs an explicit decide node before the
+//     tools-enabled answer node.
+//   - Direct-API providers (openai/gemini/ollama): keep the legacy
+//     InnerMonologue path; they do NOT implement ReplyDecider.
 //
 // Callers distinguish these cases with the (decision, ok, err) triple returned
 // by agent.Runtime.DecideReply: ok=true only for backends with an explicit

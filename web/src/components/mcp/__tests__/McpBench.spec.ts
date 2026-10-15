@@ -30,7 +30,7 @@ const updateMock = vi.mocked(updateMcpService)
 const testMock = vi.mocked(testMcpService)
 
 const agents: Agent[] = [
-  { id: 'a1', name: 'Diana Zhang', role: '产品经理', level: 'Manager', dept_id: 'd', provider: 'claude', model: 'sonnet', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
+  { id: 'a1', name: 'Diana Zhang', role: '产品经理', level: 'Manager', dept_id: 'd', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
   { id: 'a2', name: 'Eve Lang', role: '工程师', level: 'IC', dept_id: 'd', provider: 'langchain', model: 'x', status: 'idle', created_at: '2026-01-01' },
   { id: 'a3', name: 'Frank OpenAI', role: '研究员', level: 'IC', dept_id: 'd', provider: 'openai', model: 'y', status: 'idle', created_at: '2026-01-01' },
 ]
@@ -67,7 +67,7 @@ beforeEach(() => {
   listMcpMock.mockResolvedValue({ services })
   getSettingsMock.mockResolvedValue({
     personality: { persona: '', temperament: 'balanced' },
-    allowed_tools: [], max_turns: 10, provider: 'claude', model: 'm',
+    allowed_tools: [], max_turns: 10, provider: 'langchain', model: 'm',
     external_skills: [], tool_mode: 'restricted', disabled_builtin_tools: [],
     permission_mode: 'restricted',
     mcp_services: ['github'], allow_all_mcp: false,
@@ -97,7 +97,7 @@ describe('McpBench', () => {
   it('allow_all=true：右栏装配入口禁用（Lock）、中栏白名单置灰且卸下按钮禁用', async () => {
     getSettingsMock.mockResolvedValue({
       personality: { persona: '', temperament: 'balanced' },
-      allowed_tools: [], max_turns: 10, provider: 'claude', model: 'm',
+      allowed_tools: [], max_turns: 10, provider: 'langchain', model: 'm',
       external_skills: [], tool_mode: 'restricted', disabled_builtin_tools: [],
       permission_mode: 'restricted',
       mcp_services: ['github'], allow_all_mcp: true,

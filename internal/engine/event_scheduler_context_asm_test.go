@@ -38,8 +38,8 @@ func setupGroupRoomForEventByteEqualTest(t *testing.T) eventAssemblerSetup {
 	agentRepo := repository.NewAgentRepo(db.DB)
 
 	agents := []*repository.Agent{
-		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"},
-		{CorpID: corp.ID, Name: "Bob", Role: "PM", Level: "Manager", Provider: "claude", Model: "sonnet", Config: "{}"},
+		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
+		{CorpID: corp.ID, Name: "Bob", Role: "PM", Level: "Manager", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
 	}
 	for _, a := range agents {
 		require.NoError(t, agentRepo.Create(context.Background(), a))
@@ -187,8 +187,8 @@ func TestEventDrivenScheduler_ContextAssembler_ByteEqual_DM(t *testing.T) {
 	agentRepo := repository.NewAgentRepo(db.DB)
 
 	agents := []*repository.Agent{
-		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"},
-		{CorpID: corp.ID, Name: "Bob", Role: "PM", Level: "Manager", Provider: "claude", Model: "sonnet", Config: "{}"},
+		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
+		{CorpID: corp.ID, Name: "Bob", Role: "PM", Level: "Manager", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
 	}
 	for _, a := range agents {
 		require.NoError(t, agentRepo.Create(context.Background(), a))
@@ -257,7 +257,7 @@ func TestEventDrivenScheduler_ContextAssembler_ByteEqual_QuotedRoomName(t *testi
 	agentRepo := repository.NewAgentRepo(db.DB)
 
 	agents := []*repository.Agent{
-		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"},
+		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
 	}
 	for _, a := range agents {
 		require.NoError(t, agentRepo.Create(context.Background(), a))
@@ -338,7 +338,7 @@ func TestEventDrivenScheduler_ContextAssembler_SenderNameResolution(t *testing.T
 	agentRepo := repository.NewAgentRepo(db.DB)
 
 	agents := []*repository.Agent{
-		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "claude", Model: "sonnet", Config: "{}"},
+		{CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC", Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}"},
 	}
 	for _, a := range agents {
 		require.NoError(t, agentRepo.Create(context.Background(), a))
@@ -430,7 +430,7 @@ func TestEventDrivenScheduler_ContextAssembler_OnlySystemMessage(t *testing.T) {
 
 	agent := &repository.Agent{
 		CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(context.Background(), agent))
 
@@ -472,7 +472,7 @@ func TestEventDrivenScheduler_ContextAssembler_EmptyRoom(t *testing.T) {
 
 	agent := &repository.Agent{
 		CorpID: corp.ID, Name: "Alice", Role: "Engineer", Level: "IC",
-		Provider: "claude", Model: "sonnet", Config: "{}",
+		Provider: "langchain", Model: "claude-sonnet-4-5", Config: "{}",
 	}
 	require.NoError(t, agentRepo.Create(context.Background(), agent))
 

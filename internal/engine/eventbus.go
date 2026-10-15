@@ -50,6 +50,11 @@ const (
 	EventToolApprovalNeeded        EventType = "tool.approval_needed"
 	EventToolApprovalResolved      EventType = "tool.approval_resolved"
 	EventOrchestrationStageChanged EventType = "orchestration.stage_changed"
+	// EventSocialGraphUpdated is published when the sealed social-graph
+	// snapshot advances (DSN_45). The frontend uses it as a refetch trigger
+	// for the relationship page; it carries no edge payload so the page's
+	// active filters stay authoritative.
+	EventSocialGraphUpdated EventType = "social_graph.updated"
 )
 
 // Event carries data through the event bus.

@@ -62,9 +62,9 @@ export function makeWorld(): World {
       { id: 'dept-prod', name: '产品部', description: '产品规划', head_agent_id: 'agent-bella', created_at: T0 },
     ],
     agents: [
-      { id: 'agent-ada', name: '艾达', role: 'CEO', level: 'CEO', dept_id: 'dept-eng', reports_to: undefined, provider: 'claude', model: 'sonnet', status: 'thinking', created_at: T0 },
-      { id: 'agent-xiao', name: '小明', role: '工程师', level: 'IC', dept_id: 'dept-eng', reports_to: 'agent-ada', provider: 'claude', model: 'sonnet', status: 'idle', created_at: T0 },
-      { id: 'agent-bella', name: '贝拉', role: '产品经理', level: 'Manager', dept_id: 'dept-prod', reports_to: 'agent-ada', provider: 'claude', model: 'sonnet', status: 'idle', created_at: T0 },
+      { id: 'agent-ada', name: '艾达', role: 'CEO', level: 'CEO', dept_id: 'dept-eng', reports_to: undefined, provider: 'langchain', model: 'claude-sonnet-4-5', status: 'thinking', created_at: T0 },
+      { id: 'agent-xiao', name: '小明', role: '工程师', level: 'IC', dept_id: 'dept-eng', reports_to: 'agent-ada', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: T0 },
+      { id: 'agent-bella', name: '贝拉', role: '产品经理', level: 'Manager', dept_id: 'dept-prod', reports_to: 'agent-ada', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: T0 },
     ],
     rooms: [
       {
@@ -233,7 +233,7 @@ function resolve(
       role: String(body.role ?? 'IC'),
       level: String(body.level ?? 'IC'),
       dept_id: String(body.dept_id ?? ''),
-      provider: String(body.provider ?? 'claude'),
+      provider: String(body.provider ?? 'langchain'),
       model: String(body.model ?? 'demo-large'),
       status: 'idle',
       created_at: nowIso(),

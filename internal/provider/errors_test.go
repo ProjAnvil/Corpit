@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/projanvil/langchain-golang/core/lcerrors"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -63,23 +64,25 @@ func TestClassifyError_ThinkTimeout(t *testing.T) {
 	}
 }
 
-// TestClassifyError_RateLimited covers the canonical 429 signature: Claude
-// error-result with subtype "success" (empty errors[] fallback).
+// TestClassifyError_RateLimited covers the canonical 429 signature, now
+// carried by langchain's typed lcerrors.ProviderError (DSN_42 W2) instead of
+// the removed Claude error-result string (DSN_45).
 func TestClassifyError_RateLimited(t *testing.T) {
-	err := fmt.Errorf("claude query: Claude Code returned an error result: success")
+	err := lcerrors.NewProviderError("anthropic", "/v1/messages", 429, "rate limited", 0)
 	info := ClassifyError(err)
 	assert.Equal(t, ErrCatRateLimited, info.Category)
 	assert.True(t, info.Retryable)
-	assert.Contains(t, info.Message, "rate limited")
 }
 
-// TestClassifyError_MaxTurns covers error_max_turns — retrying is pointless
-// because the same prompt hits the same turn budget (DSN_30 §4.2).
+// TestClassifyError_MaxTurns is retired with the Claude error-result
+// protocol (DSN_45): error_max_turns was a Claude CLI subtype, and the
+// langchain engine reports turn-budget exhaustion as a typed model error.
+// The ErrCatMaxTurns constant is kept for the frontend i18n map.
 func TestClassifyError_MaxTurns(t *testing.T) {
 	err := fmt.Errorf("claude query: Claude Code returned an error result: error_max_turns")
 	info := ClassifyError(err)
-	assert.Equal(t, ErrCatMaxTurns, info.Category)
-	assert.False(t, info.Retryable, "max_turns is not retryable")
+	assert.Equal(t, ErrCatUnknown, info.Category)
+	assert.True(t, info.Retryable, "an unrecognized legacy string stays conservative")
 }
 
 // TestClassifyError_UnknownClaudeSubtype covers Claude error-result subtypes

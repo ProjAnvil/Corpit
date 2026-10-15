@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,7 +37,11 @@ func mcpReq(t *testing.T, env *testEnv, method, path, body string) (*http.Respon
 	req, err := http.NewRequest(method, path, reader)
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := env.app.Test(req)
+	// Generous timeout: creating a service reboots every affected agent, and
+	// a seeded langchain agent now runs the real partners/mcp adapter — a
+	// stdio server that is not installed costs up to mcpConnectTimeout
+	// before the boot degrades gracefully.
+	resp, err := env.app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
 	require.NoError(t, err)
 	raw, _ := io.ReadAll(resp.Body)
 	return resp, string(raw)

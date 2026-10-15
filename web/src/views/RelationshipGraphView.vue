@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Network, RefreshCw } from 'lucide-vue-next'
 import { useRelationshipGraph, type RelationshipFilters } from '@/composables/useRelationshipGraph'
 import type { GraphNode, SocialEdge } from '@/types'
@@ -15,7 +15,7 @@ const graphRef = ref<InstanceType<typeof ForceGraph> | null>(null)
 const selectedNode = ref<GraphNode | null>(null)
 const selectedEdge = ref<SocialEdge | null>(null)
 
-const { nodes, edges, stats, loading, error, filters, loadGraph } = useRelationshipGraph()
+const { nodes, edges, stats, loading, error, filters, loadGraph, activate, deactivate } = useRelationshipGraph()
 
 const relatedEdges = computed(() => {
   if (!selectedNode.value) return []
@@ -52,7 +52,12 @@ async function toggleFullscreen() {
 }
 
 onMounted(() => {
+  activate()
   loadGraph()
+})
+
+onUnmounted(() => {
+  deactivate()
 })
 </script>
 

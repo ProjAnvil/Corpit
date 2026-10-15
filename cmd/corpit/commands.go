@@ -84,11 +84,14 @@ var initCmd = &cobra.Command{
 			mission = "以 AI 驱动的精英团队，高效交付卓越的软件产品"
 		}
 
-		// Auto-discover Claude config
+		// Auto-discover the Anthropic credential from the local Claude
+		// settings file. DSN_45: the CLI is no longer used for inference, but
+		// ~/.claude/settings.json remains the most common place users already
+		// have an ANTHROPIC_API_KEY, so it is seeded as langchain/anthropic.
 		var claudeCfg *config.ClaudeConfig
 		if discovered := config.DiscoverClaudeConfig(); discovered != nil {
 			claudeCfg = discovered
-			fmt.Printf("🔍 Auto-discovered Claude config (API key: %s…)\n", discovered.APIKey[:8])
+			fmt.Printf("🔍 Auto-discovered Anthropic credential (API key: %s…)\n", discovered.APIKey[:8])
 		}
 
 		// Generate encryption keypair for API key storage
@@ -508,15 +511,17 @@ func removePIDFile() {
 
 // setupProvider interactively configures a provider with an encrypted API key.
 func setupProvider(ctx context.Context, db *sql.DB, encKeyRepo *repository.EncryptionKeyRepo, providerType string) error {
+	// DSN_45: claude-api is gone. Anthropic models are configured as
+	// langchain with partner=anthropic.
 	validProviders := map[string]string{
-		"openai":     "OpenAI",
-		"claude-api": "Claude API",
-		"gemini":     "Google Gemini",
+		"openai":    "OpenAI",
+		"langchain": "LangChain",
+		"gemini":    "Google Gemini",
 	}
 
 	displayName, ok := validProviders[providerType]
 	if !ok {
-		return fmt.Errorf("unsupported provider: %s (supported: openai, claude-api, gemini)", providerType)
+		return fmt.Errorf("unsupported provider: %s (supported: openai, langchain, gemini)", providerType)
 	}
 
 	fmt.Printf("\n🔧 Configuring %s provider...\n", displayName)
@@ -597,7 +602,7 @@ func readMaskedInput(prompt string) (string, error) {
 func init() {
 	initCmd.Flags().StringVar(&initName, "name", "", "corp name (required)")
 	initCmd.Flags().StringVar(&initMission, "mission", "", "corp mission statement")
-	initCmd.Flags().StringVar(&initProvider, "provider", "", "AI provider to configure (openai, claude-api, gemini)")
+	initCmd.Flags().StringVar(&initProvider, "provider", "", "AI provider to configure (openai, langchain, gemini)")
 
 	startCmd.Flags().StringVar(&startAddr, "addr", ":8080", "listen address for the API server")
 	startCmd.Flags().BoolVar(&startForeground, "foreground", false, "run in foreground (used internally)")

@@ -70,7 +70,8 @@ func TestEngineStopClosesProvidersAndKeepsRegistry(t *testing.T) {
 }
 
 func TestMcpRebootCandidate(t *testing.T) {
-	assert.True(t, mcpRebootCandidate(&repository.Agent{Provider: "claude"}), "claude mounts MCP via SDK")
+	// DSN_45: claude is gone; langchain is the only MCP-mounting engine.
+	assert.False(t, mcpRebootCandidate(&repository.Agent{Provider: "claude"}))
 	assert.True(t, mcpRebootCandidate(&repository.Agent{Provider: "langchain"}), "langchain mounts MCP via partners/mcp (DSN_42 W1)")
 	assert.False(t, mcpRebootCandidate(&repository.Agent{Provider: "openai"}))
 	assert.False(t, mcpRebootCandidate(&repository.Agent{Provider: "gemini"}))

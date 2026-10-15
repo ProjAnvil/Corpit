@@ -71,10 +71,15 @@ type nodeInfo struct {
 // migration from the frozen social_edges table.
 type SocialGraphDeps struct {
 	CorpName   string
+	CorpID     string
 	Cfg        config.SocialConfig
 	LegacyRepo *repository.SocialEdgeRepo
 	AgentInfo  func(id string) (name, role string, ok bool)
 	Logger     *slog.Logger
+	// EventBus receives EventSocialGraphUpdated whenever the published
+	// snapshot advances. Nil disables the notification — every unit test
+	// builds the graph without a bus, and the SSE feed is the only consumer.
+	EventBus *EventBus
 }
 
 // SocialGraph manages agent-to-agent social relationships on an embedded
@@ -93,9 +98,12 @@ type SocialGraph struct {
 	pub       *graphPublisher
 	decayRate float64
 
-	version   uint64    // guarded by mu
-	dirty     bool      // guarded by mu
-	lastDecay time.Time // guarded by mu
+	bus              *EventBus // immutable after construction
+	corpID           string    // immutable after construction
+	version          uint64    // guarded by mu
+	publishedVersion uint64    // guarded by mu: last version announced on the bus
+	dirty            bool      // guarded by mu
+	lastDecay        time.Time // guarded by mu
 }
 
 // NewSocialGraph creates the graph engine: restore from snapshot, else
@@ -113,6 +121,8 @@ func NewSocialGraph(deps SocialGraphDeps) *SocialGraph {
 		nodeMeta:  map[string]nodeInfo{},
 		live:      vectra.New(),
 		decayRate: cfg.DecayRate,
+		bus:       deps.EventBus,
+		corpID:    deps.CorpID,
 	}
 
 	snapshotPath := ""
@@ -297,6 +307,31 @@ func (g *SocialGraph) MetaLastDecay() time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.lastDecay
+}
+
+// notifyPublished announces a newly sealed snapshot on the event bus so the
+// relationship page can refetch (DSN_45). Calls with a version at or below
+// the last announced one are suppressed: the publisher wakes on every write
+// and flushes on a timer, and neither should turn into a refetch storm when
+// nothing actually changed. The bus is notified outside the writer lock.
+func (g *SocialGraph) notifyPublished(version uint64, nodes, edges int) {
+	g.mu.Lock()
+	if g.bus == nil || version <= g.publishedVersion {
+		g.mu.Unlock()
+		return
+	}
+	g.publishedVersion = version
+	g.mu.Unlock()
+
+	g.bus.Publish(Event{
+		Type:   EventSocialGraphUpdated,
+		CorpID: g.corpID,
+		Data: map[string]any{
+			"version": version,
+			"nodes":   nodes,
+			"edges":   edges,
+		},
+	})
 }
 
 // Close stops the publisher with a final synchronous flush. Idempotent.

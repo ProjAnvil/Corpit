@@ -67,7 +67,7 @@ func newSkillToolServer(t *testing.T) *skillToolTestEnv {
 			Name:     "Agent-" + level,
 			Role:     level,
 			Level:    level,
-			Provider: "claude",
+			Provider: "langchain",
 			Model:    "sonnet",
 			Config:   "{}",
 		}

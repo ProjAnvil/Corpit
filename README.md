@@ -8,7 +8,7 @@ Corpit 是一个模拟真实公司运作模式的多 AI Agent 协作框架。通
 - **群聊协作** — Agent 在聊天室中围绕任务自由交互、讨论、决策
 - **独立记忆** — 每个 Agent 拥有长期/短期记忆，支持衰减与蒸馏，跨会话保持上下文
 - **任务编排** — 自动拆解高层任务、组建团队、分配子任务、跟踪执行进度
-- **多 Provider** — 支持 Claude (CLI/API)、OpenAI、Gemini、Ollama (本地模型)
+- **Agent 引擎** — 全部 Agent 运行于自研 langchain-golang 引擎，模型后端支持 Anthropic / OpenAI / Ollama (DSN_45)
 - **MCP 协议** — Agent 通过 MCP Server 自主访问聊天、记忆、任务等能力
 - **Web UI** — 内嵌 Vue SPA 前端，实时观察公司运行状态 (REST API + SSE)
 - **细粒度权限** — Agent 工具权限、文件沙箱策略可配置
@@ -80,7 +80,7 @@ Corpit
 |------|------|
 | 后端 | Go 1.26, Fiber v3, Cobra, Viper |
 | 数据库 | SQLite (纯 Go 驱动，无 CGO) |
-| AI SDK | Claude SDK, OpenAI SDK, Gemini SDK |
+| AI 引擎 | projanvil/langchain-golang (Anthropic / OpenAI / Ollama partner), OpenAI SDK, Gemini SDK |
 | 前端 | Vue 3, TypeScript, Pinia, DaisyUI, Force-Graph |
 | 构建 | Makefile, Go embed (前端嵌入) |
 

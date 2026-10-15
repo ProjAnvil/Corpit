@@ -69,11 +69,13 @@ function isPartnerConfigured(p: string): boolean {
   return providerConfigs.value.some((c) => c.type === 'langchain' && c.partner === p && c.has_api_key)
 }
 
-// configuredProviderConfigs lists only provider configs with an api key — the
-// only valid choices when binding an agent to a provider instance (DSN_25
-// provider-binding refactor).
+// configuredProviderConfigs lists provider configs usable for agent binding:
+// keyed configs of any partner, plus keyless langchain configs whose partner
+// needs no key (ollama local / gemini local proxy — DSN_46 keyless partners).
 const configuredProviderConfigs = computed(() =>
-  providerConfigs.value.filter((c) => c.has_api_key),
+  providerConfigs.value.filter((c) =>
+    c.has_api_key || (c.type === 'langchain' && (c.partner === 'ollama' || c.partner === 'gemini')),
+  ),
 )
 
 // selectedProviderConfigId tracks which config instance matches the current
@@ -104,36 +106,27 @@ function onProviderConfigChange(configId: string) {
   partner.value = cfg.type === 'langchain' ? (cfg.partner ?? '') : ''
 }
 
-// providerLabel renders a human-readable name for each engine type. DSN_45:
-// langchain is the only agent engine; the rest are direct-API providers.
+// providerLabel renders a human-readable name for each engine type. DSN_46:
+// langchain is the only agent engine; direct-API providers are collapsed into
+// langchain partners.
 function providerLabel(t: string): string {
   const labels: Record<string, string> = {
-    openai: 'OpenAI',
     langchain: 'LangChain',
-    gemini: 'Google Gemini',
-    ollama: 'Ollama',
   }
   return labels[t] ?? t
 }
 
-// modelPlaceholder hints at valid model names based on the selected partner
-// (langchain) or provider type. Per DSN_25 design C: model stays a free text
-// field because model catalogs drift quickly; the placeholder just guides.
+// modelPlaceholder hints at valid model names based on the selected langchain
+// partner. Per DSN_25 design C: model stays a free text field because model
+// catalogs drift quickly; the placeholder just guides.
 const modelPlaceholder = computed(() => {
-  if (provider.value === 'langchain') {
-    switch (partner.value) {
-      case 'anthropic': return 'claude-sonnet-4-5'
-      case 'openai':    return 'gpt-4.1'
-      case 'ollama':    return 'llama3'
-      default:          return '先选择 partner'
-    }
-  }
-  switch (provider.value) {
-    case 'openai':      return 'gpt-4o'
-    case 'langchain':   return 'claude-sonnet-4-5'
-    case 'gemini':      return 'gemini-2.5-flash'
-    case 'ollama':      return 'llama3'
-    default:            return ''
+  if (provider.value !== 'langchain') return ''
+  switch (partner.value) {
+    case 'anthropic': return 'claude-sonnet-4-5'
+    case 'openai':    return 'gpt-4.1'
+    case 'gemini':    return 'gemini-2.5-flash'
+    case 'ollama':    return 'llama3'
+    default:          return '先选择 partner'
   }
 })
 
@@ -542,7 +535,7 @@ watch(() => props.agentId, () => {
                model is read-only (DSN_25 provider-binding refactor). -->
           <div v-if="configuredProviderConfigs.length === 0" class="p-2 rounded-lg bg-warning/10 border border-warning/30">
             <p class="text-[10px] text-warning">
-              尚未配置任何可用的 Provider（带 API key）。请先到
+              尚未配置任何可用的 Provider。请先到
               <router-link to="/settings/providers" class="link link-hover">Provider 设置页</router-link>
               配置一个 provider。
             </p>

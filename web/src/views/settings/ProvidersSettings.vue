@@ -51,18 +51,16 @@ const form = reactive({
 const dialogPingLoading = ref(false)
 const dialogPingResult = ref<{ ok: boolean; error?: string } | null>(null)
 
-// Whether the selected type needs an API key
+// Whether the selected type needs an API key. DSN_46: langchain is the only
+// engine; ollama (local) and gemini (local proxy) partners are keyless.
 const needsApiKey = computed(() => {
-  // langchain-ollama (like ollama) needs no key; langchain-anthropic/openai do.
-  if (form.type === 'langchain') return form.partner !== 'ollama'
-  return form.type !== 'ollama'
+  if (form.type === 'langchain') return form.partner !== 'ollama' && form.partner !== 'gemini'
+  return false
 })
 
-// Whether the selected type supports base_url
-const supportsBaseUrl = computed(() => {
-  if (form.type === 'langchain') return true // all three partners accept a custom endpoint
-  return ['ollama', 'openai', 'gemini'].includes(form.type)
-})
+// Whether the selected type supports base_url. DSN_46: langchain is the only
+// engine; every partner accepts a custom endpoint.
+const supportsBaseUrl = computed(() => form.type === 'langchain')
 
 // Validation error surfaced inline in the dialog
 const formError = ref('')
@@ -451,6 +449,7 @@ watch(
               <option value="anthropic">Anthropic (Claude)</option>
               <option value="openai">OpenAI (GPT)</option>
               <option value="ollama">Ollama (本地)</option>
+              <option value="gemini">Google Gemini</option>
             </select>
             <div class="label-text-alt text-xs text-base-content/50">
               每条 langchain config 对应一个 partner；为不同 partner 创建不同 config（如 langchain-anthropic）。

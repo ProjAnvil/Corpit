@@ -455,7 +455,7 @@ function resolve(
     return { body: ai }
   }
   if (method === 'GET' && path === '/providers') {
-    return { body: { providers: [], available_types: ['anthropic', 'openai', 'ollama'] } }
+    return { body: { providers: [], available_types: ['langchain'] } }
   }
   if (method === 'GET' && path === '/settings/skills') return { body: { skills: [] } }
   if (method === 'GET' && path === '/tools') return { body: { tools: [] } }

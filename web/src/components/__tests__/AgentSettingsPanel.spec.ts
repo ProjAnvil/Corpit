@@ -201,22 +201,25 @@ describe('AgentSettingsPanel', () => {
     expect((checkboxes[3]!.element as HTMLInputElement).checked).toBe(false)
   })
 
-  it('renders provider config selector listing only configs with has_api_key', async () => {
+  it('renders provider config selector listing only usable configs (keyed or keyless partner)', async () => {
     const wrapper = await mountPanel(
       {},
       {
-        available_types: ['langchain', 'openai', 'gemini'],
+        available_types: ['langchain'],
         providers: [
-          { id: 'p1', name: 'langchain-anthropic', type: 'langchain', has_api_key: true, enabled: true },
-          { id: 'p2', name: 'no-key', type: 'openai', has_api_key: false, enabled: true },
+          { id: 'p1', name: 'langchain-anthropic', type: 'langchain', partner: 'anthropic', has_api_key: true, enabled: true },
+          { id: 'p2', name: 'no-key-anthropic', type: 'langchain', partner: 'anthropic', has_api_key: false, enabled: true },
+          { id: 'p3', name: 'langchain-ollama', type: 'langchain', partner: 'ollama', has_api_key: false, enabled: true },
         ],
       },
     )
     const select = wrapper.find('select').element as HTMLSelectElement
-    // Only the configured (has_api_key) config instance should appear.
+    // Keyed configs and keyless-partner (ollama/gemini) configs appear;
+    // a key-needing partner without a key does not.
     const optionValues = Array.from(select.options).map((o) => o.value)
     expect(optionValues).toContain('p1')
     expect(optionValues).not.toContain('p2')
+    expect(optionValues).toContain('p3')
   })
 
   it('selects the matching provider config for an existing langchain agent', async () => {

@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
 import type { LangChainPartner } from '@/types'
-import { Cpu, Zap, FileText, Blocks, Cloud, Server } from 'lucide-vue-next'
+import { Cpu, Zap, FileText, Blocks, Cloud, Server, Sparkles } from 'lucide-vue-next'
 
 const settingsStore = useSettingsStore()
 const saving = ref(false)
@@ -129,7 +129,7 @@ async function selectLangChainPartner(partner: LangChainPartner) {
               <span class="badge badge-xs badge-primary">唯一引擎</span>
             </div>
             <p class="text-xs text-base-content/50 mt-1">
-              进程内运行的 langchain-golang Agent 循环，无需外部 CLI，支持 Anthropic / OpenAI / Ollama 模型后端。
+              进程内运行的 langchain-golang Agent 循环，无需外部 CLI，支持 Anthropic / OpenAI / Ollama / Gemini 模型后端。
             </p>
           </div>
         </label>
@@ -208,6 +208,30 @@ async function selectLangChainPartner(partner: LangChainPartner) {
                 <span class="text-sm font-medium">Ollama</span>
               </div>
               <div class="text-xs text-base-content/50">本地模型服务，无需 API Key</div>
+            </div>
+          </label>
+
+          <!-- Google Gemini -->
+          <label
+            class="flex items-center gap-3 p-3 rounded-lg cursor-pointer border"
+            :class="settingsStore.langChainPartner === 'gemini'
+              ? 'bg-primary/5 border-primary/30'
+              : 'bg-base-100 border-base-300 hover:bg-base-300'"
+          >
+            <input
+              type="radio"
+              name="langchain-partner"
+              class="radio radio-primary radio-sm"
+              :checked="settingsStore.langChainPartner === 'gemini'"
+              :disabled="saving"
+              @change="selectLangChainPartner('gemini')"
+            />
+            <div class="flex-1">
+              <div class="flex items-center gap-2">
+                <Sparkles class="w-4 h-4 text-base-content/60" />
+                <span class="text-sm font-medium">Google Gemini</span>
+              </div>
+              <div class="text-xs text-base-content/50">Gemini 系列模型（如 gemini-2.5-flash），本地代理可无需 API Key</div>
             </div>
           </label>
         </div>

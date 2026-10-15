@@ -87,7 +87,7 @@ describe('AISettings', () => {
     store.agentBackend = 'langchain'
     store.loaded = true
     const wrapper = mount(AISettings)
-    expect(wrapper.findAll('input[name="langchain-partner"]').length).toBe(3)
+    expect(wrapper.findAll('input[name="langchain-partner"]').length).toBe(4)
   })
 
   it('shows partner cards when langchain is selected', () => {
@@ -98,10 +98,11 @@ describe('AISettings', () => {
     const wrapper = mount(AISettings)
     expect(wrapper.text()).toContain('模型后端')
     const radios = wrapper.findAll('input[name="langchain-partner"]')
-    expect(radios.length).toBe(3)
+    expect(radios.length).toBe(4)
     expect(wrapper.text()).toContain('Anthropic')
     expect(wrapper.text()).toContain('OpenAI')
     expect(wrapper.text()).toContain('Ollama')
+    expect(wrapper.text()).toContain('Google Gemini')
     expect((radios[1]!.element as HTMLInputElement).checked).toBe(true)
   })
 
@@ -125,7 +126,7 @@ describe('AISettings', () => {
     store.loaded = true
     const wrapper = mount(AISettings)
     const partnerRadios = wrapper.findAll('input[name="langchain-partner"]')
-    expect(partnerRadios.length).toBe(3)
+    expect(partnerRadios.length).toBe(4)
     await partnerRadios[2]!.trigger('change')
     await flushPromises()
     expect(updateAISettings).toHaveBeenCalledWith({ langchain_partner: 'ollama' })

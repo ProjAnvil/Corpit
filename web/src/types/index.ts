@@ -228,7 +228,7 @@ export interface AgentSettings {
   max_turns: number
   provider: string
   model: string
-  /** langchain-only: which partner backend to use (anthropic / openai / ollama) */
+  /** langchain-only: which partner backend to use (anthropic / openai / ollama / gemini) */
   partner?: string
   external_skills: string[]
   tool_mode: ToolMode

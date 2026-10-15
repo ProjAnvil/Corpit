@@ -13,6 +13,18 @@ const (
 	EngineTypeLadyM EngineType = "ladym"
 )
 
+// RemovedEngineTypes lists the engine types retired by DSN_38. Corps still
+// carrying one of these segments are auto-healed to LadyM at startup (DSN_38
+// erratum 2026-10-15: the original fail-fast blocked startup until manual DB
+// surgery — the heal maps the old vector-embedding options where a LadyM
+// analog exists and rewrites the segment so it happens exactly once).
+// Unknown types keep the factory's fail-fast.
+var RemovedEngineTypes = map[string]bool{
+	"fts5":    true,
+	"chromem": true,
+	"hybrid":  true,
+}
+
 // EngineConfig defines the memory engine configuration persisted in
 // repository.Corp.Config under the "memory_engine" JSON key.
 //

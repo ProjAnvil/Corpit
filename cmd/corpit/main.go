@@ -14,6 +14,11 @@ var (
 		Use:   "corpit",
 		Short: "Corpit — AI Company Framework",
 		Long:  "Create and run a virtual company powered by AI Agents.",
+		// Run/flag errors are reported once by main below — cobra's own
+		// "Error:" line plus the full usage dump is noise for operational
+		// failures like an unreachable provider or a bad corp config.
+		SilenceUsage:  true,
+		SilenceErrors: true,
 	}
 )
 
@@ -24,7 +29,8 @@ func init() {
 func main() {
 	rootCmd.AddCommand(initCmd, statusCmd, startCmd, stopCmd, restartCmd)
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		fmt.Fprintln(os.Stderr, "Run 'corpit --help' for usage.")
 		os.Exit(1)
 	}
 }

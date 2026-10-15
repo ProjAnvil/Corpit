@@ -1577,20 +1577,45 @@ func (e *Engine) SetCorpID(id string) {
 // engine is replaced.
 //
 // DSN_38 fail-fast: NewMemoryEngineWithDeps returns an error on any LadyM
-// construction failure (bad config, unreachable embedding provider, removed
-// legacy engine type). The old engine keeps running in that case — the swap
+// construction failure (bad config, unreachable embedding provider, unknown
+// engine type). The old engine keeps running in that case — the swap
 // only happens after the new engine was built successfully.
+//
+// DSN_38 erratum (2026-10-15): engine types retired by DSN_38 (fts5/chromem/
+// hybrid) no longer abort startup. Corps still carrying one of those legacy
+// segments are auto-healed to LadyM — the old chromem vector options are
+// mapped to their LadyM analogs so an existing Ollama/OpenAI embedding setup
+// survives — and the segment is rewritten so the heal happens exactly once.
+// Genuinely unknown types keep the fail-fast.
 func (e *Engine) ReloadMemoryEngine(ctx context.Context, corpID string) error {
 	corp, err := e.CorpManager.GetCorp(ctx, corpID)
 	if err != nil {
 		return fmt.Errorf("get corp %s for memory reload: %w", corpID, err)
 	}
 
+	configJSON := corp.Config
+	if healed, changed := healLegacyMemoryEngine(corp.Config); changed {
+		e.logger.Warn("legacy memory engine config auto-healed to LadyM (DSN_38 erratum); "+
+			"vector options mapped where possible — run a reindex after startup if retrieval looks thin",
+			"corp_id", corp.ID, "healed_type", healed.Type)
+		if err := e.CorpManager.UpdateCorpMemoryEngine(ctx, corp.ID, healed); err != nil {
+			return fmt.Errorf("heal legacy memory engine config: %w", err)
+		}
+		wrapped := struct {
+			MemoryEngine *memory.EngineConfig `json:"memory_engine"`
+		}{MemoryEngine: healed}
+		data, err := json.Marshal(wrapped)
+		if err != nil {
+			return fmt.Errorf("marshal healed engine config: %w", err)
+		}
+		configJSON = string(data)
+	}
+
 	newEngine, err := memory.NewMemoryEngineWithDeps(memory.EngineDeps{
 		DB:         e.DB,
 		CorpID:     corp.ID,
 		CorpName:   corp.Name,
-		ConfigJSON: corp.Config,
+		ConfigJSON: configJSON,
 		KeyResolver: func(ctx context.Context, providerType string) (string, string, error) {
 			return e.resolveProviderCredentials(ctx, providerType, "")
 		},
@@ -1612,6 +1637,51 @@ func (e *Engine) ReloadMemoryEngine(ctx context.Context, corpID string) error {
 	e.logger.Info("memory engine reloaded",
 		"corp_id", corp.ID, "engine_type", fmt.Sprintf("%T", newEngine))
 	return nil
+}
+
+// healLegacyMemoryEngine rewrites a pre-DSN_38 memory_engine segment
+// (fts5/chromem/hybrid) into LadyM. The old chromem vector options map to
+// their LadyM analogs (embedding provider/model/base URL) so an existing
+// Ollama/OpenAI embedding setup survives the heal; fts5/hybrid have no
+// analog and heal to LadyM defaults. Unknown types are NOT healed — the
+// factory's fail-fast stays authoritative for them.
+func healLegacyMemoryEngine(configJSON string) (*memory.EngineConfig, bool) {
+	cfg, ok := memory.ParseEngineConfigJSON(configJSON)
+	if !ok || cfg.Type == "" || cfg.Type == string(memory.EngineTypeLadyM) {
+		return nil, false
+	}
+	if !memory.RemovedEngineTypes[cfg.Type] {
+		return nil, false
+	}
+
+	healed := &memory.EngineConfig{Type: string(memory.EngineTypeLadyM)}
+	// chromem_options sits one level down in the canonical wrapped form
+	// ({"memory_engine":{...}}) and at the top in the bare form — both are
+	// accepted by ParseEngineConfigJSON, so unwrap first when present.
+	chromemJSON := configJSON
+	var wrapped struct {
+		MemoryEngine json.RawMessage `json:"memory_engine"`
+	}
+	if err := json.Unmarshal([]byte(configJSON), &wrapped); err == nil && len(wrapped.MemoryEngine) > 0 {
+		chromemJSON = string(wrapped.MemoryEngine)
+	}
+	var raw struct {
+		ChromemOptions *struct {
+			EmbeddingProvider string `json:"embedding_provider"`
+			EmbeddingModel    string `json:"embedding_model"`
+			EmbeddingBaseURL  string `json:"embedding_base_url"`
+		} `json:"chromem_options"`
+	}
+	_ = json.Unmarshal([]byte(chromemJSON), &raw)
+	if co := raw.ChromemOptions; co != nil &&
+		(co.EmbeddingProvider == "ollama" || co.EmbeddingProvider == "openai") {
+		healed.LadyMOptions = &memory.LadyMOptions{
+			Embedding:        co.EmbeddingProvider,
+			EmbeddingModel:   co.EmbeddingModel,
+			EmbeddingBaseURL: co.EmbeddingBaseURL,
+		}
+	}
+	return healed, true
 }
 
 // InitManagers initializes ChatRoomManager, TaskManager, and other managers

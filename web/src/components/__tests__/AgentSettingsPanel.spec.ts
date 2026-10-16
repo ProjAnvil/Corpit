@@ -361,4 +361,75 @@ describe('AgentSettingsPanel', () => {
       expect.objectContaining({ permission_mode: 'restricted' }),
     )
   })
+
+  // --- DSN_47 T8: temperature input with model_params clear semantics ---
+
+  function findTemperatureInput(wrapper: any) {
+    return wrapper.findAll('input[type="number"]').find(
+      (i: any) => (i.attributes('placeholder') ?? '').includes('跟随性格'),
+    )!
+  }
+
+  it('shows the explicit temperature from model_params on load', async () => {
+    const wrapper = await mountPanel({
+      model_params: { temperature: 0.7 },
+      effective_temperature: 0.7,
+    })
+    const input = findTemperatureInput(wrapper)
+    expect((input.element as HTMLInputElement).value).toBe('0.7')
+  })
+
+  it('renders the effective temperature in the placeholder when no explicit value is set', async () => {
+    const wrapper = await mountPanel({
+      model_params: {},
+      effective_temperature: 0.9,
+    })
+    const input = findTemperatureInput(wrapper)
+    expect((input.element as HTMLInputElement).value).toBe('')
+    expect(input.attributes('placeholder')).toContain('0.9')
+  })
+
+  it('submits an explicit empty model_params object when the input is cleared', async () => {
+    mockUpdateSettings.mockResolvedValue(makeSettings())
+
+    const wrapper = await mountPanel({
+      model_params: { temperature: 0.5 },
+      effective_temperature: 0.5,
+    })
+    const input = findTemperatureInput(wrapper)
+    await input.setValue('')
+
+    const saveBtn = wrapper.find('button.btn-primary')
+    await saveBtn.trigger('click')
+    await flushPromises()
+
+    expect(mockUpdateSettings).toHaveBeenCalledWith(
+      'a1',
+      expect.objectContaining({ model_params: {} }),
+    )
+  })
+
+  it('submits the parsed temperature when the input has a value', async () => {
+    mockUpdateSettings.mockResolvedValue(makeSettings())
+
+    const wrapper = await mountPanel({ effective_temperature: 0.6 })
+    const input = findTemperatureInput(wrapper)
+    await input.setValue('0.8')
+
+    const saveBtn = wrapper.find('button.btn-primary')
+    await saveBtn.trigger('click')
+    await flushPromises()
+
+    expect(mockUpdateSettings).toHaveBeenCalledWith(
+      'a1',
+      expect.objectContaining({ model_params: { temperature: 0.8 } }),
+    )
+  })
+
+  it('shows the anthropic range hint when partner is anthropic', async () => {
+    const wrapper = await mountPanel(
+      { provider: 'langchain', partner: 'anthropic', effective_temperature: 0.6 },
+    )
+    expect(wrapper.text()).toContain('Anthropic 上游建议 0–1')
+  })
 })

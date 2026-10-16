@@ -36,6 +36,9 @@ const partner = ref('')
 const temperament = ref<Temperament>('balanced')
 const toolMode = ref<ToolMode>('restricted')
 const disabledBuiltinTools = ref<string[]>([])
+// DSN_47: explicit temperature override. Empty string = follow temperament
+// (submitting an explicit empty model_params object clears the override).
+const temperature = ref<string | number>('')
 // permissionTier holds the canonical DSN_26 tier. The backend may return the
 // legacy "default" alias; we normalize it to "restricted" on load so the radio
 // group always reflects a real tier. New agents default to "restricted".
@@ -172,6 +175,7 @@ async function loadSettings() {
     temperament.value = settingsRes.personality?.temperament || 'balanced'
     toolMode.value = settingsRes.tool_mode || 'restricted'
     disabledBuiltinTools.value = settingsRes.disabled_builtin_tools ?? []
+    temperature.value = settingsRes.model_params?.temperature ?? ''
     // Normalize the stored permission_mode to a canonical DSN_26 tier. The
     // legacy "default" value (and empty string) alias to "restricted"; any
     // other unknown value also falls back to "restricted" (safe default).
@@ -264,6 +268,15 @@ function cancelOpenTier() {
   showOpenConfirm.value = false
 }
 
+// temperaturePlaceholder hints at the temperament-derived value currently in
+// effect (DSN_47): an empty input means "follow temperament".
+const temperaturePlaceholder = computed(() => {
+  const eff = settings.value?.effective_temperature
+  return eff != null
+    ? t('modelParams.temperaturePlaceholder', { effective: eff })
+    : t('modelParams.temperaturePlaceholderBare')
+})
+
 async function handleSave() {
   saving.value = true
   error.value = ''
@@ -286,6 +299,14 @@ async function handleSave() {
       // Always send the canonical tier. Even if the stored value was the
       // legacy "default", we persist "restricted" so the config migrates.
       permission_mode: permissionTier.value,
+      // DSN_47: an empty input submits an explicit empty model_params object
+      // (clears the override back to temperament-derived defaults); a
+      // non-empty value sets the explicit temperature.
+      model_params: (() => {
+        const s = String(temperature.value ?? '').trim()
+        const v = s === '' ? Number.NaN : parseFloat(s)
+        return Number.isNaN(v) ? {} : { temperature: v }
+      })(),
     })
     settings.value = updated
     success.value = '保存成功'
@@ -582,6 +603,29 @@ watch(() => props.agentId, () => {
               class="input input-bordered input-sm w-full text-xs"
             />
           </div>
+        </div>
+      </div>
+
+      <!-- Model params section (DSN_47: temperature override) -->
+      <div>
+        <div class="flex items-center gap-1.5 mb-2">
+          <Thermometer class="w-3.5 h-3.5 text-info" />
+          <span class="text-xs font-semibold uppercase tracking-wider text-base-content/50">{{ t('modelParams.sectionTitle') }}</span>
+        </div>
+        <div>
+          <label class="text-[11px] text-base-content/40 mb-0.5 block">{{ t('modelParams.temperatureLabel') }}</label>
+          <input
+            v-model="temperature"
+            type="number"
+            min="0"
+            max="2"
+            step="0.1"
+            class="input input-bordered input-sm w-full text-xs"
+            :placeholder="temperaturePlaceholder"
+          />
+          <p v-if="partner === 'anthropic'" class="text-[10px] text-base-content/40 mt-1">
+            {{ t('modelParams.anthropicHint') }}
+          </p>
         </div>
       </div>
 

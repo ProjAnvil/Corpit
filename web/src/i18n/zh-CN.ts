@@ -189,6 +189,13 @@ export default {
     search: '搜索',
     noData: '暂无数据',
   },
+  modelParams: {
+    sectionTitle: '模型参数',
+    temperatureLabel: 'Temperature',
+    temperaturePlaceholder: '跟随性格（当前 {effective}）',
+    temperaturePlaceholderBare: '跟随性格',
+    anthropicHint: 'Anthropic 上游建议 0–1',
+  },
   permission: {
     sectionTitle: '权限档位',
     sectionDesc: '控制 Agent 在沙箱内外的工具调用授权策略',

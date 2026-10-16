@@ -238,6 +238,11 @@ export interface AgentSettings {
   mcp_services?: string[]
   /** Absent = true (default: agent may use all enabled MCP services). */
   allow_all_mcp?: boolean
+  /** Explicit model params (DSN_47). A non-nil empty object clears overrides
+   *  back to temperament-derived defaults; omitted keys are left untouched. */
+  model_params?: { temperature?: number }
+  /** Effective temperature resolved by the backend (explicit > temperament-derived). */
+  effective_temperature?: number
 }
 
 export interface ExternalSkill {

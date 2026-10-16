@@ -188,6 +188,13 @@ export default {
     search: 'Search',
     noData: 'No data',
   },
+  modelParams: {
+    sectionTitle: 'Model Params',
+    temperatureLabel: 'Temperature',
+    temperaturePlaceholder: 'Follow temperament (current {effective})',
+    temperaturePlaceholderBare: 'Follow temperament',
+    anthropicHint: 'Anthropic upstream recommends 0–1',
+  },
   permission: {
     sectionTitle: 'Permission Tier',
     sectionDesc: 'Controls how tool-use requests are authorized inside and outside the sandbox',

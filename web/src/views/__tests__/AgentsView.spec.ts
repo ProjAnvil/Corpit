@@ -14,7 +14,7 @@ import zhCN from '@/i18n/zh-CN'
 import * as api from '@/api/client'
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { id: 'a1' } }),
+  useRoute: () => ({ params: { id: 'a1' }, query: {} }),
   useRouter: () => ({ push: vi.fn() }),
 }))
 

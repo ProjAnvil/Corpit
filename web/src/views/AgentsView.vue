@@ -148,7 +148,24 @@ function providerLabel(t: string): string {
 
 // Settings tab navigation
 type SettingsTab = 'profile' | 'personality' | 'tools' | 'skills' | 'model' | 'permissions'
-const activeSettingsTab = ref<SettingsTab>('profile')
+const settingsTabKeys: readonly SettingsTab[] = [
+  'profile', 'personality', 'tools', 'skills', 'model', 'permissions',
+]
+
+// DSN_47 T22: deep-link support — the initial tab comes from ?tab= in the
+// URL; absent or invalid values fall back to 'profile'.
+function resolveTabFromQuery(value: unknown): SettingsTab {
+  return typeof value === 'string' && (settingsTabKeys as readonly string[]).includes(value)
+    ? (value as SettingsTab)
+    : 'profile'
+}
+const activeSettingsTab = ref<SettingsTab>(resolveTabFromQuery(route.query.tab))
+
+// Keep the active tab in sync when ?tab= changes (e.g. re-entering the same
+// agent detail with a different tab, or browser back/forward navigation).
+watch(() => route.query.tab, (value) => {
+  activeSettingsTab.value = resolveTabFromQuery(value)
+})
 
 // DSN_47 T20: basic info editing (role / level / dept) on the profile tab.
 const basicRole = ref('')

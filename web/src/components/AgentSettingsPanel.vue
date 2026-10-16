@@ -7,6 +7,7 @@ import { getAgentSettings, updateAgentSettings, listTools, listProviders } from 
 import type { AgentSettings, Temperament, ToolMode, PermissionTier, PermissionMode, ToolInfo, ProviderConfig } from '@/types'
 import { X, Save, Check, Bot, Wrench, Brain, Thermometer, FolderSearch, ShieldCheck, ShieldOff, ShieldAlert, Eye, EyeOff, Lock, Unlock } from 'lucide-vue-next'
 import { agentColor, roleIcon } from '@/utils/agentColor'
+import { PARTNER_MODEL_HINTS } from '@/constants/models'
 
 const { t } = useI18n()
 
@@ -121,16 +122,11 @@ function providerLabel(t: string): string {
 
 // modelPlaceholder hints at valid model names based on the selected langchain
 // partner. Per DSN_25 design C: model stays a free text field because model
-// catalogs drift quickly; the placeholder just guides.
+// catalogs drift quickly; the placeholder just guides. Hints come from the
+// single frontend constant table (DSN_47 §5.2).
 const modelPlaceholder = computed(() => {
   if (provider.value !== 'langchain') return ''
-  switch (partner.value) {
-    case 'anthropic': return 'claude-sonnet-4-5'
-    case 'openai':    return 'gpt-4.1'
-    case 'gemini':    return 'gemini-2.5-flash'
-    case 'ollama':    return 'llama3'
-    default:          return '先选择 partner'
-  }
+  return PARTNER_MODEL_HINTS[partner.value] ?? '先选择 partner'
 })
 
 // Claude CLI built-in tools available in restricted mode

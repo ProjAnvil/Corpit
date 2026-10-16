@@ -12,6 +12,7 @@ import type { AgentSettings, Temperament, ToolMode, ToolInfo, RoleTemplate, Sess
 import AgentSkillsReadonly from '@/components/skills/AgentSkillsReadonly.vue'
 import AgentMcpReadonly from '@/components/mcp/AgentMcpReadonly.vue'
 import { agentColor, roleIcon } from '@/utils/agentColor'
+import { PARTNER_MODEL_HINTS } from '@/constants/models'
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
   Users, Brain, Wrench, Bot, Thermometer, Save, Check,
@@ -258,7 +259,7 @@ const newAgent = ref({
   persona: '',
   temperament: 'balanced' as Temperament,
   provider: 'langchain',
-  model: 'claude-sonnet-4-5',
+  model: '',
   // Selected provider config id (the agent inherits provider/model/partner
   // from the chosen config instance — see DSN_25 / provider-binding refactor).
   providerConfigId: '' as string,
@@ -338,7 +339,7 @@ function isTemplateDisabled(tmpl: RoleTemplate): boolean {
 }
 
 function openCreateModalFresh() {
-  newAgent.value = { name: '', templateName: '', role: '', level: 'IC', deptId: '', persona: '', temperament: 'balanced', provider: 'langchain', model: 'claude-sonnet-4-5', providerConfigId: '', partner: '', toolMode: 'restricted', disabledBuiltinTools: [] }
+  newAgent.value = { name: '', templateName: '', role: '', level: 'IC', deptId: '', persona: '', temperament: 'balanced', provider: 'langchain', model: '', providerConfigId: '', partner: '', toolMode: 'restricted', disabledBuiltinTools: [] }
   openCreateModal()
 }
 
@@ -394,7 +395,9 @@ async function handleCreate() {
       level: newAgent.value.level,
       dept_id: newAgent.value.deptId,
       provider: newAgent.value.provider || 'langchain',
-      model: newAgent.value.model || 'claude-sonnet-4-5',
+      model: newAgent.value.model
+        || roleTemplates.value.find((t) => t.name === newAgent.value.templateName)?.default_model
+        || '',
       partner: newAgent.value.provider === 'langchain' && newAgent.value.partner
         ? newAgent.value.partner
         : undefined,
@@ -791,7 +794,7 @@ watch(activeSettingsTab, (tab) => {
               </div>
               <div>
                 <label class="text-xs text-base-content/40 mb-1 block">Model</label>
-                <input v-model="model" type="text" class="input input-bordered input-sm w-full text-sm" placeholder="claude-sonnet-4-20250514" />
+                <input v-model="model" type="text" class="input input-bordered input-sm w-full text-sm" :placeholder="PARTNER_MODEL_HINTS['anthropic']" />
               </div>
               <div>
                 <label class="text-xs text-base-content/40 mb-1 block">最大回合数</label>

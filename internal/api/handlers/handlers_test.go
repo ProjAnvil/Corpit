@@ -1002,6 +1002,196 @@ func TestUpdateAgentSettings_PermissionMode_Omitted_KeepsExistingValue(t *testin
 	assert.Equal(t, "z", raw["personality"].(map[string]any)["persona"])
 }
 
+// TestUpdateAgentSettings_RoundTrip_KeepsWorkspaceScopeAndAliases is the
+// DSN_47 MAJOR-2 guard: every key persisted in agents.config must survive
+// UpdateAgentSettings' unmarshal→modify→marshal round-trip. agentConfigJSON
+// historically lacked workspace_scope/aliases, so saving agent settings
+// silently dropped them (latent bug).
+func TestUpdateAgentSettings_RoundTrip_KeepsWorkspaceScopeAndAliases(t *testing.T) {
+	ctx := context.Background()
+	env := setupEnv(t)
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+
+	ag := &repository.Agent{
+		CorpID:   env.eng.CorpID(),
+		DeptID:   dept.ID,
+		Name:     "RoundTrip",
+		Role:     "Dev",
+		Level:    "IC",
+		Provider: "langchain",
+		Model:    "claude-sonnet-4-20250514",
+		Status:   "idle",
+		Config:   `{"personality":{"persona":"calm","temperament":"steady"},"max_turns":5,"workspace_scope":"src","aliases":["RT","rt-agent"]}`,
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
+
+	// Touch an unrelated field only; both keys must survive the rewrite.
+	resp := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+ag.ID+"/settings", `{"max_turns":9}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// Direct DB read — the authoritative round-trip check.
+	var cfgJSON string
+	require.NoError(t, env.db.QueryRowContext(ctx,
+		`SELECT config FROM agents WHERE id=?`, ag.ID).Scan(&cfgJSON))
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal([]byte(cfgJSON), &raw))
+	assert.Equal(t, "src", raw["workspace_scope"],
+		"workspace_scope dropped by UpdateAgentSettings round-trip; config=%s", cfgJSON)
+	assert.Equal(t, []any{"RT", "rt-agent"}, raw["aliases"],
+		"aliases dropped by UpdateAgentSettings round-trip; config=%s", cfgJSON)
+	assert.EqualValues(t, 9, raw["max_turns"])
+
+	// GET read-back stays healthy too.
+	resp2 := doGet(t, env.app, "/api/v1/agents/"+ag.ID+"/settings")
+	assert.Equal(t, http.StatusOK, resp2.StatusCode)
+}
+
+// TestUpdateAgentSettings_ModelParams_TemperatureValidation (DSN_47 §3.2):
+// an explicit temperature outside [0, 2] must be rejected with 400 before
+// any config rewrite.
+func TestUpdateAgentSettings_ModelParams_TemperatureValidation(t *testing.T) {
+	ctx := context.Background()
+	env := setupEnv(t)
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+	ag := &repository.Agent{
+		CorpID:   env.eng.CorpID(),
+		DeptID:   dept.ID,
+		Name:     "TempRange",
+		Role:     "Dev",
+		Level:    "IC",
+		Provider: "langchain",
+		Model:    "m",
+		Status:   "idle",
+		Config:   `{"personality":{"persona":"x","temperament":"balanced"}}`,
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
+
+	for _, bad := range []string{"2.5", "-0.5"} {
+		resp := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+ag.ID+"/settings",
+			`{"model_params":{"temperature":`+bad+`}}`)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode,
+			"temperature %s must be rejected", bad)
+	}
+}
+
+// TestUpdateAgentSettings_ModelParams_EchoAndEffectiveTemperature (DSN_47
+// §3.2): an explicit temperature is persisted, echoed back, and drives
+// effective_temperature; without model_params the effective value falls
+// back to the temperament-derived default (steady → 0.3).
+func TestUpdateAgentSettings_ModelParams_EchoAndEffectiveTemperature(t *testing.T) {
+	ctx := context.Background()
+	env := setupEnv(t)
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+
+	mk := func(name string) *repository.Agent {
+		ag := &repository.Agent{
+			CorpID:   env.eng.CorpID(),
+			DeptID:   dept.ID,
+			Name:     name,
+			Role:     "Dev",
+			Level:    "IC",
+			Provider: "langchain",
+			Model:    "m",
+			Status:   "idle",
+			Config:   `{"personality":{"persona":"x","temperament":"steady"},"max_turns":5}`,
+		}
+		require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
+		return ag
+	}
+	explicit := mk("TempExplicit")
+	fallback := mk("TempFallback")
+
+	resp := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+explicit.ID+"/settings",
+		`{"model_params":{"temperature":0.7}}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	got := readBody(t, resp)
+	mp, ok := got["model_params"].(map[string]any)
+	require.True(t, ok, "model_params missing from response: %v", got)
+	temp, _ := mp["temperature"].(float64)
+	assert.InDelta(t, 0.7, temp, 1e-9)
+	eff, _ := got["effective_temperature"].(float64)
+	assert.InDelta(t, 0.7, eff, 1e-9)
+
+	// Persisted in the config JSON (DB-level).
+	var cfgJSON string
+	require.NoError(t, env.db.QueryRowContext(ctx,
+		`SELECT config FROM agents WHERE id=?`, explicit.ID).Scan(&cfgJSON))
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal([]byte(cfgJSON), &raw))
+	mpRaw, ok := raw["model_params"].(map[string]any)
+	require.True(t, ok, "model_params not persisted; config=%s", cfgJSON)
+	tempRaw, _ := mpRaw["temperature"].(float64)
+	assert.InDelta(t, 0.7, tempRaw, 1e-9)
+
+	// GET echoes the same values.
+	resp2 := doGet(t, env.app, "/api/v1/agents/"+explicit.ID+"/settings")
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	got2 := readBody(t, resp2)
+	mp2, _ := got2["model_params"].(map[string]any)
+	require.NotNil(t, mp2, "model_params missing from GET: %v", got2)
+	temp2, _ := mp2["temperature"].(float64)
+	assert.InDelta(t, 0.7, temp2, 1e-9)
+	eff2, _ := got2["effective_temperature"].(float64)
+	assert.InDelta(t, 0.7, eff2, 1e-9)
+
+	// No model_params + steady → effective_temperature == 0.3.
+	respF := doGet(t, env.app, "/api/v1/agents/"+fallback.ID+"/settings")
+	require.Equal(t, http.StatusOK, respF.StatusCode)
+	gotF := readBody(t, respF)
+	assert.Nil(t, gotF["model_params"])
+	effF, _ := gotF["effective_temperature"].(float64)
+	assert.InDelta(t, 0.3, effF, 1e-9)
+}
+
+// TestUpdateAgentSettings_ModelParams_ClearRestoresDefault (DSN_47 §3.2
+// MAJOR-3): sending a non-nil empty model_params object clears the stored
+// overrides (omitempty drops the key) and effective_temperature falls back
+// to the temperament-derived default.
+func TestUpdateAgentSettings_ModelParams_ClearRestoresDefault(t *testing.T) {
+	ctx := context.Background()
+	env := setupEnv(t)
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+	ag := &repository.Agent{
+		CorpID:   env.eng.CorpID(),
+		DeptID:   dept.ID,
+		Name:     "TempClear",
+		Role:     "Dev",
+		Level:    "IC",
+		Provider: "langchain",
+		Model:    "m",
+		Status:   "idle",
+		Config:   `{"personality":{"persona":"x","temperament":"steady"},"max_turns":5,"model_params":{"temperature":0.85}}`,
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
+
+	// Baseline: seeded explicit value drives the effective temperature.
+	resp := doGet(t, env.app, "/api/v1/agents/"+ag.ID+"/settings")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	got := readBody(t, resp)
+	eff, _ := got["effective_temperature"].(float64)
+	assert.InDelta(t, 0.85, eff, 1e-9)
+
+	// Clear: {} must remove the stored override entirely.
+	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+ag.ID+"/settings", `{"model_params":{}}`)
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+
+	var cfgJSON string
+	require.NoError(t, env.db.QueryRowContext(ctx,
+		`SELECT config FROM agents WHERE id=?`, ag.ID).Scan(&cfgJSON))
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal([]byte(cfgJSON), &raw))
+	assert.NotContains(t, raw, "model_params",
+		"model_params must be dropped on clear; config=%s", cfgJSON)
+
+	got2 := readBody(t, resp2)
+	eff2, _ := got2["effective_temperature"].(float64)
+	assert.InDelta(t, 0.3, eff2, 1e-9) // steady default restored
+}
+
 // --- Provider Handler Tests ---
 
 func TestListProviders_Empty(t *testing.T) {

@@ -1441,6 +1441,22 @@ type agentSettingsDTO struct {
 	// MCP assembly (DSN_40): allow_all_mcp omitted = true (default).
 	MCPServices []string `json:"mcp_services,omitempty"`
 	AllowAllMCP *bool    `json:"allow_all_mcp,omitempty"`
+	// Model sampling overrides (DSN_47 §3.2): explicit values win over the
+	// temperament-derived default; EffectiveTemperature reports which value
+	// the engine would resolve at boot.
+	ModelParams          *modelParamsJSON `json:"model_params,omitempty"`
+	EffectiveTemperature float64          `json:"effective_temperature"`
+}
+
+// effectiveTemperature resolves the agent's effective temperature: an
+// explicit model_params.temperature wins; otherwise the temperament-derived
+// default. Reuses agent.Temperament(...).Temperature() so the mapping cannot
+// drift from the engine's boot-time resolution (DSN_47 §3.2 MINOR-10).
+func effectiveTemperature(cfg agentConfigJSON) float64 {
+	if cfg.ModelParams != nil && cfg.ModelParams.Temperature != nil {
+		return *cfg.ModelParams.Temperature
+	}
+	return agent.Temperament(cfg.Personality.Temperament).Temperature()
 }
 
 type personalityDTO struct {
@@ -1477,6 +1493,8 @@ func (h *Handler) GetAgentSettings(c fiber.Ctx) error {
 		PermissionMode:       cfg.PermissionMode,
 		MCPServices:          cfg.MCPServices,
 		AllowAllMCP:          cfg.AllowAllMCP,
+		ModelParams:          cfg.ModelParams,
+		EffectiveTemperature: effectiveTemperature(cfg),
 	})
 }
 
@@ -1495,6 +1513,21 @@ type agentConfigJSON struct {
 	MCPServices          []string `json:"mcp_services,omitempty"`
 	AllowAllMCP          *bool    `json:"allow_all_mcp,omitempty"`
 	Partner              string   `json:"partner,omitempty"`
+	// Round-trip preservation (DSN_47 §3.2 MAJOR-2): these keys already live
+	// in agents.config but were previously absent here, so UpdateAgentSettings
+	// silently dropped them on save.
+	WorkspaceScope string   `json:"workspace_scope,omitempty"`
+	Aliases        []string `json:"aliases,omitempty"`
+	// Model sampling overrides (DSN_47 §3.2).
+	ModelParams *modelParamsJSON `json:"model_params,omitempty"`
+}
+
+// modelParamsJSON mirrors the per-agent model sampling overrides stored in
+// agents.config (DSN_47 §3.2). Pointer fields distinguish "explicitly set"
+// from "absent"; on update a non-nil object with no values (e.g. `{}`) clears
+// all overrides.
+type modelParamsJSON struct {
+	Temperature *float64 `json:"temperature,omitempty"`
 }
 
 type updateAgentSettingsReq struct {
@@ -1510,6 +1543,10 @@ type updateAgentSettingsReq struct {
 	PermissionMode       *string         `json:"permission_mode,omitempty"`
 	MCPServices          *[]string       `json:"mcp_services,omitempty"`
 	AllowAllMCP          *bool           `json:"allow_all_mcp,omitempty"`
+	// ModelParams (DSN_47 §3.2): nil = leave unchanged; a non-nil object
+	// replaces the stored overrides (an empty `{}` clears them so boot falls
+	// back to the temperament-derived default).
+	ModelParams *modelParamsJSON `json:"model_params,omitempty"`
 }
 
 // UpdateAgentSettings updates an agent's prompt/skill configuration.
@@ -1582,12 +1619,28 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		partner := strings.TrimSpace(*req.Partner)
 		if partner != "" {
 			switch partner {
-			case "anthropic", "openai", "ollama":
+			case "anthropic", "openai", "ollama", "gemini":
 			default:
-				return fiber.NewError(fiber.StatusBadRequest, "partner must be one of: anthropic, openai, ollama")
+				return fiber.NewError(fiber.StatusBadRequest, "partner must be one of: anthropic, openai, ollama, gemini")
 			}
 		}
 		cfg.Partner = partner
+	}
+	if req.ModelParams != nil {
+		if req.ModelParams.Temperature != nil {
+			t := *req.ModelParams.Temperature
+			if t < 0 || t > 2 {
+				return fiber.NewError(fiber.StatusBadRequest, "model_params.temperature must be within [0, 2]")
+			}
+			if cfg.ModelParams == nil {
+				cfg.ModelParams = &modelParamsJSON{}
+			}
+			cfg.ModelParams.Temperature = req.ModelParams.Temperature
+		} else {
+			// Non-nil but no explicit value (e.g. `{}`) clears all overrides;
+			// omitempty drops the key so boot falls back to the temperament.
+			cfg.ModelParams = nil
+		}
 	}
 
 	// Serialize back
@@ -1638,6 +1691,8 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		PermissionMode:       cfg.PermissionMode,
 		MCPServices:          cfg.MCPServices,
 		AllowAllMCP:          cfg.AllowAllMCP,
+		ModelParams:          cfg.ModelParams,
+		EffectiveTemperature: effectiveTemperature(cfg),
 	})
 }
 

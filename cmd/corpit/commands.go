@@ -734,13 +734,9 @@ func setupProvider(ctx context.Context, db *sql.DB, encKeyRepo *repository.Encry
 		return nil
 	}
 
-	// Read model (optional)
-	fmt.Printf("   Enter model name (press Enter for default): ")
-	model, _ := reader.ReadString('\n')
-	model = strings.TrimSpace(model)
-
 	// Build config JSON. The partner key selects the upstream inside the
 	// langchain engine; api_key_encrypted is omitted for keyless configs.
+	// DSN_47 §9.2: provider profiles carry credentials only — no model key.
 	configData := map[string]string{
 		"partner": partner,
 	}
@@ -755,9 +751,6 @@ func setupProvider(ctx context.Context, db *sql.DB, encKeyRepo *repository.Encry
 			return fmt.Errorf("encrypt API key: %w", err)
 		}
 		configData["api_key_encrypted"] = encryptedKey
-	}
-	if model != "" {
-		configData["model"] = model
 	}
 	configJSON, _ := json.Marshal(configData)
 

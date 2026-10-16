@@ -1221,7 +1221,8 @@ func TestCreateProvider_And_ListProviders(t *testing.T) {
 	assert.Equal(t, "my-ollama", created["name"])
 	assert.Equal(t, "langchain", created["type"])
 	assert.Equal(t, "ollama", created["partner"])
-	assert.Equal(t, "llama3", created["model"])
+	// DSN_47 §9.2: the model field is retired — accepted but dropped.
+	assert.NotContains(t, created, "model")
 	assert.Equal(t, "http://my-remote:11434", created["base_url"])
 
 	// List should return one more than initial
@@ -1284,7 +1285,8 @@ func TestUpdateProvider_BaseURL(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp2.StatusCode)
 	updated := readBody(t, resp2)
 	assert.Equal(t, "http://new-host:11434", updated["base_url"])
-	assert.Equal(t, "qwen2", updated["model"])
+	// DSN_47 §9.2: model in the update payload is a no-op.
+	assert.NotContains(t, updated, "model")
 }
 
 func TestDeleteProvider(t *testing.T) {

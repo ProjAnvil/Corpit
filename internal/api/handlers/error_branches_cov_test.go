@@ -617,11 +617,10 @@ func TestHCProviderMalformedConfigBranches(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 	})
 	t.Run("update resets config to empty map", func(t *testing.T) {
-		resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"model":"m2"}`)
+		resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"base_url":"http://fresh:1"}`)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		body := readBody(t, resp)
-		assert.Equal(t, "m2", body["model"])
-		assert.Empty(t, body["base_url"], "invalid prior config must be discarded")
+		assert.Equal(t, "http://fresh:1", body["base_url"], "invalid prior config must be discarded")
 	})
 }
 

@@ -96,24 +96,23 @@ func TestHealthChecker_ProbeOnce_OllamaPartnerDown(t *testing.T) {
 }
 
 func TestHealthChecker_ProbeOnce_OpenAIPartnerOK(t *testing.T) {
-	// The openai partner's default Invoke posts to the OpenAI Responses
-	// API (/responses), so the mock answers with a minimal valid response
-	// payload containing one assistant output_text item.
+	// The openai partner with a custom BaseURL routes to the Chat
+	// Completions API (DSN_46: third-party OpenAI-compatible endpoints
+	// reject the Responses API's tool serialization), so the mock answers
+	// with a minimal valid chat.completion payload.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(map[string]any{
-			"id":    "resp_1",
-			"model": "gpt-4o-mini",
-			"output": []any{map[string]any{
-				"type": "message",
-				"role": "assistant",
-				"content": []any{map[string]any{
-					"type": "output_text",
-					"text": "ok",
-				}},
+			"id":     "cc_1",
+			"object": "chat.completion",
+			"model":  "gpt-4o-mini",
+			"choices": []any{map[string]any{
+				"index":         0,
+				"message":       map[string]any{"role": "assistant", "content": "ok"},
+				"finish_reason": "stop",
 			}},
-			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
+			"usage": map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
 		})
 	}))
 	defer srv.Close()

@@ -251,6 +251,16 @@ func buildPartnerChatModel(partner string, opts *QueryOptions) (language.ChatMod
 		return cm, nil
 	case PartnerOpenAI:
 		cm := openaipartner.NewChatModel(modelOpts...)
+		// A custom BaseURL means a third-party OpenAI-compatible endpoint
+		// (DeepSeek, Zhipu, vLLM, ...). Those endpoints fully implement
+		// /chat/completions but commonly reject the Responses API — the
+		// Responses builder serializes tool results as role="tool" message
+		// items, which such endpoints refuse with 422 "unknown variant
+		// `tool`" once a tool call lands in the history. Only the first-party
+		// OpenAI endpoint keeps the Responses API.
+		if opts.BaseURL != "" {
+			cm = cm.WithChatCompletions()
+		}
 		return cm, nil
 	case PartnerOllama:
 		// ollama typically needs no API key; an empty key is fine.

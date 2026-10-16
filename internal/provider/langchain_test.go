@@ -839,3 +839,35 @@ func TestBuildPartnerChatModel_Gemini(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, cm, "gemini partner must construct a chat model")
 }
+
+// TestBuildPartnerChatModel_OpenAICustomBaseURLUsesChatCompletions pins the
+// DSN_46 compatibility rule: a custom BaseURL means a third-party
+// OpenAI-compatible endpoint (DeepSeek, Zhipu, vLLM, ...). Those endpoints
+// fully implement /chat/completions but commonly reject the Responses API —
+// observed in the wild: DeepSeek returns 422 "unknown variant `tool`,
+// expected one of `user`, `assistant`, `system`, `developer`" because the
+// Responses builder serializes tool results as role="tool" message items.
+// Only the first-party OpenAI endpoint (no BaseURL override) keeps the
+// Responses API.
+func TestBuildPartnerChatModel_OpenAICustomBaseURLUsesChatCompletions(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"cc-1","object":"chat.completion","model":"deepseek-v4-pro","choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+	}))
+	defer srv.Close()
+
+	cm, err := buildPartnerChatModel(PartnerOpenAI, &QueryOptions{
+		Model:   "deepseek-v4-pro",
+		BaseURL: srv.URL,
+		APIKey:  "sk-test",
+	})
+	require.NoError(t, err)
+
+	out, err := cm.Invoke(context.Background(), []messages.Message{messages.Human("ping")})
+	require.NoError(t, err)
+	assert.Equal(t, "/chat/completions", gotPath,
+		"a custom BaseURL must route to the Chat Completions API")
+	assert.Equal(t, "pong", out.Content)
+}

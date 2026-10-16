@@ -35,6 +35,7 @@ var migrations = []Migration{
 	{Version: 19, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 	{Version: 20, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
 	{Version: 21, SQL: ddlCorpV19},                   // DSN_45: retire claude_sdk / claude / claude-api
+	{Version: 22, SQL: ddlV21b},                      // DSN_47: retire legacy claude default_provider in role_templates
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -43,6 +44,7 @@ var globalMigrations = []Migration{
 	{Version: 2, SQL: ddlGlobalV2},
 	{Version: 3, SQL: ddlGlobalV3},
 	{Version: 4, SQL: ddlGlobalV4}, // app_settings (DSN_32 §4.5.2)
+	{Version: 5, SQL: ddlV21b},     // DSN_47: retire legacy claude default_provider in role_templates
 }
 var corpMigrations = []Migration{
 	{Version: 1, SQL: ddlCorpV1},
@@ -930,7 +932,7 @@ CREATE INDEX IF NOT EXISTS idx_mcp_services_corp ON mcp_services(corp_id);
 // ddlCorpV18 extends decision_records with the decision-engine audit columns
 // (DSN_44 §4.6): which engine judged the CONSIDER zone, its noul probability,
 // the run mode at judgment time, and the engine call latency. Old rows carry
-// zero values (engine='' means the legacy paths — same backward-compatibility
+// zero values (engine=” means the legacy paths — same backward-compatibility
 // convention as the reason/selected_by columns in ddlCorpV12).
 const ddlCorpV18 = `
 ALTER TABLE decision_records ADD COLUMN engine TEXT NOT NULL DEFAULT '';
@@ -957,6 +959,14 @@ ALTER TABLE decision_records ADD COLUMN engine_latency_ms INTEGER NOT NULL DEFAU
 const ddlCorpV19 = `
 UPDATE scheduler_configs SET agent_backend = 'langchain' WHERE agent_backend = 'claude_sdk';
 UPDATE agents SET provider = 'langchain' WHERE provider IN ('claude', 'claude-api');
+`
+
+// ddlV21b retires the legacy "claude"/"claude-api" default_provider values in
+// role_templates (DSN_47 §5.2.6). agents.provider was already fixed by
+// ddlCorpV19 (corp V20 / single V21). Registered as single V22 and global V5 —
+// the corp DB has no role_templates table and needs no migration.
+const ddlV21b = `
+UPDATE role_templates SET default_provider='langchain' WHERE default_provider IN ('claude','claude-api');
 `
 
 // ddlMemoriesFTSTrigramRebuild rebuilds the memories_fts virtual table with

@@ -21,26 +21,46 @@ type providerConfigDTO struct {
 	Model     string `json:"model,omitempty"`
 	BaseURL   string `json:"base_url,omitempty"`
 	Partner   string `json:"partner,omitempty"`
+	APIStyle  string `json:"api_style,omitempty"`
 	APIKey    string `json:"api_key,omitempty"` // masked by default
 	HasAPIKey bool   `json:"has_api_key"`
 	CreatedAt string `json:"created_at"`
 }
 
 type createProviderRequest struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	APIKey  string `json:"api_key"`
-	Model   string `json:"model,omitempty"`
-	BaseURL string `json:"base_url,omitempty"`
-	Partner string `json:"partner,omitempty"`
-	Enabled *bool  `json:"enabled,omitempty"`
+	Name     string  `json:"name"`
+	Type     string  `json:"type"`
+	APIKey   string  `json:"api_key"`
+	Model    string  `json:"model,omitempty"`
+	BaseURL  string  `json:"base_url,omitempty"`
+	Partner  string  `json:"partner,omitempty"`
+	APIStyle *string `json:"api_style,omitempty"`
+	Enabled  *bool   `json:"enabled,omitempty"`
 }
 
 type updateProviderRequest struct {
-	APIKey  *string `json:"api_key,omitempty"`
-	Model   *string `json:"model,omitempty"`
-	BaseURL *string `json:"base_url,omitempty"`
-	Enabled *bool   `json:"enabled,omitempty"`
+	APIKey   *string `json:"api_key,omitempty"`
+	Model    *string `json:"model,omitempty"`
+	BaseURL  *string `json:"base_url,omitempty"`
+	APIStyle *string `json:"api_style,omitempty"`
+	Enabled  *bool   `json:"enabled,omitempty"`
+}
+
+// validateAPIStyle enforces the DSN_47 §3.1 api_style contract: the option
+// is only meaningful for the openai partner of the langchain provider, and
+// when set must be a legal enum value. It returns the 400 error message, or
+// "" when the value is acceptable (including the empty "automatic" value).
+func validateAPIStyle(providerType, partner, apiStyle string) string {
+	if apiStyle == "" {
+		return ""
+	}
+	if providerType != "langchain" || partner != "openai" {
+		return "api_style is only valid for the openai partner"
+	}
+	if apiStyle != "responses" && apiStyle != "chat_completions" {
+		return `api_style must be "responses" or "chat_completions"`
+	}
+	return ""
 }
 
 // toProviderDTO converts a ProviderConfig to a DTO with masked API key.
@@ -59,6 +79,7 @@ func toProviderDTO(pc *repository.ProviderConfig) providerConfigDTO {
 		dto.Model = configMap["model"]
 		dto.BaseURL = configMap["base_url"]
 		dto.Partner = configMap["partner"]
+		dto.APIStyle = configMap["api_style"]
 		if _, ok := configMap["api_key_encrypted"]; ok {
 			dto.HasAPIKey = true
 		}
@@ -137,6 +158,16 @@ func (h *Handler) CreateProvider(c fiber.Ctx) error {
 		})
 	}
 
+	apiStyle := ""
+	if req.APIStyle != nil {
+		apiStyle = *req.APIStyle
+	}
+	if msg := validateAPIStyle(req.Type, req.Partner, apiStyle); msg != "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": fiber.Map{"message": msg},
+		})
+	}
+
 	ctx := c.Context()
 
 	// Build config JSON with encrypted API key
@@ -149,6 +180,9 @@ func (h *Handler) CreateProvider(c fiber.Ctx) error {
 	}
 	if req.Partner != "" {
 		configData["partner"] = req.Partner
+	}
+	if apiStyle != "" {
+		configData["api_style"] = apiStyle
 	}
 
 	if req.APIKey != "" {
@@ -242,6 +276,20 @@ func (h *Handler) UpdateProvider(c fiber.Ctx) error {
 			delete(configData, "base_url")
 		} else {
 			configData["base_url"] = *req.BaseURL
+		}
+	}
+	if req.APIStyle != nil {
+		// The update request carries no partner field: validation consults
+		// the stored config (DSN_47 §3.1).
+		if msg := validateAPIStyle(existing.Type, configData["partner"], *req.APIStyle); msg != "" {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": fiber.Map{"message": msg},
+			})
+		}
+		if *req.APIStyle == "" {
+			delete(configData, "api_style")
+		} else {
+			configData["api_style"] = *req.APIStyle
 		}
 	}
 	if req.Enabled != nil {
@@ -382,9 +430,10 @@ func (h *Handler) PingProvider(c fiber.Ctx) error {
 	}
 
 	opts := &provider.QueryOptions{
-		Model:   model,
-		BaseURL: configData["base_url"],
-		Partner: configData["partner"],
+		Model:    model,
+		BaseURL:  configData["base_url"],
+		Partner:  configData["partner"],
+		APIStyle: configData["api_style"],
 	}
 
 	// Decrypt API key and inject via QueryOptions (thread-safe).
@@ -434,11 +483,12 @@ func providerDefaultModel(providerType, partner string) string {
 // PingTestProvider tests connectivity for a provider config WITHOUT saving it first.
 func (h *Handler) PingTestProvider(c fiber.Ctx) error {
 	var req struct {
-		Type    string `json:"type"`
-		APIKey  string `json:"api_key"`
-		Model   string `json:"model"`
-		BaseURL string `json:"base_url"`
-		Partner string `json:"partner"`
+		Type     string `json:"type"`
+		APIKey   string `json:"api_key"`
+		Model    string `json:"model"`
+		BaseURL  string `json:"base_url"`
+		Partner  string `json:"partner"`
+		APIStyle string `json:"api_style"`
 	}
 	if err := c.Bind().JSON(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -468,12 +518,21 @@ func (h *Handler) PingTestProvider(c fiber.Ctx) error {
 		})
 	}
 
+	// api_style follows the same save-validation rules (DSN_47 §3.1): only
+	// the openai partner may carry it, and it must be a legal enum value.
+	// Positioned after Registry.Has and before Registry.Create.
+	if msg := validateAPIStyle(req.Type, req.Partner, req.APIStyle); msg != "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": fiber.Map{"message": msg},
+		})
+	}
+
 	model := req.Model
 	if model == "" {
 		model = providerDefaultModel(req.Type, req.Partner)
 	}
 
-	opts := &provider.QueryOptions{Model: model, BaseURL: req.BaseURL, APIKey: req.APIKey, Partner: req.Partner}
+	opts := &provider.QueryOptions{Model: model, BaseURL: req.BaseURL, APIKey: req.APIKey, Partner: req.Partner, APIStyle: req.APIStyle}
 
 	ctx := c.Context()
 	p, err := h.eng.ProviderRegistry.Create(req.Type, nil, opts)

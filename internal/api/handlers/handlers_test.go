@@ -1343,3 +1343,129 @@ func TestPingTestProvider_MissingType(t *testing.T) {
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers/ping-test", body)
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
+
+// --- DSN_47: provider api_style (openai-partner-only advanced option) ---
+
+func TestCreateProvider_APIStyle_NonOpenAIPartnerRejected(t *testing.T) {
+	env := setupEnv(t)
+	body := `{"name":"anthropic-style","type":"langchain","partner":"anthropic","api_style":"responses"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	msg := readBody(t, resp)["error"].(map[string]any)["message"].(string)
+	assert.Contains(t, msg, "api_style is only valid for the openai partner")
+}
+
+func TestCreateProvider_APIStyle_InvalidEnumRejected(t *testing.T) {
+	env := setupEnv(t)
+	body := `{"name":"bogus-style","type":"langchain","partner":"openai","api_style":"bogus"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	msg := readBody(t, resp)["error"].(map[string]any)["message"].(string)
+	assert.Contains(t, msg, `api_style must be "responses" or "chat_completions"`)
+}
+
+func TestCreateProvider_APIStyle_EchoedInListAndGet(t *testing.T) {
+	env := setupEnv(t)
+	body := `{"name":"styled-openai","type":"langchain","partner":"openai","api_style":"responses"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	created := readBody(t, resp)
+	assert.Equal(t, "responses", created["api_style"])
+	id := created["id"].(string)
+
+	resp2 := doGet(t, env.app, "/api/v1/providers/"+id)
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	assert.Equal(t, "responses", readBody(t, resp2)["api_style"])
+
+	resp3 := doGet(t, env.app, "/api/v1/providers")
+	require.Equal(t, http.StatusOK, resp3.StatusCode)
+	found := false
+	for _, p := range readBody(t, resp3)["providers"].([]any) {
+		pm := p.(map[string]any)
+		if pm["id"] == id {
+			found = true
+			assert.Equal(t, "responses", pm["api_style"])
+		}
+	}
+	assert.True(t, found, "created provider must appear in list")
+}
+
+func TestUpdateProvider_APIStyle_SetAndClear(t *testing.T) {
+	env := setupEnv(t)
+	body := `{"name":"upd-style","type":"langchain","partner":"openai","api_style":"responses"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	id := readBody(t, resp)["id"].(string)
+
+	// Set to the other legal value.
+	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"api_style":"chat_completions"}`)
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	assert.Equal(t, "chat_completions", readBody(t, resp2)["api_style"])
+
+	// Empty string clears the key: the DTO must omit it entirely.
+	resp3 := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"api_style":""}`)
+	require.Equal(t, http.StatusOK, resp3.StatusCode)
+	updated := readBody(t, resp3)
+	_, present := updated["api_style"]
+	assert.False(t, present, "empty api_style must delete the key (omitted, not echoed as \"\")")
+
+	// Invalid enum on update is rejected too.
+	resp4 := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"api_style":"bogus"}`)
+	require.Equal(t, http.StatusBadRequest, resp4.StatusCode)
+	msg := readBody(t, resp4)["error"].(map[string]any)["message"].(string)
+	assert.Contains(t, msg, `api_style must be "responses" or "chat_completions"`)
+}
+
+func TestUpdateProvider_APIStyle_NonOpenAIPartnerRejected(t *testing.T) {
+	env := setupEnv(t)
+	// The update request has no partner field: validation must consult the
+	// stored config's partner (anthropic here).
+	body := `{"name":"upd-anthropic","type":"langchain","partner":"anthropic"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	id := readBody(t, resp)["id"].(string)
+
+	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"api_style":"responses"}`)
+	require.Equal(t, http.StatusBadRequest, resp2.StatusCode)
+	msg := readBody(t, resp2)["error"].(map[string]any)["message"].(string)
+	assert.Contains(t, msg, "api_style is only valid for the openai partner")
+}
+
+func TestPingTestProvider_APIStyle_Validation(t *testing.T) {
+	env := setupEnv(t)
+	// All bodies pin an unreachable local base_url so that, regardless of
+	// validation outcome, no request ever leaves the machine. The generous
+	// timeout mirrors TestHCPingTestProvider_DefaultModelsPerType (non-ollama
+	// HTTP clients retry with backoff).
+	doPingTest := func(t *testing.T, body string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, "/api/v1/providers/ping-test", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := env.app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second})
+		require.NoError(t, err)
+		return resp
+	}
+	t.Run("invalid enum 400", func(t *testing.T) {
+		resp := doPingTest(t, `{"type":"langchain","partner":"openai","api_style":"bogus","base_url":"http://127.0.0.1:1"}`)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		msg := readBody(t, resp)["error"].(map[string]any)["message"].(string)
+		assert.Contains(t, msg, `api_style must be "responses" or "chat_completions"`)
+	})
+	t.Run("non-openai partner 400", func(t *testing.T) {
+		resp := doPingTest(t, `{"type":"langchain","partner":"anthropic","api_style":"responses","base_url":"http://127.0.0.1:1"}`)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		msg := readBody(t, resp)["error"].(map[string]any)["message"].(string)
+		assert.Contains(t, msg, "api_style is only valid for the openai partner")
+	})
+	t.Run("valid value is accepted and reaches the ping", func(t *testing.T) {
+		// A legal api_style must pass validation and flow into the ping
+		// itself (ok:false shape against the unreachable endpoint, not a
+		// 400). Passthrough semantics are backed by the provider-layer
+		// resolveAPIStyle tests (DSN_47 T1).
+		resp := doPingTest(t, `{"type":"langchain","partner":"openai","api_style":"chat_completions","api_key":"sk-x","model":"gpt-4o","base_url":"http://127.0.0.1:1"}`)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		body := readBody(t, resp)
+		assert.Equal(t, false, body["ok"])
+		assert.NotEmpty(t, body["error"])
+	})
+}

@@ -73,6 +73,7 @@ func setupEnv(t *testing.T) *testEnv {
 	api.Delete("/agents/:id", h.DeleteAgent)
 	api.Get("/role-templates", h.ListRoleTemplates)
 	api.Get("/skills", h.GetSkillLibrary)
+	api.Delete("/skills/:id", h.DeleteSkillLibrary)
 	api.Get("/agents/:id/skills", h.GetAgentSkills)
 	api.Post("/agents/:id/skills/:skill", h.AttachAgentSkill)
 	api.Delete("/agents/:id/skills/:skill", h.DetachAgentSkill)

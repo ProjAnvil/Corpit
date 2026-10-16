@@ -95,6 +95,7 @@ func (s *Server) setupRoutes() {
 
 	// Skill assembly (DSN_39)
 	api.Get("/skills", h.GetSkillLibrary)
+	api.Delete("/skills/:id", h.DeleteSkillLibrary)
 	api.Get("/agents/:id/skills", h.GetAgentSkills)
 	api.Post("/agents/:id/skills/:skill", h.AttachAgentSkill)
 	api.Delete("/agents/:id/skills/:skill", h.DetachAgentSkill)

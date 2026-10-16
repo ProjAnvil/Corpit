@@ -1848,6 +1848,7 @@ func (h *Handler) ListExternalSkills(c fiber.Ctx) error {
 // ---------------------------------------------------------------------------
 
 type skillLibraryItemDTO struct {
+	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Source      string `json:"source"`
@@ -1889,6 +1890,7 @@ func (h *Handler) GetSkillLibrary(c fiber.Ctx) error {
 	out := make([]skillLibraryItemDTO, 0, len(list))
 	for _, s := range list {
 		out = append(out, skillLibraryItemDTO{
+			ID:          s.ID,
 			Name:        s.Name,
 			Description: s.Description,
 			Source:      s.Source,
@@ -1896,6 +1898,26 @@ func (h *Handler) GetSkillLibrary(c fiber.Ctx) error {
 		})
 	}
 	return c.JSON(fiber.Map{"skills": out})
+}
+
+// DeleteSkillLibrary deletes a skill from the library (DSN_47: user request
+// via the skills page). Unknown ids yield 404; bundled skills yield 400 —
+// they ship with the binary and the next Sync would re-upsert them.
+func (h *Handler) DeleteSkillLibrary(c fiber.Ctx) error {
+	if h.eng.SkillRegistry == nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "skill registry not initialized")
+	}
+	id := c.Params("id")
+	switch err := h.eng.SkillRegistry.DeleteSkill(c.Context(), id); {
+	case err == nil:
+	case errors.Is(err, engine.ErrSkillNotFound):
+		return fiber.NewError(fiber.StatusNotFound, "skill not found")
+	case errors.Is(err, engine.ErrSkillBundled):
+		return fiber.NewError(fiber.StatusBadRequest, "bundled skills are managed by the binary")
+	default:
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"ok": true})
 }
 
 // GetAgentSkills returns the agent's attached skills with pinned/origin.

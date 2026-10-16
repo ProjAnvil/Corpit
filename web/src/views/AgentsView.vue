@@ -1103,12 +1103,13 @@ watch(activeSettingsTab, (tab) => {
             </div>
             <div>
               <label class="text-xs text-base-content/40 mb-1 block">Model</label>
+              <!-- DSN_47 T12: editable — prefilled from the role template,
+                   no longer locked to the provider config. -->
               <input
-                :value="newAgent.model"
+                v-model="newAgent.model"
                 type="text"
-                class="input input-bordered input-sm w-full opacity-70"
-                placeholder="选择 provider 配置后自动填入"
-                readonly
+                class="input input-bordered input-sm w-full"
+                placeholder="选模板后自动填入，可修改"
               />
             </div>
           </div>

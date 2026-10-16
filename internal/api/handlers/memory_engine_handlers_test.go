@@ -178,6 +178,38 @@ func TestUpdateCorpMemoryEngine_RemovedEngineTypeFailsFast(t *testing.T) {
 	assert.Contains(t, string(respBody), "no longer exists")
 }
 
+// TestUpdateCorpMemoryEngine_RejectedTypeDoesNotDirtyConfig (DSN_47 T35)
+// verifies the pre-persist validation: a PATCH with a removed engine type
+// must fail BEFORE anything is written — the corp's stored config stays
+// clean. Previously the dirty value was persisted first and only the reload
+// failed, leaving a poisoned memory_engine segment in Corp.Config.
+func TestUpdateCorpMemoryEngine_RejectedTypeDoesNotDirtyConfig(t *testing.T) {
+	env := setupMemoryEnv(t)
+	ctx := context.Background()
+	corpID := env.corpID
+
+	// Baseline: the corp carries a clean (default LadyM) config.
+	before, err := env.eng.CorpManager.GetCorpMemoryEngine(ctx, corpID)
+	require.NoError(t, err)
+	require.Equal(t, string(memory.EngineTypeLadyM), before.Type)
+
+	req, _ := http.NewRequest("PATCH", "/api/v1/corps/"+corpID+"/memory-engine",
+		strings.NewReader(`{"memory_engine": {"type": "chromem"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := env.app.Test(req)
+	require.NoError(t, err)
+	assert.Equal(t, fiber.StatusInternalServerError, resp.StatusCode)
+
+	// The stored segment must be unpolluted.
+	after, err := env.eng.CorpManager.GetCorpMemoryEngine(ctx, corpID)
+	require.NoError(t, err)
+	assert.Equal(t, string(memory.EngineTypeLadyM), after.Type)
+
+	corp, err := env.eng.CorpManager.GetCorp(ctx, corpID)
+	require.NoError(t, err)
+	assert.NotContains(t, corp.Config, "chromem", "rejected engine type must never reach Corp.Config")
+}
+
 // TestUpdateCorpMemoryEngine_EmptyBody verifies validation.
 func TestUpdateCorpMemoryEngine_EmptyBody(t *testing.T) {
 	env := setupMemoryEnv(t)

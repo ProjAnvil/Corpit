@@ -77,10 +77,7 @@ func NewMemoryEngineWithDeps(deps EngineDeps) (MemoryEngine, error) {
 				opts = *cfg.LadyMOptions
 			}
 		default:
-			return nil, fmt.Errorf("memory engine type %q no longer exists: LadyM is the only engine (DSN_38). "+
-				"Clear the corp's memory_engine config or set type=%q — note that memories written by the removed "+
-				"engines are not migrated; run a reindex after startup if needed",
-				cfg.Type, string(EngineTypeLadyM))
+			return nil, RemovedEngineTypeError(cfg.Type)
 		}
 	}
 

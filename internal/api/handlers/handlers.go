@@ -517,10 +517,14 @@ func (h *Handler) ListRoleTemplates(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"templates": out})
 }
 
+// updateAgentReq patches mutable agent fields. Pointer semantics (DSN_47
+// T20, audit fix M-3): nil = leave unchanged; "" = explicit clear (dept
+// unbind; a cleared role/level is not meaningful and is treated as absent);
+// non-empty = update.
 type updateAgentReq struct {
-	Role   string `json:"role,omitempty"`
-	Level  string `json:"level,omitempty"`
-	DeptID string `json:"dept_id,omitempty"`
+	Role   *string `json:"role,omitempty"`
+	Level  *string `json:"level,omitempty"`
+	DeptID *string `json:"dept_id,omitempty"`
 }
 
 // UpdateAgent patches mutable agent fields (role, level, dept reassignment).
@@ -533,14 +537,49 @@ func (h *Handler) UpdateAgent(c fiber.Ctx) error {
 	ctx := c.Context()
 	id := c.Params("id")
 
-	if req.Level != "" && h.eng.OrgManager != nil {
-		if err := h.eng.OrgManager.PromoteAgent(ctx, id, agent.OrgLevel(req.Level), req.Role); err != nil {
-			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	// Role/level funnel through PromoteAgent (keeps its event semantics). A
+	// role-only change back-fills the agent's current level so it is no
+	// longer a silent no-op; an empty role string is ignored by PromoteAgent
+	// itself (role cannot be cleared).
+	if req.Role != nil || req.Level != nil {
+		if h.eng.OrgManager != nil {
+			level := ""
+			if req.Level != nil {
+				level = strings.TrimSpace(*req.Level)
+			} else {
+				cur, err := h.eng.OrgManager.GetAgent(ctx, id)
+				if err != nil {
+					return fiber.NewError(fiber.StatusNotFound, "agent not found")
+				}
+				level = cur.Level
+			}
+			role := ""
+			if req.Role != nil {
+				role = strings.TrimSpace(*req.Role)
+			}
+			if err := h.eng.OrgManager.PromoteAgent(ctx, id, agent.OrgLevel(level), role); err != nil {
+				return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+			}
 		}
 	}
-	if req.DeptID != "" && h.eng.OrgManager != nil {
-		if err := h.eng.OrgManager.ReassignAgent(ctx, id, req.DeptID, ""); err != nil {
-			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	// Dept: non-empty reassigns; an explicit "" unbinds. ReassignAgent has
+	// no unbind path (it skips empty dept IDs), so the clear is done here
+	// via a direct read-modify-write of the agent row.
+	if req.DeptID != nil && h.eng.OrgManager != nil {
+		deptID := strings.TrimSpace(*req.DeptID)
+		if deptID != "" {
+			if err := h.eng.OrgManager.ReassignAgent(ctx, id, deptID, ""); err != nil {
+				return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+			}
+		} else {
+			a, err := h.eng.OrgManager.GetAgent(ctx, id)
+			if err != nil {
+				return fiber.NewError(fiber.StatusNotFound, "agent not found")
+			}
+			a.DeptID = ""
+			if err := h.eng.OrgManager.UpdateAgent(ctx, a); err != nil {
+				return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+			}
 		}
 	}
 

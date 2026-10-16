@@ -128,6 +128,20 @@ export function deleteAgent(id: string): Promise<{ ok: boolean }> {
   })
 }
 
+/**
+ * DSN_47 T20: PATCH /agents/:id — pointer semantics per field. Absent keys
+ * are unchanged; dept_id "" explicitly unbinds the department.
+ */
+export function updateAgentBasic(
+  id: string,
+  data: { role?: string; level?: string; dept_id?: string },
+): Promise<Agent> {
+  return request<Agent>(`/agents/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  })
+}
+
 export function batchDeleteAgents(ids: string[]): Promise<{ ok: boolean; deleted: number; errors: string[] }> {
   return request<{ ok: boolean; deleted: number; errors: string[] }>('/agents/batch-delete', {
     method: 'POST',

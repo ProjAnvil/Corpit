@@ -173,6 +173,14 @@ export default {
     sourceMemberSettings: 'Member settings',
     sourceRoleTemplate: 'Role template',
     sourceEngineDefault: 'Engine default (partner SDK built-in)',
+    // DSN_47 T20: profile-tab basic info editing
+    basicEditTitle: 'Basic Info',
+    basicRoleLabel: 'Role',
+    basicLevelLabel: 'Level',
+    basicDeptLabel: 'Department',
+    basicDeptNone: 'No department',
+    basicSave: 'Save basic info',
+    basicSaved: 'Basic info saved',
   },
   tasks: {
     title: 'Tasks',

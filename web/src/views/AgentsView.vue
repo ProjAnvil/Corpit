@@ -7,6 +7,7 @@ import { useAgentActions } from '@/composables/useAgentActions'
 import {
   getAgentSettings, updateAgentSettings, listTools, listProviders,
   createAgent, deleteAgent, batchDeleteAgents, listRoleTemplates,
+  updateAgentBasic,
   listApprovalRules, removeApprovalRule,
 } from '@/api/client'
 import type { AgentSettings, Temperament, ToolMode, ToolInfo, RoleTemplate, SessionRule, ProviderConfig } from '@/types'
@@ -148,6 +149,41 @@ function providerLabel(t: string): string {
 // Settings tab navigation
 type SettingsTab = 'profile' | 'personality' | 'tools' | 'skills' | 'model' | 'permissions'
 const activeSettingsTab = ref<SettingsTab>('profile')
+
+// DSN_47 T20: basic info editing (role / level / dept) on the profile tab.
+const basicRole = ref('')
+const basicLevel = ref('IC')
+const basicDeptId = ref('')
+const savingBasic = ref(false)
+
+watch(agent, (a) => {
+  if (!a) return
+  basicRole.value = a.role
+  basicLevel.value = a.level || 'IC'
+  basicDeptId.value = a.dept_id ?? ''
+}, { immediate: true })
+
+async function handleSaveBasic() {
+  if (!agentId.value || !basicRole.value.trim()) return
+  savingBasic.value = true
+  error.value = ''
+  success.value = ''
+  try {
+    await updateAgentBasic(agentId.value, {
+      role: basicRole.value.trim(),
+      level: basicLevel.value,
+      // "" explicitly unbinds the department (PATCH pointer semantics).
+      dept_id: basicDeptId.value,
+    })
+    await corpStore.fetchAgents()
+    success.value = t('agents.basicSaved')
+    setTimeout(() => (success.value = ''), 2000)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    savingBasic.value = false
+  }
+}
 
 // Available resources
 const availableTools = ref<ToolInfo[]>([])
@@ -654,6 +690,40 @@ watch(activeSettingsTab, (tab) => {
                 <span class="text-base-content/40 text-xs">创建时间</span>
                 <div class="font-medium mt-0.5">{{ new Date(agent.created_at).toLocaleDateString() }}</div>
               </div>
+            </div>
+
+            <!-- DSN_47 T20: basic info editing (role / level / dept) -->
+            <div class="mt-6 pt-6 border-t border-base-300">
+              <h4 class="font-semibold text-sm mb-3">{{ t('agents.basicEditTitle') }}</h4>
+              <div class="grid grid-cols-3 gap-3">
+                <div>
+                  <label class="text-xs text-base-content/40 mb-1 block">{{ t('agents.basicRoleLabel') }}</label>
+                  <input v-model="basicRole" type="text" class="input input-bordered input-sm w-full" />
+                </div>
+                <div>
+                  <label class="text-xs text-base-content/40 mb-1 block">{{ t('agents.basicLevelLabel') }}</label>
+                  <select v-model="basicLevel" class="select select-bordered select-sm w-full">
+                    <option v-for="lv in (['CEO', 'VP', 'Manager', 'IC'] as const)" :key="lv" :value="lv">
+                      {{ levelLabel(lv) }}
+                    </option>
+                  </select>
+                </div>
+                <div>
+                  <label class="text-xs text-base-content/40 mb-1 block">{{ t('agents.basicDeptLabel') }}</label>
+                  <select v-model="basicDeptId" class="select select-bordered select-sm w-full">
+                    <option value="">{{ t('agents.basicDeptNone') }}</option>
+                    <option v-for="d in corpStore.departments" :key="d.id" :value="d.id">{{ d.name }}</option>
+                  </select>
+                </div>
+              </div>
+              <button
+                class="btn btn-primary btn-sm mt-4 gap-2"
+                :disabled="savingBasic || !basicRole.trim()"
+                @click="handleSaveBasic"
+              >
+                <Save class="w-4 h-4" />
+                {{ t('agents.basicSave') }}
+              </button>
             </div>
           </template>
 

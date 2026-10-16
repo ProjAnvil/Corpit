@@ -174,6 +174,14 @@ export default {
     sourceMemberSettings: '成员设置',
     sourceRoleTemplate: '角色模板',
     sourceEngineDefault: '引擎默认（partner SDK 内置）',
+    // DSN_47 T20: profile-tab basic info editing
+    basicEditTitle: '基本信息',
+    basicRoleLabel: '角色',
+    basicLevelLabel: '级别',
+    basicDeptLabel: '部门',
+    basicDeptNone: '无部门',
+    basicSave: '保存基本信息',
+    basicSaved: '基本信息已保存',
   },
   tasks: {
     title: '任务',

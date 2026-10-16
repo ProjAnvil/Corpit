@@ -412,6 +412,8 @@ export function createProvider(data: {
   base_url?: string
   /** langchain-only: which partner backend this config corresponds to */
   partner?: string
+  /** openai partner only: "responses" | "chat_completions"; "" = back to auto */
+  api_style?: string
   enabled?: boolean
 }): Promise<ProviderConfig> {
   return request<ProviderConfig>('/providers', {
@@ -422,7 +424,14 @@ export function createProvider(data: {
 
 export function updateProvider(
   id: string,
-  data: { api_key?: string; model?: string; base_url?: string; enabled?: boolean },
+  data: {
+    api_key?: string
+    model?: string
+    base_url?: string
+    /** openai partner only: "responses" | "chat_completions"; "" = clear back to auto */
+    api_style?: string
+    enabled?: boolean
+  },
 ): Promise<ProviderConfig> {
   return request<ProviderConfig>(`/providers/${encodeURIComponent(id)}`, {
     method: 'PUT',
@@ -459,6 +468,8 @@ export function pingTestProvider(data: {
   base_url?: string
   /** langchain-only: which partner backend to ping */
   partner?: string
+  /** openai partner only: ping with the selected API style */
+  api_style?: string
 }): Promise<{ ok: boolean; error?: string }> {
   return request<{ ok: boolean; error?: string }>('/providers/ping-test', {
     method: 'POST',

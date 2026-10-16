@@ -437,6 +437,8 @@ export interface ProviderConfig {
   base_url?: string
   /** langchain-only: which partner this config corresponds to */
   partner?: string
+  /** openai partner only: "responses" | "chat_completions"; absent = auto */
+  api_style?: string
   api_key?: string
   has_api_key: boolean
   created_at: string

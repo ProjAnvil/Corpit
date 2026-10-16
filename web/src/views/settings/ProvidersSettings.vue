@@ -44,6 +44,10 @@ const form = reactive({
   model: '',
   base_url: '',
   partner: '',
+  // DSN_47: openai partner only. '' = auto (per BaseURL), 'responses' |
+  // 'chat_completions' = explicit. Sent bare ('' clears the backend key);
+  // never coerce to undefined or the key would be dropped by JSON.stringify.
+  apiStyle: '',
   enabled: true,
 })
 
@@ -61,6 +65,10 @@ const needsApiKey = computed(() => {
 // Whether the selected type supports base_url. DSN_46: langchain is the only
 // engine; every partner accepts a custom endpoint.
 const supportsBaseUrl = computed(() => form.type === 'langchain')
+
+// DSN_47: only the openai partner distinguishes Responses vs Chat
+// Completions; other partners hide the API style dropdown.
+const supportsApiStyle = computed(() => form.type === 'langchain' && form.partner === 'openai')
 
 // Validation error surfaced inline in the dialog
 const formError = ref('')
@@ -116,6 +124,7 @@ function openAdd() {
   form.model = ''
   form.base_url = ''
   form.partner = ''
+  form.apiStyle = ''
   form.enabled = true
   formError.value = ''
   dialogPingResult.value = null
@@ -130,6 +139,7 @@ function openEdit(p: ProviderConfig) {
   form.model = p.model ?? ''
   form.base_url = p.base_url ?? ''
   form.partner = p.partner ?? ''
+  form.apiStyle = p.api_style ?? ''
   form.enabled = p.enabled
   formError.value = ''
   dialogPingResult.value = null
@@ -155,6 +165,10 @@ async function save() {
         api_key: form.api_key || undefined,
         model: form.model || undefined,
         base_url: form.base_url || undefined,
+        // Bare pass on purpose: '' must reach the backend so it clears the
+        // api_style key back to "auto" (undefined would drop the key and
+        // make "default" unreachable once a style was ever saved).
+        api_style: form.apiStyle,
         enabled: form.enabled,
       })
     } else {
@@ -166,6 +180,7 @@ async function save() {
         base_url: form.base_url || undefined,
         // Only send partner for langchain; backend stores it in the config JSON.
         partner: form.type === 'langchain' ? form.partner : undefined,
+        api_style: form.apiStyle,
         enabled: form.enabled,
       })
     }
@@ -239,6 +254,9 @@ async function doDialogPingTest() {
       model: form.model || undefined,
       base_url: form.base_url || undefined,
       partner: form.type === 'langchain' ? form.partner : undefined,
+      // Test with the selected style, or the dialog can claim "connection
+      // failed" for a style the user just picked while save() succeeds.
+      api_style: form.partner === 'openai' ? form.apiStyle : undefined,
     })
   } catch (err: unknown) {
     dialogPingResult.value = { ok: false, error: String(err) }
@@ -453,6 +471,19 @@ watch(
             </select>
             <div class="label-text-alt text-xs text-base-content/50">
               每条 langchain config 对应一个 partner；为不同 partner 创建不同 config（如 langchain-anthropic）。
+            </div>
+          </label>
+
+          <!-- openai partner only: explicit API style (DSN_47). '' = auto. -->
+          <label v-if="supportsApiStyle" class="form-control w-full">
+            <div class="label"><span class="label-text">API 风格</span></div>
+            <select v-model="form.apiStyle" class="select select-bordered w-full select-sm">
+              <option value="">默认（按 BaseURL 自动）</option>
+              <option value="responses">Responses API</option>
+              <option value="chat_completions">Chat Completions</option>
+            </select>
+            <div class="label-text-alt text-xs text-base-content/50">
+              默认时：设置了 BaseURL 走 Chat Completions，官方端点走 Responses API。
             </div>
           </label>
 

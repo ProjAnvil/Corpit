@@ -697,6 +697,14 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	// Merge permission-derived disabled built-in tools with explicit config.
 	disabledBuiltins := e.computeDisabledBuiltins(agentRec.ID, agentCfg.DisabledBuiltinTools)
 
+	// Temperature merge (DSN_47 §3.2): an explicit agent-level
+	// model_params.temperature (including an explicit 0) overrides the
+	// temperament-derived default; absent model_params keeps it.
+	temperature := profile.Personality.Temperament.Temperature()
+	if agentCfg.ModelParams != nil && agentCfg.ModelParams.Temperature != nil {
+		temperature = *agentCfg.ModelParams.Temperature
+	}
+
 	opts := &provider.QueryOptions{
 		SystemPrompt: systemPrompt,
 		Model:        agentRec.Model,
@@ -704,7 +712,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		Tools:        tools,
 		WorkingDir:   workingDir,
 		AllowedTools: profile.AllowedTools,
-		Temperature:  profile.Personality.Temperament.Temperature(),
+		Temperature:  temperature,
 		ToolMode:     agentCfg.ToolMode,
 		// Resolve the configured permission_mode to a canonical DSN_26 tier
 		// (restricted/open/supervised) and forward it to the provider. This

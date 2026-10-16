@@ -254,6 +254,19 @@ type AgentConfig struct {
 	// 可用"); explicit false → only MCPServices entries. Pointer so the
 	// absent field keeps the default-on semantics.
 	AllowAllMCP *bool `json:"allow_all_mcp,omitempty" yaml:"allow_all_mcp,omitempty"`
+	// ModelParams carries agent-level model sampling overrides (DSN_47 §3.2).
+	// Absent → all params fall back to their engine-derived defaults
+	// (temperature comes from the temperament mapping).
+	ModelParams *ModelParamsConfig `json:"model_params,omitempty" yaml:"model_params,omitempty"`
+}
+
+// ModelParamsConfig wraps per-agent model sampling overrides. Pointer fields
+// distinguish "explicitly set" from "absent"; clearing the UI field removes
+// the key, restoring the temperament-derived default. The struct itself is
+// a pointer so omitempty works (encoding/json omitempty never fires on a
+// bare struct value).
+type ModelParamsConfig struct {
+	Temperature *float64 `json:"temperature,omitempty" yaml:"temperature,omitempty"`
 }
 
 type PersonalityConfig struct {

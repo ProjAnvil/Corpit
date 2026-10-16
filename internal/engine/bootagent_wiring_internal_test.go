@@ -129,6 +129,46 @@ func TestBootAgent_PassesResolvedPermissionModeToProvider(t *testing.T) {
 	}
 }
 
+// --- DSN_47 T4: agent-level model_params.temperature merge -----------------
+
+// TestBootAgent_ModelParamsTemperatureMerge is the DSN_47 T4 guard: an
+// explicit agent-level model_params.temperature (including an explicit 0)
+// overrides the temperament-derived default at boot; absent model_params keeps
+// the temperament value (现状 regression guard).
+func TestBootAgent_ModelParamsTemperatureMerge(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfgJSON string
+		want    float64
+	}{
+		{"explicit temperature overrides temperament default", `{"model_params":{"temperature":0.85}}`, 0.85},
+		{"no model_params falls back to temperament lively 0.9", `{"personality":{"temperament":"lively"}}`, 0.9},
+		{"explicit zero temperature is preserved", `{"model_params":{"temperature":0}}`, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := newPartnerTestEngine(t)
+			reg, cap := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(eng.GlobalDB))
+			eng.ProviderRegistry = reg
+
+			rec := &repository.Agent{
+				ID:       "agent-t4-test",
+				CorpID:   "corp-test",
+				Name:     "T4Agent",
+				Provider: "langchain",
+				Model:    "claude-sonnet-4-5",
+				Config:   tc.cfgJSON,
+			}
+			err := eng.bootAgent(context.Background(), rec)
+			require.NoError(t, err, "boot should succeed with the noop capturing provider")
+
+			require.NotNil(t, cap.opts, "capturing factory must have received opts")
+			assert.Equal(t, tc.want, cap.opts.Temperature)
+		})
+	}
+}
+
 // --- Bug B: EnableSandboxEnforcement wiring --------------------------------
 
 // TestBootAgent_EnableSandboxEnforcementFalse_DoesNotWireEnforcer documents

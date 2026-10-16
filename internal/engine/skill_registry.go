@@ -44,6 +44,13 @@ var (
 	// ErrSkillNotAttached: the agent has no explicit grant for this skill.
 	// Maps to HTTP 404.
 	ErrSkillNotAttached = errors.New("skill is not attached to this agent")
+	// ErrSkillNotFound: no skill row with the given ID exists. Maps to
+	// HTTP 404.
+	ErrSkillNotFound = errors.New("skill not found")
+	// ErrSkillBundled: the skill ships with the binary and cannot be
+	// deleted — the next Sync would re-upsert it anyway (DSN_47 §5.3,
+	// scan-resurrection note). Maps to HTTP 400.
+	ErrSkillBundled = errors.New("bundled skills are managed by the binary")
 )
 
 // SkillCandidate is a skill loaded from disk but not yet authorization-checked.
@@ -604,6 +611,41 @@ func (sr *SkillRegistry) DetachSkill(ctx context.Context, agentID, skillName str
 // provenance (pinned flag + granted_by) for the assembly bench UI.
 func (sr *SkillRegistry) ListAttachments(ctx context.Context, agentID string) ([]repository.AgentSkillAttachment, error) {
 	return sr.repo.ListAgentSkillAttachments(ctx, agentID)
+}
+
+// DeleteSkill removes a skill from the library, cascading its grants and
+// role defaults, and writes an audit entry (user request via skills page).
+// Bundled skills are rejected: they ship with the binary and the next Sync
+// would re-upsert them anyway (DSN_47 §5.3, scan-resurrection note).
+func (sr *SkillRegistry) DeleteSkill(ctx context.Context, skillID string) error {
+	skill, err := sr.repo.GetSkillByID(ctx, skillID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSkillNotFound
+		}
+		return fmt.Errorf("delete skill: lookup %s: %w", skillID, err)
+	}
+	if skill.Source == string(SkillSourceBundled) {
+		return ErrSkillBundled
+	}
+
+	// Fixed deletion order: grants → role defaults → skill row. Both
+	// agent_skills.skill_id and skill_role_defaults.skill_id reference
+	// skills(id) with no CASCADE, so this order is required under
+	// foreign_keys=ON.
+	if _, err := sr.repo.DeleteGrantsBySkillID(ctx, skillID); err != nil {
+		return fmt.Errorf("delete skill: cascade grants for %s: %w", skillID, err)
+	}
+	if err := sr.repo.DeleteRoleDefaultsBySkillID(ctx, skillID); err != nil {
+		return fmt.Errorf("delete skill: cascade role defaults for %s: %w", skillID, err)
+	}
+	if err := sr.repo.DeleteSkill(ctx, skillID); err != nil {
+		return fmt.Errorf("delete skill: delete row %s: %w", skillID, err)
+	}
+
+	sr.auditSkill(ctx, "", "skill.deleted", skill.Name, "user_deleted")
+	sr.logger.Info("skill deleted", "skill", skill.Name, "id", skillID)
+	return nil
 }
 
 // Library returns every registered skill (all sources) for the skill library

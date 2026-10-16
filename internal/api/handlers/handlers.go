@@ -1635,7 +1635,11 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		cfg.MaxTurns = *req.MaxTurns
 	}
 	if req.ExternalSkills != nil {
-		cfg.ExternalSkills = *req.ExternalSkills
+		// DSN_47 §5.3.4 (AC-6): the field is deprecated; binding now goes
+		// exclusively through the assembly center. Stored values are still
+		// echoed back by GET/PUT responses for legacy display.
+		return fiber.NewError(fiber.StatusBadRequest,
+			"external_skills is deprecated; use POST /agents/:id/skills/:skill (assembly center)")
 	}
 	if req.MCPServices != nil {
 		cfg.MCPServices = *req.MCPServices
@@ -1740,14 +1744,10 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 
-	// Re-authorize this agent's skill grants so that external_skills binding
-	// (and workspace skill changes) take effect immediately without a corp
-	// restart. Failures are logged and degrade to the next startup
-	// syncSkillRegistry — the config is already persisted above, so an
-	// authorization failure must NOT block the response.
-	if err := h.eng.ReauthorizeAgentSkills(ctx, a.ID); err != nil {
-		h.logger.Warn("reauthorize agent skills failed", "agent", a.ID, "error", err)
-	}
+	// DSN_47 §5.3.4 (T30): ReauthorizeAgentSkills is no longer called here.
+	// external_skills is frozen (read-only echo above), so a save must not
+	// rebuild system grants — pre-existing grants are preserved untouched.
+	// Re-authorization still happens on corp restart via syncSkillRegistry.
 
 	// Reboot agent runtime so that all config changes (skills, personality,
 	// tools, model, etc.) take effect for subsequent conversations.

@@ -139,6 +139,7 @@ func (e *Engine) applyRoleDefaultSkills(
 // syncSkillRegistry's non-blocking philosophy. A returned error means the sync,
 // grant cleanup, or agent lookup failed; the caller should log it and fall back
 // to the next startup syncSkillRegistry.
+// Deprecated: DSN_47 §5.3.4 — retained for internal migration use only; do not call from request handlers.
 func (e *Engine) ReauthorizeAgentSkills(ctx context.Context, agentID string) error {
 	if e.SkillRegistry == nil {
 		return fmt.Errorf("skill registry not initialized")

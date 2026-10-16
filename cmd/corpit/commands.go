@@ -308,6 +308,187 @@ var startCmd = &cobra.Command{
 	},
 }
 
+// pruneStats reports what pruneGhostSkills did (DSN_47 §9.3).
+type pruneStats struct {
+	Scanned    int
+	Deleted    int
+	GrantsGone int
+	DryRun     bool
+	// Ghosts lists the skill names whose file_path was missing (identical
+	// content in dry-run and real runs) so the CLI can show the operator
+	// exactly what was — or would be — removed.
+	Ghosts []GhostSkill
+}
+
+// GhostSkill identifies one pruned skill row.
+type GhostSkill struct {
+	Name     string
+	FilePath string
+}
+
+// pruneGhostSkills hard-deletes source='claude' skill rows whose file_path no
+// longer exists on disk, cascading their agent_skills grants, and writes one
+// audit_logs row per deleted skill (DSN_47 §5.3.5, decision 9.3). It is
+// decoupled from the engine and works on a plain *sql.DB so it is unit-testable
+// and reusable from the CLI.
+func pruneGhostSkills(db *sql.DB, corpID string, dryRun bool) (pruneStats, error) {
+	stats := pruneStats{DryRun: dryRun}
+
+	rows, err := db.Query(`SELECT id, name, COALESCE(file_path, '') FROM skills WHERE source = 'claude'`)
+	if err != nil {
+		return stats, fmt.Errorf("list claude skills: %w", err)
+	}
+	defer rows.Close()
+
+	type ghostRow struct {
+		ID   string
+		Name string
+		Path string
+	}
+	var ghosts []ghostRow
+	for rows.Next() {
+		var g ghostRow
+		if err := rows.Scan(&g.ID, &g.Name, &g.Path); err != nil {
+			return stats, fmt.Errorf("scan claude skill: %w", err)
+		}
+		stats.Scanned++
+		// An empty file_path counts as missing too (os.Stat("") fails).
+		if _, err := os.Stat(g.Path); err != nil {
+			ghosts = append(ghosts, g)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return stats, fmt.Errorf("iterate claude skills: %w", err)
+	}
+
+	for _, g := range ghosts {
+		if !dryRun {
+			res, err := db.Exec(`DELETE FROM agent_skills WHERE skill_id = ?`, g.ID)
+			if err != nil {
+				return stats, fmt.Errorf("delete grants for skill %s: %w", g.Name, err)
+			}
+			if n, err := res.RowsAffected(); err == nil {
+				stats.GrantsGone += int(n)
+			}
+
+			if _, err := db.Exec(`DELETE FROM skills WHERE id = ?`, g.ID); err != nil {
+				return stats, fmt.Errorf("delete skill %s: %w", g.Name, err)
+			}
+
+			// Column list matches AuditLogRepo.Create
+			// (internal/storage/repository/audit_log_repo.go:31-42): no
+			// created_at (DEFAULT CURRENT_TIMESTAMP), id via repository.NewID,
+			// agent_id NULL (operator action, not an agent action).
+			detail, _ := json.Marshal(map[string]string{
+				"skill":     g.Name,
+				"file_path": g.Path,
+				"reason":    "file_missing",
+			})
+			if _, err := db.Exec(
+				`INSERT INTO audit_logs (id, corp_id, agent_id, action, detail) VALUES (?, ?, NULL, 'skill.pruned', ?)`,
+				repository.NewID(), corpID, string(detail),
+			); err != nil {
+				return stats, fmt.Errorf("insert audit log for skill %s: %w", g.Name, err)
+			}
+		}
+		stats.Deleted++
+		stats.Ghosts = append(stats.Ghosts, GhostSkill{Name: g.Name, FilePath: g.Path})
+	}
+
+	return stats, nil
+}
+
+var (
+	pruneCorpName string
+	pruneDryRun   bool
+)
+
+var pruneSkillsCmd = &cobra.Command{
+	Use:   "prune-skills",
+	Short: "Hard-delete ghost claude-source skill rows whose files vanished (DSN_47)",
+	Long: "One-shot cleanup of source='claude' skill rows whose file_path no longer exists on disk " +
+		"(DSN_47 §9.3). Deletes the skills row, cascades its agent_skills grants, and writes one " +
+		"audit_logs entry per deleted skill. Use --dry-run to preview.",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if pruneCorpName == "" {
+			return fmt.Errorf("--corp is required")
+		}
+
+		cfg, err := config.Load(cfgFile)
+		if err != nil {
+			cfg = config.DefaultConfig()
+		}
+
+		// Open global DB (same sequence as startCmd).
+		globalDB, err := storage.Open(cfg.Storage.DBPath)
+		if err != nil {
+			return fmt.Errorf("open global database: %w", err)
+		}
+		defer globalDB.Close()
+
+		if err := storage.MigrateGlobal(globalDB.DB); err != nil {
+			return fmt.Errorf("migrate global db: %w", err)
+		}
+
+		ctx := context.Background()
+		corpRepo := repository.NewCorpRepo(globalDB.DB)
+		corps, err := corpRepo.List(ctx)
+		if err != nil {
+			return fmt.Errorf("list corps: %w", err)
+		}
+
+		// Unlike startCmd (which takes corps[0]), prune-skills must match the
+		// corp by exact name — it is a destructive maintenance operation.
+		var corp *repository.Corp
+		for i := range corps {
+			if corps[i].Name == pruneCorpName {
+				corp = corps[i]
+				break
+			}
+		}
+		if corp == nil {
+			return fmt.Errorf("corp %q not found", pruneCorpName)
+		}
+
+		// The corp DB must already exist — storage.Open would silently create
+		// an empty one and MigrateCorp would then seed a fresh schema.
+		corpDBPath := config.CorpDBPath(corp.Name)
+		if _, err := os.Stat(corpDBPath); err != nil {
+			return fmt.Errorf("corp database not found: %s", corpDBPath)
+		}
+
+		corpDB, err := storage.Open(corpDBPath)
+		if err != nil {
+			return fmt.Errorf("open corp database: %w", err)
+		}
+		defer corpDB.Close()
+
+		if err := storage.MigrateCorp(corpDB.DB); err != nil {
+			return fmt.Errorf("migrate corp db: %w", err)
+		}
+
+		stats, err := pruneGhostSkills(corpDB.DB, corp.ID, pruneDryRun)
+		if err != nil {
+			return fmt.Errorf("prune ghost skills: %w", err)
+		}
+
+		verb := "pruned"
+		if pruneDryRun {
+			verb = "would prune"
+		}
+		for _, g := range stats.Ghosts {
+			fmt.Printf("🧹 %s: %s (missing path: %s)\n", verb, g.Name, g.FilePath)
+		}
+		fmt.Printf("\nScanned %d claude-source skills, %s %d (grants removed: %d)",
+			stats.Scanned, verb, stats.Deleted, stats.GrantsGone)
+		if pruneDryRun {
+			fmt.Print(" — dry-run, nothing deleted")
+		}
+		fmt.Println()
+		return nil
+	},
+}
+
 var stopCmd = &cobra.Command{
 	Use:   "stop",
 	Short: "Stop the running background server",
@@ -657,6 +838,9 @@ func init() {
 	startCmd.Flags().MarkHidden("foreground") //nolint:errcheck
 
 	restartCmd.Flags().StringVar(&startAddr, "addr", ":8080", "listen address for the API server")
+
+	pruneSkillsCmd.Flags().StringVar(&pruneCorpName, "corp", "", "corp name (required, exact match)")
+	pruneSkillsCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "report what would be deleted without deleting")
 }
 
 func setupLogger(level, format string) {

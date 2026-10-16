@@ -27,7 +27,7 @@ func init() {
 }
 
 func main() {
-	rootCmd.AddCommand(initCmd, statusCmd, startCmd, stopCmd, restartCmd)
+	rootCmd.AddCommand(initCmd, statusCmd, startCmd, stopCmd, restartCmd, pruneSkillsCmd)
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		fmt.Fprintln(os.Stderr, "Run 'corpit --help' for usage.")

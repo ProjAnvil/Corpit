@@ -204,6 +204,7 @@ func (sr *SkillRegistry) Sync(ctx context.Context, corpID string) error {
 					sr.logger.Warn("sync: upsert external skill failed", "skill", es.Name, "error", err)
 				}
 			}
+			sr.pruneStaleClaudeSkills(ctx, corpID, extSkills)
 		}
 	}
 
@@ -231,6 +232,68 @@ func (sr *SkillRegistry) Sync(ctx context.Context, corpID string) error {
 
 	sr.logger.Info("skill registry sync complete", "corp_id", corpID)
 	return nil
+}
+
+// pruneStaleClaudeSkills hard-deletes source='claude' rows whose names are no
+// longer present in the scan result, cascading grants and role defaults, with
+// one skill.pruned audit entry per deletion (DSN_47 §5.3.2, decision 9.3 —
+// same action/reason as the T7 CLI manual cleanup). Guarded twice: never runs
+// when the scan failed (the caller only invokes it on scan success), and
+// never runs when the configured source directory itself is missing — ScanAll
+// treats a missing dir as success with an empty set (config/skill_scanner.go),
+// which would otherwise silently wipe the whole external library on a
+// transient path problem (unmounted disk, typo). Only source='claude' rows of
+// the syncing corp are considered; workspace and bundled skills are never
+// pruned here.
+func (sr *SkillRegistry) pruneStaleClaudeSkills(ctx context.Context, corpID string, extSkills []config.ExternalSkill) {
+	// Guard 2 (audit C-1): the configured claude source dir must exist.
+	srcDir, ok := sr.scanner.GetSource(config.SourceClaude)
+	if !ok {
+		sr.logger.Warn("skill sync prune skipped: scan source dir missing",
+			"source", config.SourceClaude)
+		return
+	}
+	if info, err := os.Stat(srcDir); err != nil || !info.IsDir() {
+		sr.logger.Warn("skill sync prune skipped: scan source dir missing", "dir", srcDir)
+		return
+	}
+
+	scanned := make(map[string]struct{}, len(extSkills))
+	for _, es := range extSkills {
+		if es.Source == config.SourceClaude {
+			scanned[es.Name] = struct{}{}
+		}
+	}
+
+	all, err := sr.repo.ListAll(ctx)
+	if err != nil {
+		sr.logger.Warn("sync: prune list skills failed", "error", err)
+		return
+	}
+	for _, sk := range all {
+		if sk.Source != string(SkillSourceClaude) || sk.CorpID != corpID {
+			continue
+		}
+		if _, ok := scanned[sk.Name]; ok {
+			continue
+		}
+		// Fixed deletion order (same as DeleteSkill): grants → role defaults →
+		// skill row; on any step failure the row is left for the next sync.
+		if _, err := sr.repo.DeleteGrantsBySkillID(ctx, sk.ID); err != nil {
+			sr.logger.Warn("sync: prune grants failed", "skill", sk.Name, "error", err)
+			continue
+		}
+		if err := sr.repo.DeleteRoleDefaultsBySkillID(ctx, sk.ID); err != nil {
+			sr.logger.Warn("sync: prune role defaults failed", "skill", sk.Name, "error", err)
+			continue
+		}
+		if err := sr.repo.DeleteSkill(ctx, sk.ID); err != nil {
+			sr.logger.Warn("sync: prune skill failed", "skill", sk.Name, "error", err)
+			continue
+		}
+		sr.auditSkill(ctx, "", "skill.pruned", sk.Name, "file_missing")
+		sr.logger.Info("pruned stale external skill", "skill", sk.Name)
+	}
 }
 
 // --- AuthorizeAndFilter (DSN_24 §4.3) ---

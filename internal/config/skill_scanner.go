@@ -66,6 +66,15 @@ func (s *ExternalSkillScanner) SetSource(src ExternalSkillSource, dir string) {
 	s.sources[src] = dir
 }
 
+// GetSource returns the configured scan directory for a given source and
+// whether that source is configured at all (DSN_47 T31: the sync prune path
+// stats the directory to avoid wiping the external library when the dir is
+// merely missing — ScanAll treats a missing dir as success with an empty set).
+func (s *ExternalSkillScanner) GetSource(src ExternalSkillSource) (string, bool) {
+	dir, ok := s.sources[src]
+	return dir, ok
+}
+
 // ScanAll discovers skills from all configured sources.
 func (s *ExternalSkillScanner) ScanAll() ([]ExternalSkill, error) {
 	var all []ExternalSkill

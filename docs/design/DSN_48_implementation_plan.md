@@ -1,6 +1,6 @@
-# DSN_47 实施计划
+# DSN_48 实施计划
 
-前置：`docs/design/DSN_47_provider_api_style_and_agent_temperature.md`（已吸收
+前置：`docs/design/DSN_48_provider_api_style_and_agent_temperature.md`（已吸收
 对抗审计）。在 main 上直接实施（小改动面，不开 worktree；每任务独立 commit，
 出问题可逐个 revert）。
 
@@ -186,7 +186,7 @@
   `TestUpdateCorpMemoryEngine_RemovedEngineTypeFailsFast`）
 - `cd web && npx vue-tsc --build && npx vitest run --pool=threads --maxWorkers=2`
 - 验收 #1-#9 逐条核对（设计文档 §7）
-- `docs/design/DSN_INDEX.md` 加 DSN_47 行；gofmt 本 DSN 触及文件
+- `docs/design/DSN_INDEX.md` 加 DSN_48 行；gofmt 本 DSN 触及文件
 - work log 记录（审计 MINOR-6）：`seed.go PatchAgentDefaults`（:94-134）是
   agents.config 的第三个写入方，走 config.AgentConfig round-trip——它会丢
   `partner` 键（AgentConfig 无该字段，pre-existing，范围外）；**未来任何

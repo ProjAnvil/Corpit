@@ -1,4 +1,8 @@
-# DSN_47: Provider API 风格高级选项 + Agent 级模型参数（temperature）
+# DSN_48: Provider API 风格高级选项 + Agent 级模型参数（temperature）
+
+> 重编号说明：本 DSN 起草时编号为 DSN_47；实施期间另一并行会话产出《DSN_47
+> 功能管理入口收敛》spec（Draft），为避免撞号本套让位为 DSN_48。实施 commit
+> 信息中的 "DSN_47 T1-T9" 字样即指本 DSN。
 
 状态：已修订（吸收对抗审计 3 MAJOR + 10 MINOR，2026-10-16）
 前置：DSN_46（langchain 单引擎 + partner 架构）、DSN_46 erratum `6e62742`（openai
@@ -189,7 +193,7 @@ lively agent（0.9）的历史压缩摘要会带高温，可能劣化摘要质�
   /responses+BaseURL 路径，记为后续可选项
 - 修复 heal 的 map[string]string 解析脆弱性（config JSON 含非 string 值时
   unmarshal 失败 → 回写丢全部键，backend_heal.go:71-73）——pre-existing
-  技术债，DSN_47 的 api_style 为 string 值不触发，另立 DSN 处理
+  技术债，DSN_48 的 api_style 为 string 值不触发，另立 DSN 处理
 
 ## 5. 迁移与兼容
 

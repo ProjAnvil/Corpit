@@ -289,6 +289,11 @@ export default {
       disabledTooltip: '该技能未启用，不可装配',
       dropHint: '拖到此处装配给 {agent}',
       detach: '拆卸',
+      deleteTooltip: '从技能库删除',
+      deleteConfirmTitle: '删除技能「{name}」？',
+      deleteConfirmBody: '将从技能库移除该技能及其全部装配关系。若技能文件仍在扫描源目录或 agent 工作区中，下次扫描会重新导入。',
+      deleteConfirmAck: '删除',
+      deleteFailed: '删除失败：{reason}',
       origin: {
         builtin: '系统预置',
         human: '手动装配',

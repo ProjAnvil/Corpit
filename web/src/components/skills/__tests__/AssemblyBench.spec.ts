@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import i18n from '@/i18n'
 import AssemblyBench from '../AssemblyBench.vue'
-import { attachAgentSkill, listAgentSkills, listAgents, listSkillLibrary } from '@/api/client'
+import { attachAgentSkill, deleteSkill, listAgentSkills, listAgents, listSkillLibrary } from '@/api/client'
 import type { Agent, AgentSkillAttachment, SkillLibraryItem } from '@/types'
 
 vi.mock('@/api/client', () => ({
@@ -13,12 +13,14 @@ vi.mock('@/api/client', () => ({
   listSkillLibrary: vi.fn(),
   attachAgentSkill: vi.fn(),
   detachAgentSkill: vi.fn(),
+  deleteSkill: vi.fn(),
 }))
 
 const listAgentsMock = vi.mocked(listAgents)
 const listAgentSkillsMock = vi.mocked(listAgentSkills)
 const listSkillLibraryMock = vi.mocked(listSkillLibrary)
 const attachMock = vi.mocked(attachAgentSkill)
+const deleteSkillMock = vi.mocked(deleteSkill)
 
 const agents: Agent[] = [
   { id: 'a1', name: 'Diana Zhang', role: '产品经理', level: 'Manager', dept_id: 'd1', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: '2026-01-01', skills_count: 1 },
@@ -26,10 +28,10 @@ const agents: Agent[] = [
 ]
 
 const library: SkillLibraryItem[] = [
-  { name: 'divergent-thinking', description: '发散思维', source: 'bundled', enabled: true },
-  { name: 'five-whys', description: '五问根因', source: 'bundled', enabled: true },
-  { name: 'code-review', description: '评审', source: 'claude', enabled: true },
-  { name: 'legacy-doc', description: '停用', source: 'workspace', enabled: false },
+  { id: 'sk-1', name: 'divergent-thinking', description: '发散思维', source: 'bundled', enabled: true },
+  { id: 'sk-2', name: 'five-whys', description: '五问根因', source: 'bundled', enabled: true },
+  { id: 'sk-3', name: 'code-review', description: '评审', source: 'claude', enabled: true },
+  { id: 'sk-4', name: 'legacy-doc', description: '停用', source: 'workspace', enabled: false },
 ]
 
 const dianaInstalled: AgentSkillAttachment[] = [
@@ -149,5 +151,48 @@ describe('AssemblyBench', () => {
     const w = await mountBench(router)
     expect(listAgentSkillsMock).toHaveBeenCalledWith('a2')
     expect(w.find('[data-agent-item="Charlie Li"]').classes().some((c) => c.includes('bg-primary/10'))).toBe(true)
+  })
+
+  it('bundled 技能卡不渲染删除按钮，非 bundled 渲染', async () => {
+    const w = await mountBench()
+    expect(w.find('[data-delete-skill="five-whys"]').exists()).toBe(false)
+    expect(w.find('[data-delete-skill="divergent-thinking"]').exists()).toBe(false)
+    expect(w.find('[data-delete-skill="code-review"]').exists()).toBe(true)
+  })
+
+  it('点击删除按钮不触发 attach，弹确认 modal；取消不调 deleteSkill', async () => {
+    const w = await mountBench()
+    await w.find('[data-delete-skill="code-review"]').trigger('click')
+    await flushPromises()
+
+    expect(attachMock).not.toHaveBeenCalled()
+    // Modal is teleported to document.body (Teleport target). Check there —
+    // repo precedent from AgentSettingsPanel.spec.
+    expect(document.body.textContent).toContain('删除技能「code-review」？')
+    // 确认文案必须包含「重新导入」复活提示
+    expect(document.body.textContent).toContain('重新导入')
+
+    const cancel = new DOMWrapper(document.querySelector('[data-testid="skill-delete-modal"] button.btn-ghost')!)
+    await cancel.trigger('click')
+    await flushPromises()
+    expect(deleteSkillMock).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="skill-delete-modal"]')).toBeNull()
+  })
+
+  it('确认删除后调 deleteSkill 并刷新 library 与 installed', async () => {
+    deleteSkillMock.mockResolvedValue({ ok: true })
+    const w = await mountBench()
+    const listCallsBefore = listSkillLibraryMock.mock.calls.length
+    const installedCallsBefore = listAgentSkillsMock.mock.calls.length
+
+    await w.find('[data-delete-skill="code-review"]').trigger('click')
+    const confirm = new DOMWrapper(document.querySelector('[data-testid="skill-delete-confirm"]')!)
+    await confirm.trigger('click')
+    await flushPromises()
+
+    expect(deleteSkillMock).toHaveBeenCalledWith('sk-3')
+    expect(listSkillLibraryMock.mock.calls.length).toBeGreaterThan(listCallsBefore)
+    expect(listAgentSkillsMock.mock.calls.length).toBeGreaterThan(installedCallsBefore)
+    expect(document.querySelector('[data-testid="skill-delete-modal"]')).toBeNull()
   })
 })

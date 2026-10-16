@@ -356,6 +356,12 @@ export function detachAgentSkill(id: string, skill: string): Promise<{ skills: A
   )
 }
 
+/** Delete a skill from the library (DSN_47). Bundled skills are rejected
+ *  server-side with 400; grants and role defaults cascade. */
+export function deleteSkill(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/skills/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
 // --- MCP services (DSN_40) ---
 
 export function listMcpServices(): Promise<{ services: McpService[] }> {

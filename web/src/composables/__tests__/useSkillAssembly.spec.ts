@@ -25,6 +25,7 @@ const agent = ref<{ id: string; name: string } | null>({ id: 'a1', name: 'Diana'
 const installed = ref<AgentSkillAttachment[]>([])
 
 const fiveWhysLib: SkillLibraryItem = {
+  id: 'sk-fw',
   name: 'five-whys',
   description: '根因分析',
   source: 'bundled',

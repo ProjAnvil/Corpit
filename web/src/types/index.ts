@@ -259,6 +259,8 @@ export type SkillSource = 'bundled' | 'claude' | 'workspace'
 
 /** One entry of the corp-wide skill library (GET /skills). */
 export interface SkillLibraryItem {
+  /** Row id — used by DELETE /skills/:id (DSN_47). */
+  id: string
   name: string
   description: string
   source: SkillSource

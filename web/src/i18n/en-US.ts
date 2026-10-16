@@ -288,6 +288,11 @@ export default {
       disabledTooltip: 'This skill is disabled and cannot be assembled',
       dropHint: 'Drop here to assemble onto {agent}',
       detach: 'Detach',
+      deleteTooltip: 'Delete from library',
+      deleteConfirmTitle: 'Delete skill "{name}"?',
+      deleteConfirmBody: 'This removes the skill and all of its attachments from the library. If the skill files still exist in the scan source directory or an agent workspace, the next scan will re-import them.',
+      deleteConfirmAck: 'Delete',
+      deleteFailed: 'Delete failed: {reason}',
       origin: {
         builtin: 'System default',
         human: 'Manual',

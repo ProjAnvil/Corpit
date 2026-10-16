@@ -102,11 +102,11 @@ func (m *OrgManager) HireAgent(ctx context.Context, req HireRequest) (*repositor
 	if req.Partner != nil {
 		partner := strings.TrimSpace(*req.Partner)
 		if partner != "" {
-			switch partner {
-			case "anthropic", "openai", "ollama":
-			default:
-				return nil, fmt.Errorf("create agent: partner must be one of: anthropic, openai, ollama")
-			}
+		switch partner {
+		case "anthropic", "openai", "ollama", "gemini":
+		default:
+			return nil, fmt.Errorf("create agent: partner must be one of: anthropic, openai, ollama, gemini")
+		}
 		}
 		var raw map[string]any
 		if json.Unmarshal(cfgJSON, &raw) == nil {

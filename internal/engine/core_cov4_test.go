@@ -65,6 +65,21 @@ func TestCcOrgManager_HireAgentPartnerSplice(t *testing.T) {
 	assert.Contains(t, rec2.Config, `"partner":""`)
 }
 
+// TestCcOrgManager_HireAgentGeminiPartner guards DSN_47 §9.5 (task 18):
+// gemini is a first-class langchain partner and must be spliced into the
+// agent config like the other three.
+func TestCcOrgManager_HireAgentGeminiPartner(t *testing.T) {
+	eng, _, _ := ccReadyEngine(t)
+	ctx := context.Background()
+
+	gemini := "gemini"
+	rec, err := eng.OrgManager.HireAgent(ctx, HireRequest{
+		Name: "GeminiAgent", Role: "R", Level: "IC", Partner: &gemini,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, rec.Config, `"partner":"gemini"`)
+}
+
 func TestCcOrgManager_FireAgentCascades(t *testing.T) {
 	eng, corp, db := ccReadyEngine(t)
 	ctx := context.Background()

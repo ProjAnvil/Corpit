@@ -44,7 +44,7 @@ func ListBackends() []BackendInfo {
 			DisplayName: "LangChain",
 			Description: "Runs agents through the in-process langchain-golang engine against a configurable partner API.",
 			RequiresCLI: false,
-			Partners:    []string{PartnerAnthropic, PartnerOpenAI, PartnerOllama},
+			Partners:    []string{PartnerAnthropic, PartnerOpenAI, PartnerOllama, PartnerGemini},
 		},
 	}
 }
@@ -79,9 +79,10 @@ func IsValidBackend(s string) bool {
 }
 
 // IsValidPartner reports whether s is a supported langchain partner ID.
+// DSN_47 §9.5: gemini is a first-class partner alongside the original three.
 func IsValidPartner(s string) bool {
 	switch s {
-	case PartnerAnthropic, PartnerOpenAI, PartnerOllama:
+	case PartnerAnthropic, PartnerOpenAI, PartnerOllama, PartnerGemini:
 		return true
 	default:
 		return false

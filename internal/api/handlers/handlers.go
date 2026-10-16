@@ -1929,9 +1929,13 @@ func (h *Handler) UpdateAISettings(c fiber.Ctx) error {
 			fmt.Sprintf("agent_backend must be one of: %s", strings.Join(ids, ", ")))
 	}
 	if req.LangChainPartner != "" && !provider.IsValidPartner(req.LangChainPartner) {
+		// Derived from ListBackends so the message cannot drift from the enum.
+		var partners []string
+		for _, b := range provider.ListBackends() {
+			partners = append(partners, b.Partners...)
+		}
 		return fiber.NewError(fiber.StatusBadRequest,
-			fmt.Sprintf("langchain_partner must be one of: %s, %s, %s",
-				provider.PartnerAnthropic, provider.PartnerOpenAI, provider.PartnerOllama))
+			fmt.Sprintf("langchain_partner must be one of: %s", strings.Join(partners, ", ")))
 	}
 	if err := h.eng.UpdateAISettings(c.Context(), req); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())

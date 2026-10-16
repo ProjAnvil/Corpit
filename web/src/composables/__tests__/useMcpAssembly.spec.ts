@@ -85,4 +85,17 @@ describe('useMcpAssembly', () => {
     await setAllowAll(true)
     expect(updateMock).not.toHaveBeenCalled()
   })
+
+  // DSN_47 T34 (AC-1): the persist payload's key set is EXACTLY
+  // ['mcp_services', 'allow_all_mcp'] — one assertion locking both "only
+  // contains" and "contains nothing else" (slice invariant of
+  // useMcpAssembly.ts persist).
+  it('persist payload 的键集合恰等于 [mcp_services, allow_all_mcp]', async () => {
+    updateMock.mockResolvedValue({} as never)
+    const { attachService } = useMcpAssembly(agent, mcpServices, allowAll, t)
+    await attachService('hub')
+    expect(updateMock).toHaveBeenCalledTimes(1)
+    const payload = updateMock.mock.calls[0]![1] as Record<string, unknown>
+    expect(Object.keys(payload).sort()).toEqual(['allow_all_mcp', 'mcp_services'])
+  })
 })

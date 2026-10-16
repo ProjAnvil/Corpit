@@ -297,3 +297,31 @@ describe('AgentsView approval tab is read-only (DSN_47 T25)', () => {
     expect(wrapper.html()).toContain('/settings/permissions')
   })
 })
+
+// ---------------------------------------------------------------------------
+// DSN_47 T34 (AC-1) — the MCP slice is exclusively owned by useMcpAssembly:
+// AgentsView's own handleSave must never carry mcp_services / allow_all_mcp
+// (currently satisfied statically, this guard prevents future regressions).
+// ---------------------------------------------------------------------------
+
+describe('AgentsView handleSave does not touch the MCP slice (DSN_47 T34)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    routeMock.query = {}
+  })
+
+  it('handleSave payload 不含 mcp_services / allow_all_mcp', async () => {
+    vi.mocked(api.updateAgentSettings).mockResolvedValue(makeAgentSettings() as never)
+    const wrapper = await mountAgentDetail()
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存设置'))
+    expect(saveBtn).toBeDefined()
+    await saveBtn!.trigger('click')
+    await flushPromises()
+
+    expect(api.updateAgentSettings).toHaveBeenCalledTimes(1)
+    const payload = vi.mocked(api.updateAgentSettings).mock.calls[0]![1] as Record<string, unknown>
+    expect(Object.keys(payload)).not.toContain('mcp_services')
+    expect(Object.keys(payload)).not.toContain('allow_all_mcp')
+  })
+})

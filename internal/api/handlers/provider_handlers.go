@@ -461,23 +461,13 @@ func (h *Handler) PingProvider(c fiber.Ctx) error {
 // providerDefaultModel returns the fallback model for a ping when the
 // request or saved config does not pin one. Only the langchain provider is
 // registered (DSN_46) and its default is scoped per partner; every other
-// type has no default.
+// type has no default. Values come from the single constant table
+// provider.DefaultModels (DSN_47 §5.2).
 func providerDefaultModel(providerType, partner string) string {
 	if providerType != "langchain" {
 		return ""
 	}
-	switch partner {
-	case "anthropic":
-		return "claude-sonnet-4-5"
-	case "openai":
-		return "gpt-4o"
-	case "gemini":
-		return "gemini-2.5-flash"
-	case "ollama":
-		return "llama3"
-	default:
-		return ""
-	}
+	return provider.DefaultModelFor(partner)
 }
 
 // PingTestProvider tests connectivity for a provider config WITHOUT saving it first.

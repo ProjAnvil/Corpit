@@ -128,26 +128,26 @@ func TestResolveProviderCredentials_PartnerMatching(t *testing.T) {
 	insertPlainConfig(t, db, "plain-openai", "openai", "sk-plain-real", "https://proxy.plain", true)
 
 	// langchain + anthropic -> the anthropic partner's key AND base_url.
-	key, baseURL, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
+	key, baseURL, _, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-ant-real", key)
 	assert.Equal(t, "https://proxy.ant", baseURL)
 
 	// langchain + openai -> the openai partner's key AND base_url.
-	key, baseURL, err = eng.resolveProviderCredentials(ctx, "langchain", "openai")
+	key, baseURL, _, err = eng.resolveProviderCredentials(ctx, "langchain", "openai")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-oai-real", key)
 	assert.Equal(t, "https://proxy.oai", baseURL)
 
 	// langchain + ollama has no api_key_encrypted but DOES have base_url ->
 	// empty key, base_url still wired up (keyless proxy scenario).
-	key, baseURL, err = eng.resolveProviderCredentials(ctx, "langchain", "ollama")
+	key, baseURL, _, err = eng.resolveProviderCredentials(ctx, "langchain", "ollama")
 	require.NoError(t, err)
 	assert.Empty(t, key)
 	assert.Equal(t, "https://proxy.ollama", baseURL)
 
 	// Partner not configured -> empty/empty (no error, callers fall back to env).
-	key, baseURL, err = eng.resolveProviderCredentials(ctx, "langchain", "gemini")
+	key, baseURL, _, err = eng.resolveProviderCredentials(ctx, "langchain", "gemini")
 	require.NoError(t, err)
 	assert.Empty(t, key)
 	assert.Empty(t, baseURL)
@@ -155,13 +155,13 @@ func TestResolveProviderCredentials_PartnerMatching(t *testing.T) {
 	// Non-langchain type ignores the partner argument entirely and returns the
 	// first enabled config of that type. Behavior is unchanged from before the
 	// partner parameter was introduced (regression guard). base_url is carried.
-	key, baseURL, err = eng.resolveProviderCredentials(ctx, "openai", "")
+	key, baseURL, _, err = eng.resolveProviderCredentials(ctx, "openai", "")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-plain-real", key)
 	assert.Equal(t, "https://proxy.plain", baseURL)
 
 	// Partner argument for a non-langchain type must not affect resolution.
-	key, baseURL, err = eng.resolveProviderCredentials(ctx, "openai", "anthropic")
+	key, baseURL, _, err = eng.resolveProviderCredentials(ctx, "openai", "anthropic")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-plain-real", key)
 	assert.Equal(t, "https://proxy.plain", baseURL)
@@ -174,7 +174,7 @@ func TestResolveProviderCredentials_DisabledConfigSkipped(t *testing.T) {
 	insertLangchainConfig(t, eng.GlobalDB, "langchain-anthropic-disabled", "anthropic", "sk-disabled", "https://disabled.proxy", false)
 
 	// No enabled match -> empty/empty (no error).
-	key, baseURL, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
+	key, baseURL, _, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
 	require.NoError(t, err)
 	assert.Empty(t, key)
 	assert.Empty(t, baseURL)
@@ -185,7 +185,7 @@ func TestResolveProviderCredentials_NilEncryptionRepoReturnsEmpty(t *testing.T) 
 	eng.EncryptionKeyRepo = nil
 	ctx := context.Background()
 
-	key, baseURL, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
+	key, baseURL, _, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
 	require.NoError(t, err)
 	assert.Empty(t, key)
 	assert.Empty(t, baseURL)
@@ -200,7 +200,7 @@ func TestResolveProviderCredentials_NonLangchain_FirstEnabledConfig(t *testing.T
 	insertPlainConfig(t, eng.GlobalDB, "openai-primary", "openai", "sk-primary", "https://primary.proxy", true)
 	insertPlainConfig(t, eng.GlobalDB, "openai-secondary", "openai", "sk-secondary", "https://secondary.proxy", true)
 
-	key, baseURL, err := eng.resolveProviderCredentials(ctx, "openai", "")
+	key, baseURL, _, err := eng.resolveProviderCredentials(ctx, "openai", "")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-primary", key)
 	assert.Equal(t, "https://primary.proxy", baseURL)
@@ -219,12 +219,12 @@ func TestResolveProviderCredentials_BaseURLPartnerConsistency(t *testing.T) {
 	insertLangchainConfig(t, eng.GlobalDB, "anth-row", "anthropic", "KEY-ANT", "URL-ANT", true)
 	insertLangchainConfig(t, eng.GlobalDB, "oai-row", "openai", "KEY-OAI", "URL-OAI", true)
 
-	key, baseURL, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
+	key, baseURL, _, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
 	require.NoError(t, err)
 	assert.Equal(t, "KEY-ANT", key)
 	assert.Equal(t, "URL-ANT", baseURL, "base_url must come from the SAME row as the api_key")
 
-	key, baseURL, err = eng.resolveProviderCredentials(ctx, "langchain", "openai")
+	key, baseURL, _, err = eng.resolveProviderCredentials(ctx, "langchain", "openai")
 	require.NoError(t, err)
 	assert.Equal(t, "KEY-OAI", key)
 	assert.Equal(t, "URL-OAI", baseURL, "base_url must come from the SAME row as the api_key")
@@ -240,7 +240,7 @@ func TestResolveProviderCredentials_KeylessWithBaseURL(t *testing.T) {
 
 	insertLangchainConfig(t, eng.GlobalDB, "langchain-ollama", "ollama", "", "https://my-ollama:11434", true)
 
-	key, baseURL, err := eng.resolveProviderCredentials(ctx, "langchain", "ollama")
+	key, baseURL, _, err := eng.resolveProviderCredentials(ctx, "langchain", "ollama")
 	require.NoError(t, err)
 	assert.Empty(t, key)
 	assert.Equal(t, "https://my-ollama:11434", baseURL)
@@ -259,10 +259,85 @@ func TestResolveProviderCredentials_KeylessNoBaseURLSkipped(t *testing.T) {
 	// Second row: same partner WITH key+base_url -> must be matched.
 	insertLangchainConfig(t, db, "anth-real", "anthropic", "sk-real", "https://real.proxy", true)
 
-	key, baseURL, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
+	key, baseURL, _, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-real", key)
 	assert.Equal(t, "https://real.proxy", baseURL)
+}
+
+// TestResolveProviderCredentials_APIStyleSurfaced is the DSN_47 T3 guard:
+// the resolver must surface the optional "api_style" key from the SAME
+// matched config row as key/base_url, from BOTH in-loop return points —
+// the keyless+base_url early return and the keyed return. Absent key → ""
+// (callers treat "" as "auto").
+func TestResolveProviderCredentials_APIStyleSurfaced(t *testing.T) {
+	// insertRaw seeds a type=langchain provider_configs row from an arbitrary
+	// config map, so tests can carry keys beyond partner/api_key/base_url
+	// (e.g. api_style).
+	insertRaw := func(t *testing.T, eng *Engine, name string, configData map[string]string) {
+		t.Helper()
+		raw, err := json.Marshal(configData)
+		require.NoError(t, err)
+		require.NoError(t, repository.NewProviderConfigRepo(eng.GlobalDB).Create(
+			context.Background(), &repository.ProviderConfig{
+				Name: name, Type: "langchain", Config: string(raw), Enabled: true,
+			}))
+	}
+	encryptedKey := func(t *testing.T, eng *Engine, key string) string {
+		t.Helper()
+		ek, err := repository.NewEncryptionKeyRepo(eng.GlobalDB).Get(context.Background())
+		require.NoError(t, err)
+		enc, err := crypto.Encrypt(ek.PublicKey, key)
+		require.NoError(t, err)
+		return enc
+	}
+
+	t.Run("keyed row surfaces api_style from same row", func(t *testing.T) {
+		eng := newPartnerTestEngine(t)
+		insertRaw(t, eng, "oai-styled", map[string]string{
+			"partner":           "openai",
+			"api_key_encrypted": encryptedKey(t, eng, "sk-oai-style"),
+			"base_url":          "https://proxy.oai",
+			"api_style":         "responses",
+		})
+
+		key, baseURL, apiStyle, err := eng.resolveProviderCredentials(context.Background(), "langchain", "openai")
+		require.NoError(t, err)
+		assert.Equal(t, "sk-oai-style", key)
+		assert.Equal(t, "https://proxy.oai", baseURL)
+		assert.Equal(t, "responses", apiStyle)
+	})
+
+	t.Run("keyless row with base_url surfaces api_style", func(t *testing.T) {
+		eng := newPartnerTestEngine(t)
+		// Keyless early-return point: the row carries base_url + api_style
+		// but no api_key_encrypted — api_style must still come out.
+		insertRaw(t, eng, "oai-keyless-styled", map[string]string{
+			"partner":   "openai",
+			"base_url":  "https://proxy2.oai",
+			"api_style": "chat_completions",
+		})
+
+		key, baseURL, apiStyle, err := eng.resolveProviderCredentials(context.Background(), "langchain", "openai")
+		require.NoError(t, err)
+		assert.Empty(t, key)
+		assert.Equal(t, "https://proxy2.oai", baseURL)
+		assert.Equal(t, "chat_completions", apiStyle)
+	})
+
+	t.Run("absent api_style yields empty string", func(t *testing.T) {
+		eng := newPartnerTestEngine(t)
+		insertRaw(t, eng, "oai-unstyled", map[string]string{
+			"partner":           "openai",
+			"api_key_encrypted": encryptedKey(t, eng, "sk-oai-plain"),
+		})
+
+		key, baseURL, apiStyle, err := eng.resolveProviderCredentials(context.Background(), "langchain", "openai")
+		require.NoError(t, err)
+		assert.Equal(t, "sk-oai-plain", key)
+		assert.Empty(t, baseURL)
+		assert.Empty(t, apiStyle)
+	})
 }
 
 // TestResolveProviderCredentials_NoBaseURLStored verifies that when a config
@@ -274,7 +349,7 @@ func TestResolveProviderCredentials_NoBaseURLStored(t *testing.T) {
 
 	insertLangchainConfig(t, eng.GlobalDB, "anth-no-baseurl", "anthropic", "sk-ant", "", true)
 
-	key, baseURL, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
+	key, baseURL, _, err := eng.resolveProviderCredentials(ctx, "langchain", "anthropic")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-ant", key)
 	assert.Empty(t, baseURL)

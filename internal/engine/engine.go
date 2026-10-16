@@ -816,7 +816,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	)
 	opts.Partner = partner
 
-	apiKey, baseURL, credErr := e.resolveProviderCredentials(context.Background(), providerName, partner)
+	apiKey, baseURL, apiStyle, credErr := e.resolveProviderCredentials(context.Background(), providerName, partner)
 	if credErr != nil {
 		// Credential resolution failed (decryption error, DB error, etc.).
 		// Previously this err was swallowed by an `if err == nil` guard,
@@ -826,8 +826,8 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		// an agent that will silently send empty credentials upstream.
 		//
 		// Keyless / env-fallback providers are NOT affected: those paths
-		// return ("", "", nil) from resolveProviderCredentials and skip this
-		// branch entirely (legitimate empty resolution is not an error).
+		// return ("", "", "", nil) from resolveProviderCredentials and skip
+		// this branch entirely (legitimate empty resolution is not an error).
 		e.logger.Error(
 			"resolve provider credentials failed; aborting agent boot "+
 				"(decryption failure or DB error while reading provider_configs)",
@@ -850,6 +850,10 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	if baseURL != "" {
 		opts.BaseURL = baseURL
 	}
+	// api_style (DSN_47 §3.1): explicit upstream protocol selection for the
+	// openai partner, read from the SAME config row that produced the key and
+	// base_url above. Empty string keeps the auto mode (BaseURL heuristic).
+	opts.APIStyle = apiStyle
 
 	prov, err := e.ProviderRegistry.Create(providerName, tools, opts)
 	if err != nil {
@@ -871,9 +875,9 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 }
 
 // resolveProviderCredentials looks up an enabled provider config matching the
-// given type and returns both the decrypted API key and the plaintext base_url
-// from the SAME config row. Returns ("", "", nil) if no config is stored —
-// callers fall back to env vars.
+// given type and returns the decrypted API key, the plaintext base_url and the
+// optional api_style from the SAME config row. Returns ("", "", "", nil) if no
+// config is stored — callers fall back to env vars.
 //
 // The partner parameter is only meaningful for the langchain provider, which
 // supports multiple partner backends (anthropic / openai / ollama) distinguished
@@ -886,6 +890,12 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 // (e.g. ollama), the loop still considers it a match if it carries a base_url,
 // so that proxy endpoints for keyless providers also work. Otherwise the row is
 // skipped and the search continues.
+//
+// api_style (DSN_47 §3.1) is the optional explicit upstream protocol
+// selection for the openai partner ("responses" | "chat_completions"). It is
+// read from configData["api_style"] on the same matched row — both in-loop
+// return points (keyless+base_url early return and keyed return) surface it;
+// "" means "auto" (BaseURL heuristic, unchanged default).
 // SetDecisionEngine hot-swaps the live decision-engine configuration
 // (DSN_44 §4.2). nil reverts to builtin. In-flight CONSIDER evaluations keep
 // whatever they already loaded.
@@ -935,17 +945,17 @@ func (e *Engine) typeSafeKeyFunc() decision.KeyFunc {
 // ResolveTypeSafeAPIKey resolves the stored TypeSafe cloud API key for the
 // decision engine (DSN_44). Empty key with nil error means "not configured".
 func (e *Engine) ResolveTypeSafeAPIKey(ctx context.Context) (string, error) {
-	key, _, err := e.resolveProviderCredentials(ctx, "typesafe", "")
+	key, _, _, err := e.resolveProviderCredentials(ctx, "typesafe", "")
 	return key, err
 }
 
-func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, partner string) (apiKey, baseURL string, err error) {
+func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, partner string) (apiKey, baseURL, apiStyle string, err error) {
 	if e.EncryptionKeyRepo == nil {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	configs, err := e.ProviderRegistry.ListConfigs(ctx)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	for _, pc := range configs {
 		if pc.Type != providerType || !pc.Enabled {
@@ -973,21 +983,21 @@ func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, p
 			// Otherwise keep scanning (a later row for the same partner might
 			// carry the key).
 			if rowBaseURL != "" {
-				return "", rowBaseURL, nil
+				return "", rowBaseURL, configData["api_style"], nil
 			}
 			continue
 		}
 		encKey, err := e.EncryptionKeyRepo.Get(ctx)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		decrypted, err := crypto.Decrypt(encKey.PrivateKey, encrypted)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
-		return decrypted, rowBaseURL, nil
+		return decrypted, rowBaseURL, configData["api_style"], nil
 	}
-	return "", "", nil
+	return "", "", "", nil
 }
 
 // computeDisabledBuiltins merges explicit config-level disabled tools with
@@ -1629,7 +1639,8 @@ func (e *Engine) ReloadMemoryEngine(ctx context.Context, corpID string) error {
 		CorpName:   corp.Name,
 		ConfigJSON: configJSON,
 		KeyResolver: func(ctx context.Context, providerType string) (string, string, error) {
-			return e.resolveProviderCredentials(ctx, providerType, "")
+			key, baseURL, _, err := e.resolveProviderCredentials(ctx, providerType, "")
+			return key, baseURL, err
 		},
 	})
 	if err != nil {

@@ -1434,6 +1434,7 @@ type agentSettingsDTO struct {
 	Provider             string         `json:"provider"`
 	Model                string         `json:"model"`
 	Partner              string         `json:"partner,omitempty"`
+	ProviderProfile      string         `json:"provider_profile,omitempty"`
 	ExternalSkills       []string       `json:"external_skills"`
 	ToolMode             string         `json:"tool_mode"`
 	DisabledBuiltinTools []string       `json:"disabled_builtin_tools"`
@@ -1487,6 +1488,7 @@ func (h *Handler) GetAgentSettings(c fiber.Ctx) error {
 		Provider:             a.Provider,
 		Model:                a.Model,
 		Partner:              cfg.Partner,
+		ProviderProfile:      cfg.ProviderProfile,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
 		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
@@ -1513,6 +1515,7 @@ type agentConfigJSON struct {
 	MCPServices          []string `json:"mcp_services,omitempty"`
 	AllowAllMCP          *bool    `json:"allow_all_mcp,omitempty"`
 	Partner              string   `json:"partner,omitempty"`
+	ProviderProfile      string   `json:"provider_profile,omitempty"`
 	// Round-trip preservation (DSN_47 §3.2 MAJOR-2): these keys already live
 	// in agents.config but were previously absent here, so UpdateAgentSettings
 	// silently dropped them on save.
@@ -1537,6 +1540,11 @@ type updateAgentSettingsReq struct {
 	Provider             string          `json:"provider,omitempty"`
 	Model                string          `json:"model,omitempty"`
 	Partner              *string         `json:"partner,omitempty"`
+	// ProviderProfile (DSN_47 §9.2): nil = leave unchanged; "" clears it so
+	// boot falls back to legacy type+partner credential resolution; a
+	// non-empty value must reference an existing *enabled* provider config
+	// and is resolved by exact name at boot.
+	ProviderProfile *string `json:"provider_profile,omitempty"`
 	ExternalSkills       *[]string       `json:"external_skills,omitempty"`
 	ToolMode             *string         `json:"tool_mode,omitempty"`
 	DisabledBuiltinTools *[]string       `json:"disabled_builtin_tools,omitempty"`
@@ -1626,6 +1634,29 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		}
 		cfg.Partner = partner
 	}
+	if req.ProviderProfile != nil {
+		// DSN_47 §9.2: profiles resolve by exact provider-config name and
+		// must be enabled. No silent fallback — a typo is a 400 here and a
+		// boot error for pre-existing rows (AC-11).
+		profile := strings.TrimSpace(*req.ProviderProfile)
+		if profile != "" {
+			configs, err := h.eng.ProviderRegistry.ListConfigs(ctx)
+			if err != nil {
+				return fiber.NewError(fiber.StatusInternalServerError, "list provider configs: "+err.Error())
+			}
+			found := false
+			for _, pc := range configs {
+				if pc.Name == profile && pc.Enabled {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fiber.NewError(fiber.StatusBadRequest, "provider_profile not found or disabled: "+profile)
+			}
+		}
+		cfg.ProviderProfile = profile
+	}
 	if req.ModelParams != nil {
 		if req.ModelParams.Temperature != nil {
 			t := *req.ModelParams.Temperature
@@ -1685,6 +1716,7 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		Provider:             a.Provider,
 		Model:                a.Model,
 		Partner:              cfg.Partner,
+		ProviderProfile:      cfg.ProviderProfile,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
 		DisabledBuiltinTools: cfg.DisabledBuiltinTools,

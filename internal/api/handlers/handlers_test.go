@@ -626,6 +626,34 @@ func TestGetAISettings_Default(t *testing.T) {
 	assert.Equal(t, true, body["stream_output"])
 }
 
+// TestGetAISettings_LegacyDefaultAgents (DSN_47 T19): the GET response
+// carries the computed count of agents still on the corp default engine.
+func TestGetAISettings_LegacyDefaultAgents(t *testing.T) {
+	env := setupEnv(t)
+	ctx := context.Background()
+
+	// No agents → 0.
+	resp := doGet(t, env.app, "/api/v1/settings/ai")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, float64(0), readBody(t, resp)["legacy_default_agents"])
+
+	// One agent without an explicit provider + one with → 1.
+	legacy := &repository.Agent{
+		CorpID: env.eng.CorpID(), Name: "Legacy", Role: "Dev", Level: "IC",
+		Provider: "", Status: "idle",
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, legacy))
+	explicit := &repository.Agent{
+		CorpID: env.eng.CorpID(), Name: "Explicit", Role: "Dev", Level: "IC",
+		Provider: "langchain", Status: "idle",
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, explicit))
+
+	resp = doGet(t, env.app, "/api/v1/settings/ai")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, float64(1), readBody(t, resp)["legacy_default_agents"])
+}
+
 func TestUpdateAISettings_RoundTrip(t *testing.T) {
 	env := setupEnv(t)
 

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
 import type { LangChainPartner } from '@/types'
 import { Cpu, Zap, FileText, Blocks, Cloud, Server, Sparkles } from 'lucide-vue-next'
 
+const { t } = useI18n()
 const settingsStore = useSettingsStore()
 const saving = ref(false)
 const success = ref('')
@@ -41,6 +43,13 @@ async function selectLangChainPartner(partner: LangChainPartner) {
     saving.value = false
   }
 }
+
+// DSN_47 T19: how many members still boot on this default engine.
+const legacyNote = computed(() =>
+  settingsStore.legacyDefaultAgents > 0
+    ? t('settings.aiLegacyInUse', { n: settingsStore.legacyDefaultAgents })
+    : t('settings.aiLegacyNone'),
+)
 </script>
 
 <template>
@@ -240,6 +249,9 @@ async function selectLangChainPartner(partner: LangChainPartner) {
       <p class="text-xs text-base-content/40 mt-3">
         单个 Agent 可在其自身设置中覆盖此处选择的引擎。
       </p>
+
+      <!-- DSN_47 T19: legacy default-engine usage note -->
+      <p class="text-xs text-base-content/40 mt-1">{{ legacyNote }}</p>
 
       <div v-if="success" class="mt-3 text-sm text-success">{{ success }}</div>
     </section>

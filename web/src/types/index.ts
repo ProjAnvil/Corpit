@@ -427,6 +427,8 @@ export interface AISettings {
   stream_output: boolean
   agent_backend: AgentBackend
   langchain_partner: LangChainPartner
+  /** DSN_47 T19: computed count of agents whose Provider is empty (boot on the corp default engine). Absent on older payloads. */
+  legacy_default_agents?: number
 }
 
 // Provider configuration

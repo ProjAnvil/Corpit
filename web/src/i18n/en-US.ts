@@ -120,6 +120,9 @@ export default {
     languageDesc: 'Choose the display language for the interface',
     interfaceLanguage: 'Interface Language',
     languageSaved: 'Your language preference is saved in the browser. Labels on supported pages will update immediately.',
+    // DSN_47 T19: corp default engine usage note
+    aiLegacyInUse: '{n} members currently use this default engine (legacy members without an explicit provider)',
+    aiLegacyNone: 'No members use this default — every member has an explicit provider configured',
   },
   chat: {
     title: 'Chat Rooms',

@@ -2452,6 +2452,10 @@ type AISettings struct {
 	StreamOutput     bool   `json:"stream_output"`
 	AgentBackend     string `json:"agent_backend"`
 	LangChainPartner string `json:"langchain_partner"`
+	// LegacyDefaultAgents (DSN_47 T19) counts agents whose Provider is empty
+	// — members still booting on the corp-level default engine above.
+	// Computed on read; never persisted.
+	LegacyDefaultAgents int `json:"legacy_default_agents"`
 }
 
 // GetAISettings returns the corp-level AI settings.
@@ -2461,12 +2465,36 @@ func (e *Engine) GetAISettings(ctx context.Context) AISettings {
 		AgentBackend:     string(provider.BackendLangChain),
 		LangChainPartner: provider.PartnerAnthropic,
 	}
+	// Computed before the early return so both branches carry the count; the
+	// no-corp branch resolves to 0 by definition (no corp → no members).
+	s.LegacyDefaultAgents = e.countLegacyDefaultAgents(ctx)
 	if e.schedulerConfigRepo == nil || e.corpID == "" {
 		return s
 	}
 	s.StreamOutput, _ = e.schedulerConfigRepo.GetStreamOutput(ctx, e.corpID)
 	s.AgentBackend, s.LangChainPartner = e.schedulerConfigRepo.GetAgentDefaults(ctx, e.corpID)
 	return s
+}
+
+// countLegacyDefaultAgents counts agents in the current corp whose Provider
+// is empty — i.e. members that boot on the corp-level default engine instead
+// of an explicitly configured provider. A listing failure degrades to 0
+// rather than failing the settings read.
+func (e *Engine) countLegacyDefaultAgents(ctx context.Context) int {
+	if e.OrgManager == nil || e.corpID == "" {
+		return 0
+	}
+	agents, err := e.OrgManager.ListAgents(ctx)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, a := range agents {
+		if a.Provider == "" {
+			n++
+		}
+	}
+	return n
 }
 
 // UpdateAISettings persists the corp-level AI settings. Empty AgentBackend /

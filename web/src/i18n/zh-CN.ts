@@ -121,6 +121,9 @@ export default {
     languageDesc: '选择前端界面使用的显示语言',
     interfaceLanguage: '界面语言',
     languageSaved: '当前语言偏好会保存在本机浏览器中，已接入的页面标签会立即跟随切换。',
+    // DSN_47 T19: corp default engine usage note
+    aiLegacyInUse: '当前有 {n} 个成员使用此默认引擎（未单独配置 provider 的旧成员）',
+    aiLegacyNone: '当前没有成员使用此默认——所有成员均已显式配置 provider',
   },
   chat: {
     title: '聊天室',

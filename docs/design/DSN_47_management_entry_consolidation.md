@@ -60,7 +60,7 @@ Corpit 当前存在 **6 个确凿的「同一功能多处编辑」案例**，根
 | Agent 实例 | `AgentsView.vue:768-806` + `AgentSettingsPanel.vue` | `PUT /agents/:id/settings` | provider/model/partner | **唯一生效**，保存即 reboot |
 
 已发现的具体缺陷：
-- 默认模型值 6 类位置硬编码且不一致：前端表单 `claude-sonnet-4-5`（`AgentsView.vue:261/341/397`）、DB 模板 `claude-sonnet-4-20250514`（`migrations.go:339/383`）、AgentsView placeholder `claude-sonnet-4-20250514`（`AgentsView.vue:794`）、AgentSettingsPanel placeholder `claude-sonnet-4-5`（`AgentSettingsPanel.vue:125`）、ping 回退 `claude-sonnet-4-5`（`provider_handlers.go:422`）、**角色模板种子数据 18 处 `claude-sonnet-4-5`**（`internal/engine/seed.go:351-528`，会持续写入每个新 corp 的 role_templates）；
+- 默认模型值 6 类位置硬编码且不一致：前端表单 `claude-sonnet-4-5`（`AgentsView.vue:261/341/397`）、DB 模板 `claude-sonnet-4-20250514`（`migrations.go:339/383`）、AgentsView placeholder `claude-sonnet-4-20250514`（`AgentsView.vue:794`）、AgentSettingsPanel placeholder `claude-sonnet-4-5`（`AgentSettingsPanel.vue:125`）、ping 回退 `claude-sonnet-4-5`（`provider_handlers.go:422`）、**角色模板种子数据 16 处 `claude-sonnet-4-5`**（`internal/engine/seed.go:351-528`，会持续写入每个新 corp 的 role_templates）；
 - gemini partner 四处支持（ProvidersSettings 可建、AISettings 可选、`langchain.go:269-271` 可用、ping 表含）但 `IsValidPartner` 不认（`backend.go:81-89`）→ 成员页选 gemini 一保存就 400。注：DSN_46 §5.3 已决策支持 gemini，但代码中 `SupportedLangChainPartners` 标识符根本不存在，属 DSN_46 落地缺口；
 - `AISettings.vue:241` 文案"单个 Agent 可覆盖此处引擎"描述的优先级链只存在于后端，前端任何页面都不展示；
 - model 无法清空（`handlers.go:1604-1606` 的 `if req.Model != ""` 语义）；
@@ -172,7 +172,7 @@ Corpit 当前存在 **6 个确凿的「同一功能多处编辑」案例**，根
 具体动作：
 1. **【已决策 §9.2】删除 ProvidersSettings 的 model 字段**：表单、`POST/PUT /providers` 请求体、`provider_configs.config` JSON 的 `"model"` 键全部移除（含新建成员弹窗从 config 继承 model 的逻辑——继承链改为只继承 type/partner，模型预填改用角色模板 default_model）。
 2. **【已决策 §9.2】凭证解析改为按 profile 名称匹配**：`resolveProviderCredentials`（`engine.go:942-990`）从"按 type+partner 模糊匹配"改为"按成员设置里引用的 provider config 名称（provider_configs.name，UNIQUE）精确匹配"。成员模型 tab 的 Provider 下拉即 profile 名称列表；profile 被删除时成员设置给出明确的"凭证缺失"提示而非静默回退环境变量。
-3. 统一默认模型值为单一常量（建议 `internal/provider` 包内 `DefaultModels` 表，前端经 API 获取；**改造范围必须覆盖 6 类位置**：AgentsView 表单/placeholder、AgentSettingsPanel placeholder、migrations 模板默认、`provider_handlers.go` ping 回退、**`internal/engine/seed.go:351-528` 的 18 处角色模板种子**——seed 不改则每个新 corp 持续产生不一致数据）。
+3. 统一默认模型值为单一常量（建议 `internal/provider` 包内 `DefaultModels` 表，前端经 API 获取；**改造范围必须覆盖 6 类位置**：AgentsView 表单/placeholder、AgentSettingsPanel placeholder、migrations 模板默认、`provider_handlers.go` ping 回退、**`internal/engine/seed.go:351-528` 的 16 处角色模板种子**——seed 不改则每个新 corp 持续产生不一致数据）。
 4. **【已决策 §9.5】补齐 `IsValidPartner` 支持 gemini**：修复 DSN_46 §5.3 已决策但未落地的缺口（`SupportedLangChainPartners` 标识符在代码中不存在，IsValidPartner 未同步）。同步修复 `handlers.go:1585`、`org.go:105-109` 的请求校验。
 5. model 字段支持清空（`req.Model` 增加显式 null 语义）。
 6. `agents.provider` 列默认值迁移为 'langchain'。
@@ -215,7 +215,7 @@ Corpit 当前存在 **6 个确凿的「同一功能多处编辑」案例**，根
 
 | 阶段 | 内容 | 风险 |
 |---|---|---|
-| P0 数据治理（可独立先行） | 幽灵技能行一次性清理；`agents.provider` 默认值迁移；默认模型常量统一（含 seed.go 18 处）；孤儿组件 SettingsDialog.vue 删除 | 低，纯数据/死代码修复 |
+| P0 数据治理（可独立先行） | 幽灵技能行一次性清理；`agents.provider` 默认值迁移；默认模型常量统一（含 seed.go 16 处）；孤儿组件 SettingsDialog.vue 删除 | 低，纯数据/死代码修复 |
 | P1 只读降级 + 档位迁移（同批，§9.1 已决策） | AgentSettingsPanel 降级为只读+跳转（**全量降级，无快捷编辑白名单**，含 permission_mode/model 只读化）；**permission_mode 编辑器同步迁入 AgentsView**；AgentsView 权限审批 tab 改只读+跳转 | 中，聊天场景编辑入口全部移除（业务方已确认接受） |
 | P2 语义修正 + 入口补齐（§9.2 已决策） | **删除 ProvidersSettings model 字段（表单+API+DB config 键）**；**凭证解析改为按成员所选 profile 名称精确匹配**；新建弹窗继承链改造（只继承 type/partner，模型预填走角色模板）；AISettings 生效说明；model 可清空；partner 枚举统一；`PATCH /agents/:id` 的 role/level/dept 前端 UI 收编进 AgentsView（消除 B3 无入口问题） | 中，凭证解析链变更需兼容存量数据（provider 为空/旧 partner 值） |
 | P3 结构收敛 | external_skills 字段废弃；Sync delete 分支；SetSource 持久化；`POST /departments`、`POST /tasks` 后门端点决策（补 UI 或文档化废弃） | 中 |
@@ -229,7 +229,7 @@ Corpit 当前存在 **6 个确凿的「同一功能多处编辑」案例**，根
 2. **AC-2**：`AgentSettingsPanel.vue` 中不存在任何对 `updateAgentSettings` 的调用；面板内每个原编辑区有「前往成员详情」链接且路由正确。
 3. **AC-3**：`GET /skills` 返回的每一行，其 file_path 存在于磁盘或 source='bundled'（无幽灵行）；`GET /skills` 与 ScanPanel 扫描结果的差集为空（同一数据域）。
 4. **AC-4**：运行一个 `agents.provider` 为空的旧成员，其模型解析结果与 AgentsView 模型 tab 展示的"当前生效"标注一致。
-5. **AC-5**：全代码库（web/src + internal/，测试除外）搜索默认模型字面量 `claude-sonnet`，仅命中单一常量定义处及其引用——**含 `internal/engine/seed.go` 的 18 处与 AgentSettingsPanel.vue 的 placeholder**。
+5. **AC-5**：全代码库（web/src + internal/，测试除外）搜索默认模型字面量 `claude-sonnet`，仅命中单一常量定义处及其引用——**含 `internal/engine/seed.go` 的 16 处与 AgentSettingsPanel.vue 的 placeholder**。
 6. **AC-6**：`PUT /agents/:id/settings` 传 `external_skills` 字段时返回 400 或被忽略并在响应中标注 deprecated。
 7. **AC-7**：AgentsView 权限审批 tab 无 `removeApprovalRule` 调用；删除审批规则的 UI 仅存在于 PermissionBoundarySettings。
 8. **AC-8**：成员页选择 gemini partner 后保存，要么成功要么选项不出现——不存在"可选但保存 400"状态。
@@ -260,7 +260,7 @@ Corpit 当前存在 **6 个确凿的「同一功能多处编辑」案例**，根
 
 - Agent 双编辑 UI：`web/src/views/AgentsView.vue`、`web/src/views/ChatView.vue:286-291`、`web/src/components/AgentSettingsPanel.vue`
 - 模型死配置：`internal/engine/engine.go:942-990`（resolveProviderCredentials 函数体）、`web/src/views/settings/ProvidersSettings.vue:459-467`
-- 默认模型硬编码 6 类位置：`AgentsView.vue:261/341/397/794`、`AgentSettingsPanel.vue:125`、`migrations.go:339/383`、`provider_handlers.go:422`、`internal/engine/seed.go:351-528`（18 处）
+- 默认模型硬编码 6 类位置：`AgentsView.vue:261/341/397/794`、`AgentSettingsPanel.vue:125`、`migrations.go:339/383`、`provider_handlers.go:422`、`internal/engine/seed.go:351-528`（16 处，勘误：实施计划基线核实为 16 处，早期误计 18 处）
 - 优先级链：`internal/engine/backend_resolve.go:32-102`
 - 技能双数据源：`internal/api/server.go:97` vs `:172`、`internal/engine/skill_registry.go:145-227`、`internal/config/skill_scanner.go:45-80`
 - 技能绑定双轨：`internal/api/handlers/handlers.go:1545-1547`、`internal/engine/skill_migration.go:142-206`
@@ -269,6 +269,6 @@ Corpit 当前存在 **6 个确凿的「同一功能多处编辑」案例**，根
 
 ## 附录 C：审计与决策记录
 
-本 spec 经独立审计子代理两段式审计（事实准确性 + 完整性/冲突），审计结论「有条件通过」，全部 14 项修改建议（2 Critical、7 Major、5 Minor）已于 v2 落实。审计发现的要点：defaultTools 实为 15 个、seed.go 存在 18 处默认模型硬编码（Critical）、P1/P3 存在档位编辑空窗（Critical，已改为同批上线）、`external_skills` 不会覆盖 human 授权（表述已修正）、gemini 移除方案与 DSN_46 冲突（已标注）、DSN_26 术语编号误用（已改称权限档位）。
+本 spec 经独立审计子代理两段式审计（事实准确性 + 完整性/冲突），审计结论「有条件通过」，全部 14 项修改建议（2 Critical、7 Major、5 Minor）已于 v2 落实。审计发现的要点：defaultTools 实为 15 个、seed.go 存在 16 处默认模型硬编码（Critical，早期误计 18 处，实施计划基线勘误）、P1/P3 存在档位编辑空窗（Critical，已改为同批上线）、`external_skills` 不会覆盖 human 授权（表述已修正）、gemini 移除方案与 DSN_46 冲突（已标注）、DSN_26 术语编号误用（已改称权限档位）。
 
 v3（2026-10-16）：落实业务方全部 §9 决策——9.1 聊天面板全量降级、无快捷编辑；9.2 删除 Provider model 字段、凭证按 profile 名称精确匹配；9.3 幽灵行硬删+审计日志；9.4 扫描源持久化单路径；9.5 补齐 IsValidPartner（修复 DSN_46 缺口）；9.6 排期 P0+P2 → P1 → P3/P4。新增 AC-10/AC-11，状态转 **Accepted**。

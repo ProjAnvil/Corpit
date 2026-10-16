@@ -10,7 +10,7 @@ import {
   updateAgentBasic,
   listApprovalRules, removeApprovalRule,
 } from '@/api/client'
-import type { AgentSettings, Temperament, ToolMode, ToolInfo, RoleTemplate, SessionRule, ProviderConfig } from '@/types'
+import type { AgentSettings, Temperament, ToolMode, ToolInfo, RoleTemplate, SessionRule, ProviderConfig, PermissionTier } from '@/types'
 import AgentSkillsReadonly from '@/components/skills/AgentSkillsReadonly.vue'
 import AgentMcpReadonly from '@/components/mcp/AgentMcpReadonly.vue'
 import { agentColor, roleIcon } from '@/utils/agentColor'
@@ -19,6 +19,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import {
   Users, Brain, Wrench, Bot, Thermometer, Save, Check,
   Puzzle, Lock, Plus, Trash2, X, ShieldCheck, ShieldOff, User, ShieldAlert,
+  Eye, Unlock,
 } from 'lucide-vue-next'
 
 const route = useRoute()
@@ -50,6 +51,14 @@ const providerProfile = ref('')
 const temperament = ref<Temperament>('balanced')
 const toolMode = ref<ToolMode>('restricted')
 const disabledBuiltinTools = ref<string[]>([])
+// DSN_47 T23 (migrated from AgentSettingsPanel): permissionTier holds the
+// canonical DSN_26 tier. The backend may return the legacy "default" alias;
+// we normalize it to "restricted" on load so the radio group always reflects
+// a real tier. New agents default to "restricted".
+const permissionTier = ref<PermissionTier>('restricted')
+// showOpenConfirm queues a switch to "open" behind the risk-confirmation
+// modal (DSN_26 R5) — same pending semantics as the Panel implementation.
+const showOpenConfirm = ref(false)
 
 // Provider dropdown state (populated from listProviders per DSN_25 design A).
 const availableTypes = ref<string[]>([])
@@ -252,6 +261,15 @@ async function loadSettings() {
     temperament.value = settingsRes.personality?.temperament || 'balanced'
     toolMode.value = settingsRes.tool_mode ?? 'restricted'
     disabledBuiltinTools.value = settingsRes.disabled_builtin_tools ?? []
+    // DSN_47 T23: normalize the stored permission_mode to a canonical DSN_26
+    // tier. The legacy "default" value (and empty string) alias to
+    // "restricted"; any other unknown value also falls back to "restricted"
+    // (safe default) — same normalization as the former Panel implementation.
+    const storedMode = settingsRes.permission_mode
+    permissionTier.value =
+      storedMode === 'open' ? 'open'
+      : storedMode === 'supervised' ? 'supervised'
+      : 'restricted'
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -267,6 +285,55 @@ function toggleTool(name: string) {
   } else {
     allowedTools.value.push(name)
   }
+}
+
+// --- DSN_47 T23: three-tier permission selector (migrated verbatim from
+// AgentSettingsPanel, DSN_26 §3.1; i18n keys reused) ---
+
+// Tier metadata for the three-way selector. Icons and colors match the
+// existing visual language of the tools tab.
+const tierOptions = computed(() => [
+  {
+    value: 'restricted' as PermissionTier,
+    icon: Lock,
+    label: t('permission.tierRestrictedName'),
+    desc: t('permission.tierRestrictedDesc'),
+  },
+  {
+    value: 'open' as PermissionTier,
+    icon: Unlock,
+    label: t('permission.tierOpenName'),
+    desc: t('permission.tierOpenDesc'),
+  },
+  {
+    value: 'supervised' as PermissionTier,
+    icon: Eye,
+    label: t('permission.tierSupervisedName'),
+    desc: t('permission.tierSupervisedDesc'),
+  },
+])
+
+// selectTier is invoked when the user clicks a tier radio. Switching TO "open"
+// requires a second confirmation (DSN_26 R5: open-tier misuse risk). Switching
+// away from "open" (or to restricted/supervised) applies immediately.
+function selectTier(tier: PermissionTier) {
+  if (tier === 'open' && permissionTier.value !== 'open') {
+    // Queue the switch behind the confirmation modal.
+    showOpenConfirm.value = true
+    return
+  }
+  permissionTier.value = tier
+}
+
+// confirmOpenTier is called when the user acknowledges the risk in the modal.
+function confirmOpenTier() {
+  permissionTier.value = 'open'
+  showOpenConfirm.value = false
+}
+
+// cancelOpenTier dismisses the modal without changing the tier.
+function cancelOpenTier() {
+  showOpenConfirm.value = false
 }
 
 async function handleSave() {
@@ -291,6 +358,10 @@ async function handleSave() {
       provider_profile: provider.value === 'langchain' ? providerProfile.value : '',
       tool_mode: toolMode.value,
       disabled_builtin_tools: disabledBuiltinTools.value,
+      // DSN_47 T23: always send the canonical tier. Even if the stored value
+      // was the legacy "default", we persist "restricted" so the config
+      // migrates (semantics carried over from the Panel handleSave).
+      permission_mode: permissionTier.value,
     })
     settings.value = updated
     success.value = '保存成功'
@@ -800,6 +871,40 @@ watch(activeSettingsTab, (tab) => {
               <h3 class="font-semibold">工具权限</h3>
             </div>
 
+            <!-- Permission tier selector (DSN_26 three-tier, migrated from
+                 AgentSettingsPanel in DSN_47 T23) -->
+            <div class="mb-4">
+              <label class="text-xs text-base-content/40 mb-2 block">{{ t('permission.sectionTitle') }}</label>
+              <p class="text-[10px] text-base-content/40 mb-2">{{ t('permission.sectionDesc') }}</p>
+              <div class="flex gap-2">
+                <label
+                  v-for="opt in tierOptions"
+                  :key="opt.value"
+                  class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer border transition-colors"
+                  :class="permissionTier === opt.value
+                    ? 'border-error bg-error/10'
+                    : 'border-base-300 hover:bg-base-300'"
+                  @click.prevent="selectTier(opt.value)"
+                >
+                  <input
+                    type="radio"
+                    name="permissionTier"
+                    :value="opt.value"
+                    :checked="permissionTier === opt.value"
+                    class="radio radio-error radio-sm"
+                    @click.prevent="selectTier(opt.value)"
+                  />
+                  <div>
+                    <div class="text-xs font-medium flex items-center gap-1">
+                      <component :is="opt.icon" class="w-3.5 h-3.5" />
+                      {{ opt.label }}
+                    </div>
+                    <div class="text-[10px] text-base-content/40">{{ opt.desc }}</div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
             <!-- Tool mode selector -->
             <div class="mb-4">
               <label class="text-xs text-base-content/40 mb-2 block">权限模式</label>
@@ -1065,6 +1170,41 @@ watch(activeSettingsTab, (tab) => {
       <button class="btn btn-ghost btn-sm" @click="exitBatchDelete">取消</button>
     </div>
   </Transition>
+
+  <!-- open-tier confirmation modal (DSN_26 R5: misuse risk; migrated from
+       AgentSettingsPanel in DSN_47 T23) -->
+  <Teleport to="body">
+    <Transition name="fade">
+      <div
+        v-if="showOpenConfirm"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+        @click.self="cancelOpenTier"
+      >
+        <div class="bg-base-100 rounded-2xl shadow-xl max-w-sm w-full p-5 border border-error/30">
+          <div class="flex items-start gap-3 mb-3">
+            <div class="w-9 h-9 rounded-lg bg-error/15 text-error flex items-center justify-center shrink-0">
+              <ShieldAlert class="w-5 h-5" />
+            </div>
+            <div>
+              <div class="text-sm font-semibold">{{ t('permission.openConfirmTitle') }}</div>
+            </div>
+          </div>
+          <p class="text-xs text-base-content/60 leading-relaxed mb-4">
+            {{ t('permission.openConfirmBody') }}
+          </p>
+          <div class="flex justify-end gap-2">
+            <button class="btn btn-ghost btn-sm" @click="cancelOpenTier">
+              {{ t('common.cancel') }}
+            </button>
+            <button class="btn btn-error btn-sm gap-1" @click="confirmOpenTier">
+              <Unlock class="w-3.5 h-3.5" />
+              {{ t('permission.openConfirmAck') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
 
   <!-- Create agent modal — two-column layout -->
   <dialog class="modal" :class="{ 'modal-open': showCreateModal }">

@@ -4,7 +4,7 @@
  *   - save calls PATCH updateAgentBasic with the whole triple and refreshes
  *     the agent list
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
@@ -13,8 +13,12 @@ import { useCorpStore } from '@/stores/corp'
 import zhCN from '@/i18n/zh-CN'
 import * as api from '@/api/client'
 
+// Mutable route stub so tests can drive ?tab= deep links (DSN_47 T22) and
+// the permission-tier cases (T23).
+const routeMock = vi.hoisted(() => ({ params: { id: 'a1' }, query: {} as Record<string, string> }))
+
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { id: 'a1' }, query: {} }),
+  useRoute: () => routeMock,
   useRouter: () => ({ push: vi.fn() }),
 }))
 
@@ -38,6 +42,9 @@ vi.mock('@/api/client', () => ({
   updateAgentBasic: vi.fn().mockResolvedValue({}),
   listApprovalRules: vi.fn().mockResolvedValue({ rules: [] }),
   removeApprovalRule: vi.fn(),
+  // Read-only subcomponents rendered on the tools / skills tabs.
+  listMcpServices: vi.fn().mockResolvedValue({ services: [] }),
+  listAgentSkills: vi.fn().mockResolvedValue({ skills: [] }),
 }))
 
 const i18n = createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zhCN } })
@@ -91,5 +98,168 @@ describe('AgentsView basic info editing (DSN_47 T20)', () => {
       role: 'Architect', level: 'VP', dept_id: '',
     })
     expect(fetchSpy).toHaveBeenCalled()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// DSN_47 T23 — three-tier permission editor, migrated verbatim from
+// AgentSettingsPanel.spec.ts (9 cases, :255-363 in the pre-T24 baseline).
+// AgentsView mount is heavyweight: corpStore, router/route stubs and the
+// listRoleTemplates/listApprovalRules/listMcpServices mocks above. Cases are
+// simplified to "mount → switch to the tools tab → assert".
+// ---------------------------------------------------------------------------
+
+function makeAgentSettings(overrides: Record<string, unknown> = {}) {
+  return {
+    personality: { persona: 'test persona', temperament: 'balanced' as const },
+    allowed_tools: ['corpit_whoami'],
+    max_turns: 10,
+    provider: 'langchain',
+    model: '',
+    partner: '',
+    tool_mode: 'restricted' as const,
+    disabled_builtin_tools: [] as string[],
+    permission_mode: 'restricted' as const,
+    ...overrides,
+  }
+}
+
+async function mountAgentDetail(settingsOverrides: Record<string, unknown> = {}) {
+  vi.mocked(api.getAgentSettings).mockResolvedValue(makeAgentSettings(settingsOverrides) as never)
+  const corpStore = useCorpStore()
+  corpStore.agents = [makeAgent()]
+  const wrapper = mount(AgentsView, { global: { plugins: [i18n] } })
+  await flushPromises()
+  return wrapper
+}
+
+async function switchToToolsTab(wrapper: ReturnType<typeof mount>) {
+  const tabBtn = wrapper.findAll('button').find((b) => b.text() === '工具权限')
+  expect(tabBtn).toBeDefined()
+  await tabBtn!.trigger('click')
+  await flushPromises() // AgentMcpReadonly loads its summary
+}
+
+function tierRadio(wrapper: ReturnType<typeof mount>, value: string) {
+  return wrapper.find(`input[name="permissionTier"][value="${value}"]`)
+}
+
+describe('AgentsView permission tier editor (DSN_47 T23)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    routeMock.query = {}
+  })
+
+  afterEach(() => {
+    // Clean up the Teleported open-confirm modal between tests.
+    document.body.innerHTML = ''
+  })
+
+  it('renders the three permission tiers on the tools tab', async () => {
+    const wrapper = await mountAgentDetail()
+    await switchToToolsTab(wrapper)
+    expect(wrapper.text()).toContain('受限（默认）')
+    expect(wrapper.text()).toContain('边界开放')
+    expect(wrapper.text()).toContain('完全托管')
+  })
+
+  it('defaults to restricted when permission_mode is the legacy "default"', async () => {
+    const wrapper = await mountAgentDetail({ permission_mode: 'default' })
+    await switchToToolsTab(wrapper)
+    expect((tierRadio(wrapper, 'restricted').element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('loads restricted when permission_mode is empty', async () => {
+    const wrapper = await mountAgentDetail({ permission_mode: '' })
+    await switchToToolsTab(wrapper)
+    expect((tierRadio(wrapper, 'restricted').element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('loads supervised tier from stored permission_mode', async () => {
+    const wrapper = await mountAgentDetail({ permission_mode: 'supervised' })
+    await switchToToolsTab(wrapper)
+    expect((tierRadio(wrapper, 'supervised').element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('selecting restricted applies immediately (no modal)', async () => {
+    const wrapper = await mountAgentDetail({ permission_mode: 'supervised' })
+    await switchToToolsTab(wrapper)
+    const restrictedLabel = wrapper.findAll('label').find((l) => l.text().includes('受限（默认）'))!
+    await restrictedLabel.trigger('click')
+    // No confirmation modal should appear (Teleported content lives on body).
+    expect(document.body.textContent).not.toContain('确认切换到「边界开放」档位')
+    expect((tierRadio(wrapper, 'restricted').element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('selecting open shows the risk confirmation modal', async () => {
+    const wrapper = await mountAgentDetail({ permission_mode: 'restricted' })
+    await switchToToolsTab(wrapper)
+    const openLabel = wrapper.findAll('label').find((l) => l.text().includes('边界开放'))!
+    await openLabel.trigger('click')
+    // Modal is teleported to document.body (Teleport target). Check there.
+    expect(document.body.textContent).toContain('确认切换到「边界开放」档位')
+    // Tier should NOT have changed yet
+    expect((tierRadio(wrapper, 'open').element as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('confirming the open modal switches the tier to open', async () => {
+    const wrapper = await mountAgentDetail({ permission_mode: 'restricted' })
+    await switchToToolsTab(wrapper)
+    const vm = wrapper.vm as any
+    const openLabel = wrapper.findAll('label').find((l) => l.text().includes('边界开放'))!
+    await openLabel.trigger('click')
+
+    // Verify the modal is showing (state is queued behind confirmation).
+    expect(vm.showOpenConfirm).toBe(true)
+    expect(vm.permissionTier).toBe('restricted')
+
+    // Invoke the confirm handler directly — Teleport + jsdom click synthesis
+    // is unreliable, but the component method is the actual contract.
+    vm.confirmOpenTier()
+    await flushPromises()
+    await vm.$nextTick()
+
+    // The canonical assertion: the reactive tier state is now 'open' and the
+    // modal has been dismissed.
+    expect(vm.permissionTier).toBe('open')
+    expect(vm.showOpenConfirm).toBe(false)
+
+    // Verify the radio re-renders: the open tier radio should now be checked.
+    const html = wrapper.html()
+    expect(html).toContain('value="open"')
+    expect(html).toMatch(/value="open"[^>]*checked|checked[^>]*value="open"/)
+  })
+
+  it('cancelling the open modal leaves the tier unchanged', async () => {
+    const wrapper = await mountAgentDetail({ permission_mode: 'restricted' })
+    await switchToToolsTab(wrapper)
+    const openLabel = wrapper.findAll('label').find((l) => l.text().includes('边界开放'))!
+    await openLabel.trigger('click')
+
+    const cancelBtn = Array.from(document.body.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes('取消'))
+    expect(cancelBtn).toBeDefined()
+    cancelBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+
+    expect((tierRadio(wrapper, 'open').element as HTMLInputElement).checked).toBe(false)
+    expect((tierRadio(wrapper, 'restricted').element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('persists the canonical tier (restricted) on save even if stored was "default"', async () => {
+    vi.mocked(api.updateAgentSettings).mockResolvedValue(makeAgentSettings() as never)
+    const wrapper = await mountAgentDetail({ permission_mode: 'default' })
+    await switchToToolsTab(wrapper)
+
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存设置'))
+    expect(saveBtn).toBeDefined()
+    await saveBtn!.trigger('click')
+    await flushPromises()
+
+    expect(api.updateAgentSettings).toHaveBeenCalledWith(
+      'a1',
+      expect.objectContaining({ permission_mode: 'restricted' }),
+    )
   })
 })

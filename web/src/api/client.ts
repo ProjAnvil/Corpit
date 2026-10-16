@@ -408,7 +408,6 @@ export function createProvider(data: {
   name: string
   type: string
   api_key?: string
-  model?: string
   base_url?: string
   /** langchain-only: which partner backend this config corresponds to */
   partner?: string
@@ -426,7 +425,6 @@ export function updateProvider(
   id: string,
   data: {
     api_key?: string
-    model?: string
     base_url?: string
     /** openai partner only: "responses" | "chat_completions"; "" = clear back to auto */
     api_style?: string

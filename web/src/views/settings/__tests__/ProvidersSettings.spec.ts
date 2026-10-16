@@ -33,7 +33,6 @@ const openaiProvider = {
   name: 'langchain-openai',
   type: 'langchain',
   enabled: true,
-  model: 'gpt-4o',
   base_url: '',
   partner: 'openai',
   api_style: 'responses',
@@ -144,6 +143,8 @@ describe('ProvidersSettings — API style dropdown (DSN_47 T7)', () => {
     expect(payload.api_style).toBe('')
     // The serialization guard: undefined would drop the key entirely.
     expect(JSON.stringify(payload)).toContain('"api_style":""')
+    // DSN_47 T11: the retired model field must not be sent at all.
+    expect(JSON.stringify(payload)).not.toContain('model')
   })
 
   it('echoes api_style when editing and sends the selected style bare on update', async () => {

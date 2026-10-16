@@ -81,19 +81,18 @@ function providerConfigLabel(c: ProviderConfig): string {
     : `${c.name} (${typeLabel})`
 }
 
-// onProviderConfigChange inherits provider/model/partner from the selected
-// provider config instance into the newAgent form. The model field becomes
-// read-only / inherited (no longer hand-typed).
+// onProviderConfigChange inherits provider/partner from the selected provider
+// config instance into the newAgent form. DSN_47 §9.2: provider configs carry
+// credentials only — the model comes from the role template (applyTemplate),
+// not from the config.
 function onProviderConfigChange(configId: string) {
   const cfg = providerConfigs.value.find((c) => c.id === configId)
   if (!cfg) {
     newAgent.value.provider = ''
-    newAgent.value.model = ''
     newAgent.value.partner = ''
     return
   }
   newAgent.value.provider = cfg.type
-  newAgent.value.model = cfg.model ?? ''
   newAgent.value.partner = cfg.type === 'langchain' ? (cfg.partner ?? '') : ''
 }
 
@@ -353,14 +352,16 @@ function applyTemplate(tmplName: string) {
   newAgent.value.templateName = tmplName
   newAgent.value.role = tmpl.display_name
   newAgent.value.level = tmpl.level
-  // Provider/model now derive from the selected provider config. Pre-select a
-  // matching configured config if one exists; otherwise leave the selector
-  // empty so the user explicitly picks an instance.
+  // Provider/partner derive from the selected provider config; the model is
+  // prefilled from the role template (DSN_47 §9.2: provider configs carry
+  // credentials only). Pre-select a matching configured config if one exists;
+  // otherwise leave the selector empty so the user explicitly picks an
+  // instance.
   const match = configuredProviderConfigs.value.find((c) => c.type === tmpl.default_provider)
   if (match) {
     newAgent.value.providerConfigId = match.id
     newAgent.value.provider = match.type
-    newAgent.value.model = match.model ?? tmpl.default_model
+    newAgent.value.model = tmpl.default_model
     newAgent.value.partner = match.type === 'langchain' ? (match.partner ?? '') : ''
   } else {
     newAgent.value.providerConfigId = ''

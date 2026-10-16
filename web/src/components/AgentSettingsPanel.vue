@@ -95,18 +95,17 @@ function providerConfigLabel(c: ProviderConfig): string {
     : `${c.name} (${typeLabel})`
 }
 
-// onProviderConfigChange inherits provider/model/partner from the selected
-// config instance into the editable fields. model becomes read-only.
+// onProviderConfigChange inherits provider/partner from the selected config
+// instance into the editable fields. DSN_47 §9.2: the model no longer comes
+// from provider configs — it stays on the agent (template-prefilled).
 function onProviderConfigChange(configId: string) {
   const cfg = providerConfigs.value.find((c) => c.id === configId)
   if (!cfg) {
     provider.value = ''
-    model.value = ''
     partner.value = ''
     return
   }
   provider.value = cfg.type
-  model.value = cfg.model ?? ''
   partner.value = cfg.type === 'langchain' ? (cfg.partner ?? '') : ''
 }
 

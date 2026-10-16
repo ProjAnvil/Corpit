@@ -433,7 +433,6 @@ export interface ProviderConfig {
   name: string
   type: string
   enabled: boolean
-  model?: string
   base_url?: string
   /** langchain-only: which partner this config corresponds to */
   partner?: string

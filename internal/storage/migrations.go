@@ -36,6 +36,7 @@ var migrations = []Migration{
 	{Version: 20, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
 	{Version: 21, SQL: ddlCorpV19},                   // DSN_45: retire claude_sdk / claude / claude-api
 	{Version: 22, SQL: ddlV21b},                      // DSN_47: retire legacy claude default_provider in role_templates
+	{Version: 23, SQL: ddlGlobalV6},                  // DSN_47: strip retired model key from provider_configs.config
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -45,6 +46,7 @@ var globalMigrations = []Migration{
 	{Version: 3, SQL: ddlGlobalV3},
 	{Version: 4, SQL: ddlGlobalV4}, // app_settings (DSN_32 §4.5.2)
 	{Version: 5, SQL: ddlV21b},     // DSN_47: retire legacy claude default_provider in role_templates
+	{Version: 6, SQL: ddlGlobalV6}, // DSN_47: strip retired model key from provider_configs.config
 }
 var corpMigrations = []Migration{
 	{Version: 1, SQL: ddlCorpV1},
@@ -967,6 +969,17 @@ UPDATE agents SET provider = 'langchain' WHERE provider IN ('claude', 'claude-ap
 // the corp DB has no role_templates table and needs no migration.
 const ddlV21b = `
 UPDATE role_templates SET default_provider='langchain' WHERE default_provider IN ('claude','claude-api');
+`
+
+// ddlGlobalV6 strips the retired "model" key from provider_configs.config
+// (DSN_47 §5.2.1, decision 9.2: provider profiles carry credentials only).
+// Rows whose config lacks the key — or is not valid JSON — are left
+// untouched. Registered as single V23 and global V6; the corp DB has no
+// provider_configs table and needs no migration.
+const ddlGlobalV6 = `
+UPDATE provider_configs
+SET config = json_remove(config, '$.model')
+WHERE json_valid(config) AND json_type(config, '$.model') IS NOT NULL;
 `
 
 // ddlMemoriesFTSTrigramRebuild rebuilds the memories_fts virtual table with

@@ -435,8 +435,15 @@ func (r *SkillRegistryRepo) DeleteGrantsBySkillID(ctx context.Context, skillID s
 func (r *SkillRegistryRepo) DeleteSkill(ctx context.Context, skillID string) error
 ```
 
-  另检查 `skill_role_defaults` 表是否含 skill 引用列（`grep -n 'skill_role_defaults' internal/storage/migrations.go` 与 repo 的 SetRoleDefault :285）：若有 skill_id/role_default 引用行，加第三个方法一并清理（实现前先核实表结构再写）。
-- 先写测试：`internal/storage/repository/skill_registry_repo_delete_test.go`（或并入现有 repo 测试文件）——删行成功、级联授权计数返回、不存在 id 不报错。
+  另核实结果（审计 M-3，**必做**）：`skill_role_defaults` 表存在且 `skill_id REFERENCES skills(id)` 无 CASCADE（migrations.go:837-842），配合 `foreign_keys=ON` 不清理会 FK violation。故必须新增第三个方法：
+
+```go
+// DeleteRoleDefaultsBySkillID removes skill_role_defaults rows referencing
+// the skill (FK to skills(id) has no cascade).
+func (r *SkillRegistryRepo) DeleteRoleDefaultsBySkillID(ctx context.Context, skillID string) error
+```
+
+- 先写测试：`internal/storage/repository/skill_registry_repo_delete_test.go`（或并入现有 repo 测试文件）——删行成功、级联授权计数返回、不存在 id 不报错、**带 role-default 引用的技能删除后引用行同步消失（FK 路径，审计 M-3 要求必测）**。
 - 验证：`go test ./internal/storage/repository/`。
 
 ### 任务 27：SkillRegistry.DeleteSkill + bundled 保护
@@ -452,8 +459,8 @@ func (r *SkillRegistryRepo) DeleteSkill(ctx context.Context, skillID string) err
 func (sr *SkillRegistry) DeleteSkill(ctx context.Context, skillID string) error
 ```
 
-  逻辑：`GetSkillByID`（repo :108）→ 不存在 → 定义 `var ErrSkillNotFound = errors.New(...)`（若已有同类错误复用）；`source == "bundled"` → 定义 `ErrSkillBundled`（"bundled skills are managed by the binary"）；否则 DeleteGrantsBySkillID → （若有）清 role_defaults → DeleteSkill → `auditSkill(ctx, "", "skill.deleted", name, "user_deleted")`。
-- 先写测试：engine 侧仿现有 SkillRegistry 测试模式——claude 源可删（授权级联+审计断言）、bundled 拒绝、不存在 404 语义。
+  逻辑：`GetSkillByID`（repo :108）→ 不存在 → 定义 `var ErrSkillNotFound = errors.New(...)`（若已有同类错误复用）；`source == "bundled"` → 定义 `ErrSkillBundled`（"bundled skills are managed by the binary"）；否则**固定删除顺序：DeleteGrantsBySkillID → DeleteRoleDefaultsBySkillID → DeleteSkill**（FK 约束顺序，见 T26）→ `auditSkill(ctx, "", "skill.deleted", name, "user_deleted")`。
+- 先写测试：engine 侧仿现有 SkillRegistry 测试模式——claude 源可删（授权级联+审计断言）、bundled 拒绝、不存在 404 语义、**带 role-default 引用的删除不报 FK violation（端到端 FK 路径）**。
 - 验证：`go test ./internal/engine/`。
 
 ### 任务 28：DELETE /skills/:id 端点
@@ -470,10 +477,10 @@ func (sr *SkillRegistry) DeleteSkill(ctx context.Context, skillID string) error
 - 文件：`web/src/api/client.ts`、`web/src/components/skills/LibrarySkillCard.vue`、`web/src/components/skills/SkillLibraryPanel.vue`、`web/src/components/skills/AssemblyBench.vue`、`web/src/i18n/zh-CN.ts` + `en-US.ts`
 - 要做的：
   1. client.ts 新增 `deleteSkill(id: string): Promise<{ ok: boolean }>` → `DELETE /skills/:id`。
-  2. LibrarySkillCard.vue：右侧 icon 区加删除按钮（Trash2，lucide 已有依赖）——**bundled 源不显示**；点击 `emit('delete', skill)`；不再触发 attach（注意现有整卡是 button，删除按钮需 `@click.stop`）。
-  3. SkillLibraryPanel.vue 透传 delete 事件；AssemblyBench.vue 处理：`confirm` 弹窗（i18n 文案，**必须包含提示：若技能文件仍在扫描源目录中，下次扫描会重新导入**）→ deleteSkill → loadLibrary() + loadInstalled() 刷新。
+  2. LibrarySkillCard.vue：**先做结构改造（审计 M-2）**——整卡当前是 `<button type="button">`（:42-109），HTML 不允许 button 嵌套 button；把外层卡片改为 `<div role="button" tabindex="0">`，保留现有点击行为并补 `@keydown.enter.prevent` + `@keydown.space.prevent` 触发 attach（a11y 等价）。然后右侧 icon 区加真实 `<button>` 删除按钮（Trash2，lucide 已有依赖）——**bundled 源不显示**；点击 `emit('delete', skill)`，`@click.stop` 防止触发 attach。
+  3. SkillLibraryPanel.vue 透传 delete 事件；AssemblyBench.vue 处理：**Teleport confirm modal**（仓库惯例，参照 AgentSettingsPanel open 确认 modal :646-678 的模式，不用 window.confirm）——文案（i18n）**必须包含提示：若技能文件仍在扫描源目录或 agent 工作区中，下次扫描会重新导入**（两类来源都会被 Sync 复活：external 段 :180-201 与 workspace 段 :155-178）→ deleteSkill → loadLibrary() + loadInstalled() 刷新。
   4. i18n zh/en 新 key。
-- 验证：`cd web && bun run type-check` + 逐文件 vitest（skills 组件两个 spec + useSkillAssembly）；AssemblyBench.spec.ts 补一条「删除按钮点击后调 deleteSkill 并刷新」断言（若 mock 成本高可豁免，注明）。
+- 验证：`cd web && bun run type-check` + 逐文件 vitest（skills 组件两个 spec + useSkillAssembly）；AssemblyBench.spec.ts 补断言：**点击删除按钮不触发 attach**、确认后调 deleteSkill 并刷新（mock 成本过高可豁免后者，注明）。
 
 ## 批次 A2：P3 结构收敛 + memory engine bug
 
@@ -485,7 +492,8 @@ func (sr *SkillRegistry) DeleteSkill(ctx context.Context, skillID string) error
   2. **移除 UpdateAgentSettings 中的 ReauthorizeAgentSkills 调用**（:1743-1750 整块）——该调用每次保存都全量 Sync + 重建 system grants，字段废弃后成为纯开销；存量 system grants 保持不变（人话：旧授权不受影响）。
   3. `internal/engine/skill_migration.go` 的 ReauthorizeAgentSkills（:142）加 doc 注释标注 `// Deprecated: DSN_47 §5.3.4 — retained for internal migration use only; do not call from request handlers.`
   4. 响应 DTO 的 `ExternalSkills` 字段（agentSettingsDTO :1483 与 GET/PUT 输出 :1537/:1767）保留（回显存量值），前端类型不动。
-- 先写测试：PUT 带 `external_skills` → 400 且 message 含 "deprecated"；PUT 不带 → 正常且不再触发 Reauthorize（如现有测试断言该行为需同步更新）。
+  5. **既有测试处置（审计 M-1，两个测试将被本改动打破，处理方式已定）**：`TestUpdateAgentSettings_ExternalSkills`（handlers_test.go:821-849，断言 PUT 写入+回显——前提被废弃，**删除**；存量回显断言如需保留改由 DB 种子 + GET）；`TestUpdateAgentSettings_ReauthorizesSkillsLive`（:856-922，双重依赖被删行为，**删除**——其「manual grant 幸存」语义已由 engine 层 TestReauthorizeAgentSkills_RebuildsFromLatestConfig（skill_migration_internal_test.go:324）覆盖，无保护缺口）。
+- 先写测试：PUT 带 `external_skills` → 400 且 message 含 "deprecated"（新测试先红：现状 200）；PUT 不带 external_skills 的正常路径 → 旧值保持 + **预置的 system grants 不被重建/清除**（观察面：PUT 无关字段后 agent_skills 的 granted_by='system' 行原样，审计 m-5）。
 - 验证：`go test ./internal/api/... ./internal/engine/`。
 
 ### 任务 31：Sync 补 delete 分支（扫描源差集清理，§9.3 硬删+审计）
@@ -496,23 +504,26 @@ func (sr *SkillRegistry) DeleteSkill(ctx context.Context, skillID string) error
 ```go
 // Prune stale external rows: source='claude' skills no longer present in the
 // scan result are hard-deleted with cascading grants + audit (DSN_47 §5.3.2,
-// decision 9.3). Only runs when the scan succeeded — a failed scan must never
-// wipe the library.
+// decision 9.3). Guarded twice: never runs when the scan failed, and never
+// runs when the configured source directory itself is missing — ScanAll
+// treats a missing dir as success with an empty set (skill_scanner.go:113-114),
+// which would otherwise silently wipe the whole external library on a
+// transient path problem (unmounted disk, typo).
 ```
 
-  逻辑：收集本次扫描的 claude-source skill name 集合 → `repo.ListAll(ctx)` 过滤 `source=="claude"` → 不在集合中的行 → DeleteGrantsBySkillID + DeleteSkill（任务 26 方法）→ `auditSkill(ctx, "", "skill.pruned", name, "file_missing")`（与 T7 CLI / 手工清理的 action 一致）。**ScanAll 返回 error 时跳过清理**（现状已 Warn 并跳过，保持）。
-- 先写测试：Sync 前置插入 2 行 claude 源（1 行在扫描目录、1 行不在）→ Sync → 在的保留、不在的被删 + agent_skills 级联 + 审计断言；scanner 报错时不删。
+  逻辑：**守卫 1**：ScanAll 返回 error → 跳过（现状已 Warn）；**守卫 2（审计 C-1，必须）**：清理前对配置的 claude 源目录 `os.Stat`，目录不存在 → 跳过清理并 Warn "skill sync prune skipped: scan source dir missing"（scanner 需暴露当前源路径——若 GetSource 不存在，给 ExternalSkillScanner 加只读 getter）。两守卫通过后：收集本次扫描的 claude-source skill name 集合 → `repo.ListAll(ctx)` 过滤 `source=="claude"` → 不在集合中的行 → DeleteGrantsBySkillID + DeleteRoleDefaultsBySkillID + DeleteSkill（任务 26 方法）→ `auditSkill(ctx, "", "skill.pruned", name, "file_missing")`（与 T7 CLI / 手工清理的 action 一致）。
+- 先写测试（审计 m-2：现有 engine 测试全部不接 scanner，本任务是首次为 Sync 接真 scanner——临时目录 + SKILL.md frontmatter 脚手架，格式见 skill_scanner.go:106-156）：① 插入 2 行 claude 源（1 行在扫描目录、1 行不在）→ Sync → 在的保留、不在的被删 + agent_skills 级联 + 审计断言；② **源目录缺失时 Sync 不删除任何 claude 行（C-1 守卫必测）**；③ scanner 报错时不删（把源指向一个普通文件，ReadDir ENOTDIR 构造 error）。
 - 验证：`go test ./internal/engine/`。
 
 ### 任务 32：扫描源路径持久化（§9.4 单路径）
 
 - 文件：`internal/storage/migrations.go`、`internal/storage/repository/scheduler_config_repo.go`、`internal/engine/engine.go`、`internal/api/handlers/handlers.go`
 - 要做的：
-  1. 迁移：新 DDL 常量 `ALTER TABLE scheduler_configs ADD COLUMN skill_scan_source TEXT NOT NULL DEFAULT '';`——注册 **corp V21 与单库 V24**（scheduler_configs 是 corp 级表；先 `grep -n 'CREATE TABLE IF NOT EXISTS scheduler_configs' migrations.go` 确认归属后注册，global 不注册）。
+  1. 迁移：新 DDL 常量（命名遵循「常量名 = 首次落地版本减一」惯例，即 corp V21 对应 `ddlCorpV20` 系命名——corp 列表当前最高常量为 ddlCorpV19，实现时取名 ddlCorpV20b 或类似避免与 T6 的 ddlV21b 混淆）：`ALTER TABLE scheduler_configs ADD COLUMN skill_scan_source TEXT NOT NULL DEFAULT '';`——注册 **corp V21 与单库 V24**（scheduler_configs 在 ddlV3 单库 :352 与 ddlCorpV1 corp :570，global 无——不注册 global）。
   2. repo：照抄 UpdateAgentDefaults/GetAgentDefaults（:133-164）模式加 `UpdateSkillScanSource(ctx, corpID, path string) error` 与 `GetSkillScanSource(ctx, corpID string) (string, error)`（空串默认）。
   3. engine：`StartWithCorpID`（:424-428 附近 SetDeps 之前）读 GetSkillScanSource → 非空则 `e.ExternalSkillScanner.SetSource(config.SourceClaude, path)`。
-  4. handler `ScanExternalSkills`（:1793-1821）：`SetSource` 之后调 `UpdateSkillScanSource` 持久化（仅 req.Path 非空时）。
-- 先写测试：迁移测试（列存在且默认 ''）；repo 测试（upsert 往返）；engine 启动加载测试（非空路径注入 scanner）。
+  4. handler `ScanExternalSkills`（:1793-1821）：`SetSource` 之后调 `UpdateSkillScanSource` 持久化（仅 req.Path 非空时；**corpID 来源 = `h.eng.CorpID()`**，审计 m-1）。
+- 先写测试：迁移测试（列存在且默认 ''）；repo 测试（upsert 往返）；engine 启动加载测试（非空路径注入 scanner）；**handler 测试（带 path 的 scan 请求后 GetSkillScanSource 返回该路径）**。
 - 验证：`go test ./internal/storage/... ./internal/engine/ ./internal/api/...`。
 
 ### 任务 33：后门端点文档化废弃
@@ -544,9 +555,9 @@ func (sr *SkillRegistry) DeleteSkill(ctx context.Context, skillID string) error
 - 文件：`web/src/views/AgentsView.vue`（工具 tab :780-887）
 - 要做的：
   1. loadSettings（:214-243）读 `permission_mode` 到新 ref `permissionTier`（**复用 AgentSettingsPanel 的 legacy "default"→"restricted" 归一化逻辑**，从 AgentSettingsPanel.vue 的实现抄同款）。
-  2. 工具 tab 顶部加「权限档位」三档选择器（restricted/supervised/open，DSN_26 §3.1）——**整体迁移 AgentSettingsPanel 的三档 UI（:475-507）与 open 档风险确认 modal（:646-678）**，含 supervised 提示文案与 i18n（该 UI 在 Panel 中已走 i18n，迁移时同 key 复用）。
-  3. handleSave（:255-286）payload 加 `permission_mode: pendingTier`（open 确认前的中间态遵循 Panel 现有实现）。
-- 验证：`bun run type-check`；把 AgentSettingsPanel.spec.ts 中三档相关用例（:255-363）**移植**为 AgentsView 的 spec（渲染三档/归一化/open 确认链/保存 canonical tier）。
+  2. 工具 tab 顶部加「权限档位」三档选择器（restricted/supervised/open，DSN_26 §3.1）——**整体迁移 AgentSettingsPanel 的三档 UI（:475-507）与 open 档风险确认 modal（:646-678）**，含 supervised 提示文案与 i18n（该 UI 在 Panel 中已走 i18n，迁移时同 key 复用）。**中间态机制沿用 Panel 现有实现（permissionTier ref + showOpenConfirm 队列语义），不要发明第二套 pending 机制**（审计 M-4）。
+  3. handleSave（:255-286）payload 加 `permission_mode`（open 需确认后的最终值，语义同 Panel handleSave :296）。
+- 验证：`bun run type-check`；把 AgentSettingsPanel.spec.ts 中三档相关用例（:255-363 共 9 个）移植为 AgentsView 的 spec——**审计 M-4 提示**：AgentsView mount 是重量级（corpStore、router/route stub、listRoleTemplates/listApprovalRules 等更多 mock），需新建 mount helper；用例可简化为「mount 后切到 tools tab 再执行断言」；`vm.permissionTier`/`vm.showOpenConfirm` 式内部状态断言在 script-setup 组件上可行（Panel spec 已证明），照搬该模式。
 
 ### 任务 24：AgentSettingsPanel 降级为只读名片 + 跳转（AC-2）
 
@@ -569,9 +580,11 @@ func (sr *SkillRegistry) DeleteSkill(ctx context.Context, skillID string) error
 
 ### 任务 34：MCP 切片断言（AC-1 切片级验收）
 
-- 文件：`web/src/composables/__tests__/useMcpAssembly.spec.ts`
-- 要做的：现有 spec（6 测试）基础上补 2 条断言——① `persist` 发出的 payload **恰好只含** `mcp_services` 与 `allow_all_mcp` 两个键（`expect(Object.keys(payload)).toEqual([...])` 语义）；② 断言 payload 不含 `mcp_services`/`allow_all_mcp` 之外的任何 AgentSettings 字段（防止未来回归把整组 settings 发回去）。现状 useMcpAssembly.ts:30-33 已只发两键，此任务是锁定该不变量（AC-1 对 MCP 绑定行不可静态判定，改由切片断言覆盖）。
-- 验证：逐文件 vitest 该 spec。
+- 文件：`web/src/composables/__tests__/useMcpAssembly.spec.ts`、`web/src/views/__tests__/AgentsView.spec.ts`
+- 要做的：
+  1. useMcpAssembly.spec（现有 6 测试）补一条合并断言（审计 M-5）：`persist` 发出的 payload 的 `Object.keys()` **恰好等于** `['mcp_services', 'allow_all_mcp']` 两键集（一条断言同时锁定「仅含」与「不含其他」两个方向，锁定现状 useMcpAssembly.ts:30-33 的切片不变量）。
+  2. **AgentsView 侧补 AC-1 另一方向**：AgentsView.spec 补一条「handleSave 的 payload 不含 mcp_services 与 allow_all_mcp」断言（现状静态满足 :261-277，但无护栏，防未来回归）。
+- 验证：逐文件 vitest 两个 spec。
 
 ### 任务 36：第二批全量验证
 
@@ -586,5 +599,7 @@ func (sr *SkillRegistry) DeleteSkill(ctx context.Context, skillID string) error
 - 不迁移 AgentsView 存量硬编码中文文案到 i18n（口径不变：新增走 i18n，存量不动）。
 - 不实现 ETag/乐观锁（useMcpAssembly 已是切片语义，P4 目标由 T34 断言锁定达成）。
 - 不给 POST /departments、POST /tasks 补 UI（文档化废弃，未来有需求另立 DSN）。
-- bundled 技能不可删除（400）；删除 claude/workspace 源技能后若文件仍在扫描源，下次 Sync 会重新导入——UI confirm 文案明示此语义。
+- bundled 技能不可删除（400）；删除 claude/workspace 源技能后若文件仍在扫描源或工作区，下次 Sync 会重新导入——UI confirm 文案明示此语义。
 - 不动 DSN_48 的 api_style/temperature 逻辑（temperature 编辑 UI 随 T24 从 Panel 移除属入口收敛，engine 侧 model_params 机制保留）。
+- **ScanPanel「来源管理」UI 降级（spec §5.3.1 的 diff 展示：新增/更新/将清理）不做**——T31 落地后 DB 与磁盘数据域自动趋同，AC-3 的差集条件已可满足；ScanPanel 界面优化留待有真实使用反馈再做（审计 m-7）。
+- **POST /corps 的 memory_engine 参数收编（spec §5 记忆配置行/B1）不做**——创建路径的非法 type 落库已由启动 heal 兜底（engine.go:1703），且创建表单当前不暴露该字段；留待后续 DSN（审计 m-7）。

@@ -420,6 +420,13 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.TaskManager = NewTaskManager(e.taskRepo, e.artifactRepo, e.ChatRoomManager, e.EventBus, e.corpID)
 	e.AuditLogger = NewAuditLogger(e.auditLogRepo, e.corpID, e.EventBus)
 
+	// DSN_47 §9.4 (T32): restore the persisted external skill scan source so
+	// a custom scan path survives restarts. An empty stored value keeps the
+	// default ~/.claude/skills source.
+	if src := e.SkillScanSource(ctx); src != "" && e.ExternalSkillScanner != nil {
+		e.ExternalSkillScanner.SetSource(config.SourceClaude, src)
+	}
+
 	// Wire SkillRegistry dependencies now that all managers are constructed.
 	e.SkillRegistry.SetDeps(
 		e.PermissionManager, e.OrgManager, e.AuditLogger,
@@ -2495,6 +2502,27 @@ func (e *Engine) countLegacyDefaultAgents(ctx context.Context) int {
 		}
 	}
 	return n
+}
+
+// SkillScanSource returns the corp's persisted external skill scan source
+// directory (DSN_47 §9.4), or "" when unset / repo not ready. Consumed by
+// StartWithCorpID to re-point the scanner after a restart.
+func (e *Engine) SkillScanSource(ctx context.Context) string {
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return ""
+	}
+	path, _ := e.schedulerConfigRepo.GetSkillScanSource(ctx, e.corpID)
+	return path
+}
+
+// PersistSkillScanSource persists the external skill scan source directory
+// for the CURRENT corp (DSN_47 §9.4). Called by the ScanExternalSkills
+// handler after SetSource; corpID comes from the engine, never the request.
+func (e *Engine) PersistSkillScanSource(ctx context.Context, path string) error {
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return fmt.Errorf("scheduler config repo not initialised")
+	}
+	return e.schedulerConfigRepo.UpdateSkillScanSource(ctx, e.corpID, path)
 }
 
 // UpdateAISettings persists the corp-level AI settings. Empty AgentBackend /

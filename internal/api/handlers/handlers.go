@@ -1799,9 +1799,15 @@ func (h *Handler) ScanExternalSkills(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusInternalServerError, "skill scanner not initialized")
 	}
 
-	// If a custom path is provided, update the claude source.
+	// If a custom path is provided, update the claude source and persist it
+	// (DSN_47 §9.4, T32) so it survives restarts — StartWithCorpID re-injects
+	// it into the scanner on boot. corpID comes from the engine, not the
+	// request.
 	if req.Path != "" {
 		scanner.SetSource(config.SourceClaude, req.Path)
+		if err := h.eng.PersistSkillScanSource(c.Context(), req.Path); err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, "persist skill scan source: "+err.Error())
+		}
 	}
 
 	skills, err := scanner.ScanAll()

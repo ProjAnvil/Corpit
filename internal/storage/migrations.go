@@ -37,6 +37,7 @@ var migrations = []Migration{
 	{Version: 21, SQL: ddlCorpV19},                   // DSN_45: retire claude_sdk / claude / claude-api
 	{Version: 22, SQL: ddlV21b},                      // DSN_47: retire legacy claude default_provider in role_templates
 	{Version: 23, SQL: ddlGlobalV6},                  // DSN_47: strip retired model key from provider_configs.config
+	{Version: 24, SQL: ddlCorpV20b},                  // DSN_47: scheduler_configs.skill_scan_source (persisted skill scan dir)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -69,6 +70,7 @@ var corpMigrations = []Migration{
 	{Version: 18, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 	{Version: 19, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
 	{Version: 20, SQL: ddlCorpV19},                   // DSN_45: retire claude_sdk / claude / claude-api
+	{Version: 21, SQL: ddlCorpV20b},                  // DSN_47: scheduler_configs.skill_scan_source (persisted skill scan dir)
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -961,6 +963,19 @@ ALTER TABLE decision_records ADD COLUMN engine_latency_ms INTEGER NOT NULL DEFAU
 const ddlCorpV19 = `
 UPDATE scheduler_configs SET agent_backend = 'langchain' WHERE agent_backend = 'claude_sdk';
 UPDATE agents SET provider = 'langchain' WHERE provider IN ('claude', 'claude-api');
+`
+
+// ddlCorpV20b adds scheduler_configs.skill_scan_source — the persisted
+// external skill scan directory (DSN_47 §9.4, T32). Set by the
+// ScanExternalSkills handler when the operator scans a custom path; injected
+// back into the scanner at StartWithCorpID so the path survives restarts.
+// Empty string means "use the default ~/.claude/skills". Registered as corp
+// V21 and single-DB V24 (constant follows the first-landed-version-minus-one
+// naming convention; the "b" suffix avoids clashing with the ddlCorpV20
+// numbering already consumed by ddlCorpV19's registration). The global DB has
+// no scheduler_configs table and needs no migration.
+const ddlCorpV20b = `
+ALTER TABLE scheduler_configs ADD COLUMN skill_scan_source TEXT NOT NULL DEFAULT '';
 `
 
 // ddlV21b retires the legacy "claude"/"claude-api" default_provider values in

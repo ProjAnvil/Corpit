@@ -327,6 +327,11 @@ func buildModelOptions(opts *QueryOptions, apiKey string) []modelconfig.Option {
 	if apiKey != "" {
 		o = append(o, modelconfig.WithAPIKey(apiKey))
 	}
+	// Temperature forward (DSN_47 T2): >0-only, mirroring the legacy direct
+	// providers' semantics — 0 means "unset" and the upstream default applies.
+	if opts.Temperature > 0 {
+		o = append(o, modelconfig.WithTemperature(opts.Temperature))
+	}
 	return o
 }
 

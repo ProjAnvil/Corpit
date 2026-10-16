@@ -968,3 +968,58 @@ func TestNewLangChainProvider_NonOpenAIPartnerIgnoresAPIStyle(t *testing.T) {
 	require.NoError(t, err, "non-openai partners must ignore api_style entirely")
 	require.NotNil(t, p)
 }
+
+// TestBuildPartnerChatModel_TemperatureForwarded pins the DSN_47 T2 wiring:
+// QueryOptions.Temperature must reach the partner request body via
+// modelconfig.WithTemperature. The >0-only semantics mirror the legacy direct
+// providers — Temperature 0 means "unset" and no temperature key is sent, so
+// the upstream default applies.
+func TestBuildPartnerChatModel_TemperatureForwarded(t *testing.T) {
+	tests := []struct {
+		name        string
+		temperature float64
+		wantPresent bool
+		wantValue   float64
+	}{
+		{name: "positive temperature is forwarded", temperature: 0.7, wantPresent: true, wantValue: 0.7},
+		{name: "zero temperature is omitted", temperature: 0, wantPresent: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotBody map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var captured map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+					t.Errorf("decode request body: %v", err)
+				}
+				gotBody = captured
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"cc-1","object":"chat.completion","model":"deepseek-v4-pro","choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+			}))
+			defer srv.Close()
+
+			cm, err := buildPartnerChatModel(PartnerOpenAI, &QueryOptions{
+				Model:       "deepseek-v4-pro",
+				BaseURL:     srv.URL,
+				APIKey:      "sk-test",
+				Temperature: tt.temperature,
+			})
+			require.NoError(t, err)
+
+			out, err := cm.Invoke(context.Background(), []messages.Message{messages.Human("ping")})
+			require.NoError(t, err)
+			require.NotNil(t, gotBody, "request body must have been captured")
+			assert.Equal(t, "pong", out.Content)
+
+			tempVal, present := gotBody["temperature"]
+			if tt.wantPresent {
+				require.True(t, present, "request body must contain a temperature key")
+				assert.InDelta(t, tt.wantValue, tempVal.(float64), 1e-9,
+					"temperature value must round-trip exactly")
+			} else {
+				assert.False(t, present,
+					"request body must NOT contain a temperature key when Temperature == 0")
+			}
+		})
+	}
+}

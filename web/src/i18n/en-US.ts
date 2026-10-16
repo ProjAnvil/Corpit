@@ -183,6 +183,10 @@ export default {
     basicSaved: 'Basic info saved',
     // DSN_47 T24: read-only settings panel jump links
     goToMemberDetail: 'Go to member details',
+    // DSN_47 T25: approval rules tab is read-only; rules are managed in the
+    // permission boundary settings
+    approvalNotice: 'Auto-approval rules recorded in Supervised mode are listed below. Rules are managed centrally in the permission boundary settings.',
+    approvalGoToSettings: 'Go to permission boundary settings',
   },
   tasks: {
     title: 'Tasks',

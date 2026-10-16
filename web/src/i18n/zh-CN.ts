@@ -184,6 +184,10 @@ export default {
     basicSaved: '基本信息已保存',
     // DSN_47 T24: read-only settings panel jump links
     goToMemberDetail: '前往成员详情',
+    // DSN_47 T25: approval rules tab is read-only; rules are managed in the
+    // permission boundary settings
+    approvalNotice: '以下是 Supervised 模式下记录的自动审批规则。审批规则在权限边界设置中统一管理。',
+    approvalGoToSettings: '前往权限边界设置',
   },
   tasks: {
     title: '任务',

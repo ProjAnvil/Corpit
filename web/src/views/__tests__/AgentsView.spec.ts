@@ -263,3 +263,37 @@ describe('AgentsView permission tier editor (DSN_47 T23)', () => {
     )
   })
 })
+
+// ---------------------------------------------------------------------------
+// DSN_47 T25 — the approval-rules tab is read-only now (AC-7): rules are
+// managed centrally in /settings/permissions.
+// ---------------------------------------------------------------------------
+
+describe('AgentsView approval tab is read-only (DSN_47 T25)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    routeMock.query = {}
+  })
+
+  it('lists rules without delete buttons and links to the permission boundary settings', async () => {
+    vi.mocked(api.listApprovalRules).mockResolvedValue({
+      rules: [{ id: 'r1', agent_id: 'a1', tool_name: 'Bash', decision: 'always_allow' }],
+    } as never)
+    const wrapper = await mountAgentDetail()
+    const tabBtn = wrapper.findAll('button').find((b) => b.text() === '权限审批')
+    expect(tabBtn).toBeDefined()
+    await tabBtn!.trigger('click')
+    await flushPromises()
+
+    // The rule is listed read-only…
+    expect(wrapper.text()).toContain('Bash')
+    expect(wrapper.text()).toContain('始终允许')
+    // …with no per-rule delete affordance…
+    expect(wrapper.findAll('button').some((b) => b.attributes('title') === '删除规则')).toBe(false)
+    expect(wrapper.vm as any).not.toHaveProperty('handleRemoveRule')
+    // …and a pointer to the central permission boundary settings.
+    expect(wrapper.text()).toContain('审批规则在权限边界设置中统一管理')
+    expect(wrapper.html()).toContain('/settings/permissions')
+  })
+})

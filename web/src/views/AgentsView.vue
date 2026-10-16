@@ -8,7 +8,7 @@ import {
   getAgentSettings, updateAgentSettings, listTools, listProviders,
   createAgent, deleteAgent, batchDeleteAgents, listRoleTemplates,
   updateAgentBasic,
-  listApprovalRules, removeApprovalRule,
+  listApprovalRules,
 } from '@/api/client'
 import type { AgentSettings, Temperament, ToolMode, ToolInfo, RoleTemplate, SessionRule, ProviderConfig, PermissionTier } from '@/types'
 import AgentSkillsReadonly from '@/components/skills/AgentSkillsReadonly.vue'
@@ -217,7 +217,6 @@ const availableTools = ref<ToolInfo[]>([])
 // Permission approval rules
 const approvalRules = ref<SessionRule[]>([])
 const loadingRules = ref(false)
-const removingRuleId = ref<string | null>(null)
 const temperamentOptions: { value: Temperament; label: string; desc: string }[] = [
   { value: 'steady', label: '沉稳冷静', desc: '严谨理性，输出稳定可预测' },
   { value: 'balanced', label: '张弛有度', desc: '兼顾严谨与灵活' },
@@ -384,20 +383,6 @@ async function loadApprovalRules() {
     // silent
   } finally {
     loadingRules.value = false
-  }
-}
-
-async function handleRemoveRule(ruleId: string) {
-  removingRuleId.value = ruleId
-  try {
-    await removeApprovalRule(ruleId)
-    approvalRules.value = approvalRules.value.filter((r) => r.id !== ruleId)
-    success.value = '规则已删除，立即生效'
-    setTimeout(() => (success.value = ''), 2000)
-  } catch (e) {
-    error.value = (e as Error).message
-  } finally {
-    removingRuleId.value = null
   }
 }
 
@@ -1080,8 +1065,11 @@ watch(activeSettingsTab, (tab) => {
                 <span v-else>刷新</span>
               </button>
             </div>
+            <!-- DSN_47 T25: approval rules are managed centrally in the
+                 permission boundary settings — this tab is read-only. -->
             <p class="text-xs text-base-content/40 mb-3">
-              以下是 Supervised 模式下记录的自动审批规则。删除规则后立即生效，后续相同工具调用将再次请求人工确认。
+              {{ t('agents.approvalNotice') }}
+              <router-link to="/settings/permissions" class="link link-hover">{{ t('agents.approvalGoToSettings') }}</router-link>
             </p>
 
             <div v-if="loadingRules" class="flex justify-center py-8">
@@ -1110,15 +1098,6 @@ watch(activeSettingsTab, (tab) => {
                     </span>
                   </div>
                 </div>
-                <button
-                  class="btn btn-ghost btn-xs text-error"
-                  :disabled="removingRuleId === rule.id"
-                  @click="handleRemoveRule(rule.id)"
-                  title="删除规则"
-                >
-                  <span v-if="removingRuleId === rule.id" class="loading loading-spinner loading-xs"></span>
-                  <Trash2 v-else class="w-3.5 h-3.5" />
-                </button>
               </div>
             </div>
 

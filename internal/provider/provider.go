@@ -69,7 +69,13 @@ type QueryOptions struct {
 	APIKey                  string   // runtime-decrypted API key, takes priority over env vars
 	BaseURL                 string   // custom API endpoint (e.g. for proxies)
 	Partner                 string   // langchain-only: which partner backend ("anthropic" / "openai" / "ollama"); ignored by other providers
-	PermissionMode          string   // "default" or "supervised"
+	// APIStyle selects the upstream API protocol for the openai partner
+	// (DSN_47 §3.1): "responses" (OpenAI Responses API) or
+	// "chat_completions". Empty = automatic (BaseURL present →
+	// chat_completions, otherwise responses). Only the openai partner
+	// consumes and validates it; other partners ignore the field.
+	APIStyle       string
+	PermissionMode string // "default" or "supervised"
 	// DisableParallelToolCalls, when non-nil and true, forces the model to
 	// invoke tools one at a time (langchain agents via a WrapModelCall
 	// settings override; claude ignores it — the CLI drives its own tool

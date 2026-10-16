@@ -871,3 +871,100 @@ func TestBuildPartnerChatModel_OpenAICustomBaseURLUsesChatCompletions(t *testing
 		"a custom BaseURL must route to the Chat Completions API")
 	assert.Equal(t, "pong", out.Content)
 }
+
+// TestResolveAPIStyle is the DSN_47 T1 table-driven spec for the pure
+// three-level api_style resolution: explicit chat_completions > explicit
+// responses > BaseURL-present heuristic (chat_completions) > default
+// responses. Cases 3/4 pin the pre-DSN_47 automatic behavior (design §7
+// acceptance #2/#3); case 5 pins that an empty APIStyle means "automatic".
+func TestResolveAPIStyle(t *testing.T) {
+	tests := []struct {
+		name string
+		opts *QueryOptions
+		want string
+	}{
+		{
+			name: "explicit responses overrides base_url heuristic",
+			opts: &QueryOptions{APIStyle: "responses", BaseURL: "http://gateway.example"},
+			want: "responses",
+		},
+		{
+			name: "explicit chat_completions without base_url",
+			opts: &QueryOptions{APIStyle: "chat_completions"},
+			want: "chat_completions",
+		},
+		{
+			name: "automatic with base_url falls back to chat_completions",
+			opts: &QueryOptions{BaseURL: "http://gateway.example"},
+			want: "chat_completions",
+		},
+		{
+			name: "automatic without base_url defaults to responses",
+			opts: &QueryOptions{},
+			want: "responses",
+		},
+		{
+			name: "empty api_style is automatic (base_url heuristic)",
+			opts: &QueryOptions{APIStyle: "", BaseURL: "http://gateway.example"},
+			want: "chat_completions",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, resolveAPIStyle(tt.opts))
+		})
+	}
+}
+
+// TestBuildPartnerChatModel_OpenAIExplicitResponsesWithBaseURL is the DSN_47
+// acceptance #1 black-box test: an explicit api_style=responses must override
+// the BaseURL⇒chat-completions heuristic so custom gateways that DO implement
+// the Responses API (newer vLLM, OpenAI proxies) can use it. The mock returns
+// a minimal valid Responses payload; the assertion is the request path.
+//
+// Deliberately NO "explicit chat_completions without BaseURL" path test: the
+// request cannot be pointed at a mock without a BaseURL and would hit the
+// real OpenAI endpoint (design audit MAJOR-1).
+func TestBuildPartnerChatModel_OpenAIExplicitResponsesWithBaseURL(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"resp-1","model":"gpt-test","output":[{"id":"msg-1","type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}`))
+	}))
+	defer srv.Close()
+
+	cm, err := buildPartnerChatModel(PartnerOpenAI, &QueryOptions{
+		Model:    "gpt-test",
+		BaseURL:  srv.URL,
+		APIKey:   "sk-test",
+		APIStyle: "responses",
+	})
+	require.NoError(t, err)
+
+	out, err := cm.Invoke(context.Background(), []messages.Message{messages.Human("ping")})
+	require.NoError(t, err)
+	assert.Equal(t, "/responses", gotPath,
+		"explicit api_style=responses must override the BaseURL chat-completions heuristic")
+	assert.Equal(t, "ok", out.Content)
+}
+
+// TestNewLangChainProvider_InvalidAPIStyle_ReturnsError pins the DSN_47 T1
+// construction-time validation: a non-empty api_style that is neither
+// "responses" nor "chat_completions" fails fast instead of silently degrading
+// to the automatic heuristic.
+func TestNewLangChainProvider_InvalidAPIStyle_ReturnsError(t *testing.T) {
+	_, err := NewLangChainProvider(nil, &QueryOptions{Partner: PartnerOpenAI, APIStyle: "bogus"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "api_style")
+}
+
+// TestNewLangChainProvider_NonOpenAIPartnerIgnoresAPIStyle pins the other
+// half of the DSN_47 §3.1 validation scope: api_style is only consumed (and
+// validated) by the openai partner — other partners ignore the field, so
+// construction with a bogus value must succeed.
+func TestNewLangChainProvider_NonOpenAIPartnerIgnoresAPIStyle(t *testing.T) {
+	p, err := NewLangChainProvider(nil, &QueryOptions{Partner: PartnerAnthropic, APIStyle: "bogus"})
+	require.NoError(t, err, "non-openai partners must ignore api_style entirely")
+	require.NotNil(t, p)
+}

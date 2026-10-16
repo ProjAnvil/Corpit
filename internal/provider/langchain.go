@@ -44,6 +44,32 @@ const (
 	PartnerGemini    = "gemini"
 )
 
+// API style values for the openai partner (DSN_47 §3.1).
+const (
+	APIStyleResponses       = "responses"
+	APIStyleChatCompletions = "chat_completions"
+)
+
+// resolveAPIStyle implements the DSN_47 §3.1 three-level resolution for the
+// openai partner: (1) an explicit opts.APIStyle wins ("chat_completions" or
+// "responses"); (2) otherwise the DSN_46 BaseURL heuristic applies — a custom
+// BaseURL means a third-party OpenAI-compatible endpoint → chat_completions;
+// (3) the default is the first-party Responses API. Unknown non-empty values
+// fall through to the automatic levels — NewLangChainProvider rejects them
+// at construction time, so they never reach here through that path.
+func resolveAPIStyle(opts *QueryOptions) string {
+	switch opts.APIStyle {
+	case APIStyleChatCompletions:
+		return APIStyleChatCompletions
+	case APIStyleResponses:
+		return APIStyleResponses
+	}
+	if opts.BaseURL != "" {
+		return APIStyleChatCompletions
+	}
+	return APIStyleResponses
+}
+
 // Retry configuration for transient langchain errors (429 rate limiting,
 // transport errors, etc.). Mirrors the Claude provider's backoff (DSN_30 §4.4).
 const (
@@ -212,6 +238,17 @@ func NewLangChainProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvide
 		return nil, fmt.Errorf("langchain: partner field required (one of: anthropic, openai, ollama, gemini)")
 	}
 
+	// DSN_47 §3.1: api_style is only consumed (and validated) by the openai
+	// partner; other partners ignore the field entirely.
+	if partner == PartnerOpenAI {
+		switch opts.APIStyle {
+		case "", APIStyleResponses, APIStyleChatCompletions:
+		default:
+			return nil, fmt.Errorf("langchain: invalid api_style %q (must be %q or %q)",
+				opts.APIStyle, APIStyleResponses, APIStyleChatCompletions)
+		}
+	}
+
 	chatModel, err := buildPartnerChatModel(partner, opts)
 	if err != nil {
 		return nil, err
@@ -251,14 +288,17 @@ func buildPartnerChatModel(partner string, opts *QueryOptions) (language.ChatMod
 		return cm, nil
 	case PartnerOpenAI:
 		cm := openaipartner.NewChatModel(modelOpts...)
-		// A custom BaseURL means a third-party OpenAI-compatible endpoint
+		// API style resolution (DSN_47 §3.1): an explicit api_style wins
+		// over the DSN_46 BaseURL heuristic. Absent an explicit choice, a
+		// custom BaseURL means a third-party OpenAI-compatible endpoint
 		// (DeepSeek, Zhipu, vLLM, ...). Those endpoints fully implement
 		// /chat/completions but commonly reject the Responses API — the
 		// Responses builder serializes tool results as role="tool" message
 		// items, which such endpoints refuse with 422 "unknown variant
-		// `tool`" once a tool call lands in the history. Only the first-party
-		// OpenAI endpoint keeps the Responses API.
-		if opts.BaseURL != "" {
+		// `tool`" once a tool call lands in the history. Only the
+		// first-party OpenAI endpoint (or an explicit api_style=responses
+		// override for a Responses-capable gateway) keeps the Responses API.
+		if resolveAPIStyle(opts) == APIStyleChatCompletions {
 			cm = cm.WithChatCompletions()
 		}
 		return cm, nil

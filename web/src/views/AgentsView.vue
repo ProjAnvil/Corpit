@@ -402,6 +402,11 @@ async function handleCreate() {
       partner: newAgent.value.provider === 'langchain' && newAgent.value.partner
         ? newAgent.value.partner
         : undefined,
+      // DSN_47 §9.2: send the selected provider config's NAME as the
+      // credential profile (boot resolves it by exact name).
+      provider_profile: newAgent.value.provider === 'langchain' && newAgent.value.providerConfigId
+        ? providerConfigs.value.find((c) => c.id === newAgent.value.providerConfigId)?.name
+        : undefined,
       persona: newAgent.value.persona,
       temperament: newAgent.value.temperament,
       tool_mode: newAgent.value.toolMode,

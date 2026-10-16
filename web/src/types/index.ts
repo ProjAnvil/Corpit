@@ -230,6 +230,8 @@ export interface AgentSettings {
   model: string
   /** langchain-only: which partner backend to use (anthropic / openai / ollama / gemini) */
   partner?: string
+  /** DSN_47 §9.2: credential profile resolved by exact provider-config name at boot */
+  provider_profile?: string
   external_skills: string[]
   tool_mode: ToolMode
   disabled_builtin_tools: string[]

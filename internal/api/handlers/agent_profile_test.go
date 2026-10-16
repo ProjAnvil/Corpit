@@ -75,3 +75,30 @@ func TestUpdateAgentSettings_ProviderProfile(t *testing.T) {
 	require.Equal(t, http.StatusOK, got.StatusCode)
 	assert.NotContains(t, readBody(t, got), "provider_profile")
 }
+
+// TestCreateAgent_ProviderProfile: the create chain (CreateAgent → HireAgent)
+// persists provider_profile into the agent's config JSON, and GET settings
+// reads it back. Absent provider_profile stays absent. Existence is NOT
+// validated on create (boot's resolveAgentCredentials is the strict guard).
+func TestCreateAgent_ProviderProfile(t *testing.T) {
+	env := hcSetupEnv(t)
+	hcCreateProvider(t, env, `{"name":"prof-create","type":"langchain","partner":"ollama","base_url":"http://localhost:11434"}`)
+
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/agents",
+		`{"name":"ProfileCreate","role":"Dev","level":"IC","provider":"langchain","provider_profile":"prof-create"}`)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, "body=%s", resp.Status)
+	id := readBody(t, resp)["id"].(string)
+
+	got := doGet(t, env.app, "/api/v1/agents/"+id+"/settings")
+	require.Equal(t, http.StatusOK, got.StatusCode)
+	assert.Equal(t, "prof-create", readBody(t, got)["provider_profile"])
+
+	// Absent provider_profile on create → not stored.
+	resp = doPost(t, env.app, http.MethodPost, "/api/v1/agents",
+		`{"name":"ProfileCreateBare","role":"Dev","level":"IC","provider":"langchain"}`)
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	id2 := readBody(t, resp)["id"].(string)
+	got = doGet(t, env.app, "/api/v1/agents/"+id2+"/settings")
+	require.Equal(t, http.StatusOK, got.StatusCode)
+	assert.NotContains(t, readBody(t, got), "provider_profile")
+}

@@ -390,6 +390,11 @@ type createAgentReq struct {
 	// agent's config JSON under the "partner" key so that bootAgent can select
 	// the matching partner config. Aligned with agentSettingsDTO.
 	Partner              *string  `json:"partner,omitempty"`
+	// ProviderProfile (DSN_47 §9.2): langchain credential profile, stored in
+	// the agent's config JSON under "provider_profile" and resolved by exact
+	// provider-config name at boot. Existence is not validated on create —
+	// boot fails fast on a missing/disabled profile.
+	ProviderProfile      *string  `json:"provider_profile,omitempty"`
 	Persona              string   `json:"persona"`
 	Temperament          string   `json:"temperament"`
 	ToolMode             string   `json:"tool_mode"`
@@ -432,6 +437,7 @@ func (h *Handler) CreateAgent(c fiber.Ctx) error {
 		Provider:             req.Provider,
 		Model:                req.Model,
 		Partner:              req.Partner,
+		ProviderProfile:      req.ProviderProfile,
 		Persona:              req.Persona,
 		Temperament:          req.Temperament,
 		ToolMode:             req.ToolMode,

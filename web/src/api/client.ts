@@ -109,6 +109,8 @@ export function createAgent(data: {
   model: string
   /** langchain-only: which partner backend this agent uses */
   partner?: string
+  /** DSN_47 §9.2: credential profile, resolved by exact provider-config name at boot */
+  provider_profile?: string
   persona?: string
   temperament?: string
   tool_mode?: string

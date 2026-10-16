@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useCorpStore } from '@/stores/corp'
 import { useAgentActions } from '@/composables/useAgentActions'
 import {
@@ -21,6 +22,7 @@ import {
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 const corpStore = useCorpStore()
 const { showCreateModal, batchDeleteMode, selectedForDelete, openCreate: openCreateModal, closeCreate, exitBatchDelete } = useAgentActions()
 
@@ -41,6 +43,9 @@ const maxTurns = ref(10)
 const provider = ref('')
 const model = ref('')
 const partner = ref('')
+// DSN_47 §9.2: credential profile, resolved by exact provider-config name
+// at boot. Empty string = not set (legacy partner fallback).
+const providerProfile = ref('')
 const temperament = ref<Temperament>('balanced')
 const toolMode = ref<ToolMode>('restricted')
 const disabledBuiltinTools = ref<string[]>([])
@@ -49,19 +54,8 @@ const disabledBuiltinTools = ref<string[]>([])
 const availableTypes = ref<string[]>([])
 const providerConfigs = ref<ProviderConfig[]>([])
 
-const langchainPartners = computed(() => {
-  const set = providerConfigs.value
-    .filter((p) => p.type === 'langchain' && p.partner)
-    .map((p) => p.partner as string)
-  return [...new Set(set)]
-})
-
 function isProviderConfigured(t: string): boolean {
   return providerConfigs.value.some((p) => p.type === t && p.has_api_key)
-}
-
-function isPartnerConfigured(p: string): boolean {
-  return providerConfigs.value.some((c) => c.type === 'langchain' && c.partner === p && c.has_api_key)
 }
 
 // configuredProviderConfigs lists only provider configs that have an api key
@@ -70,6 +64,53 @@ function isPartnerConfigured(p: string): boolean {
 const configuredProviderConfigs = computed(() =>
   providerConfigs.value.filter((c) => c.has_api_key),
 )
+
+// selectableProfiles (DSN_47 §9.2): enabled langchain provider configs that
+// can serve as credential profiles — keyed (has_api_key) or keyless with a
+// base_url, mirroring the engine's keyless matching. Unlike
+// configuredProviderConfigs, keyless proxy endpoints are included.
+const selectableProfiles = computed(() =>
+  providerConfigs.value.filter(
+    (c) => c.type === 'langchain' && c.enabled && (c.has_api_key || c.base_url),
+  ),
+)
+
+// Partner derived from the selected profile (read-only display; the save
+// path sends it as the agent's partner).
+const profileDerivedPartner = computed(() => {
+  if (!providerProfile.value) return ''
+  return providerConfigs.value.find((c) => c.name === providerProfile.value)?.partner ?? ''
+})
+
+// AC-11: a saved profile that is no longer selectable (missing or disabled)
+// must be flagged instead of silently falling back.
+const providerProfileMissing = computed(() =>
+  provider.value === 'langchain' && !!providerProfile.value
+  && !selectableProfiles.value.some((c) => c.name === providerProfile.value),
+)
+
+// Effective partner: profile-derived when a profile is set, otherwise the
+// saved legacy partner.
+const effectivePartner = computed(() =>
+  provider.value === 'langchain'
+    ? (providerProfile.value ? profileDerivedPartner.value : partner.value)
+    : '',
+)
+
+// Role-template default model for this agent's role (AC-4 source detection).
+const roleTemplateDefaultModel = computed(() => {
+  const role = agent.value?.role
+  if (!role) return ''
+  return roleTemplates.value.find((tmpl) => tmpl.display_name === role)?.default_model ?? ''
+})
+
+// AC-4: the effective model and where it comes from — member settings >
+// role template > engine default (partner SDK built-in).
+const effectiveModelInfo = computed(() => {
+  if (model.value) return { model: model.value, source: t('agents.sourceMemberSettings') }
+  if (roleTemplateDefaultModel.value) return { model: roleTemplateDefaultModel.value, source: t('agents.sourceRoleTemplate') }
+  return { model: PARTNER_MODEL_HINTS[effectivePartner.value] || '—', source: t('agents.sourceEngineDefault') }
+})
 
 // providerConfigLabel renders a human-readable label for a provider config
 // instance, annotating type (and partner for langchain), e.g.
@@ -154,6 +195,7 @@ async function loadSettings() {
     provider.value = settingsRes.provider ?? ''
     model.value = settingsRes.model ?? ''
     partner.value = settingsRes.partner ?? ''
+    providerProfile.value = settingsRes.provider_profile ?? ''
     temperament.value = settingsRes.personality?.temperament || 'balanced'
     toolMode.value = settingsRes.tool_mode ?? 'restricted'
     disabledBuiltinTools.value = settingsRes.disabled_builtin_tools ?? []
@@ -187,7 +229,13 @@ async function handleSave() {
       provider: provider.value,
       model: model.value,
       // partner is only meaningful for langchain; clear it for other providers.
-      partner: provider.value === 'langchain' ? partner.value : '',
+      // With a profile selected, send the partner derived from that profile.
+      partner: provider.value === 'langchain'
+        ? (providerProfile.value ? profileDerivedPartner.value : partner.value)
+        : '',
+      // DSN_47 §9.2: empty string clears the profile (legacy partner
+      // fallback); non-langchain providers always clear it.
+      provider_profile: provider.value === 'langchain' ? providerProfile.value : '',
       tool_mode: toolMode.value,
       disabled_builtin_tools: disabledBuiltinTools.value,
     })
@@ -790,27 +838,41 @@ watch(activeSettingsTab, (tab) => {
                 </select>
               </div>
               <div v-if="provider === 'langchain'">
-                <label class="text-xs text-base-content/40 mb-1 block">Partner</label>
-                <select v-model="partner" class="select select-bordered input-sm w-full text-sm">
-                  <option value="" disabled>选择 partner…</option>
-                  <option v-for="p in langchainPartners" :key="p" :value="p">
-                    {{ p }}{{ isPartnerConfigured(p) ? '' : ' (未配置 key)' }}
+                <label class="text-xs text-base-content/40 mb-1 block">{{ t('agents.profileLabel') }}</label>
+                <select v-model="providerProfile" class="select select-bordered input-sm w-full text-sm">
+                  <option value="">{{ t('agents.profileUnspecified') }}</option>
+                  <option v-for="c in selectableProfiles" :key="c.id" :value="c.name">
+                    {{ c.partner ? `${c.name} (${c.partner})` : c.name }}
                   </option>
                 </select>
               </div>
+              <div v-if="provider === 'langchain' && providerProfile && profileDerivedPartner">
+                <label class="text-xs text-base-content/40 mb-1 block">{{ t('agents.profileDerivedPartner') }}</label>
+                <input :value="profileDerivedPartner" readonly class="input input-bordered input-sm w-full text-sm bg-base-200/50" />
+              </div>
               <div>
                 <label class="text-xs text-base-content/40 mb-1 block">Model</label>
-                <input v-model="model" type="text" class="input input-bordered input-sm w-full text-sm" :placeholder="PARTNER_MODEL_HINTS['anthropic']" />
+                <input v-model="model" type="text" class="input input-bordered input-sm w-full text-sm" :placeholder="PARTNER_MODEL_HINTS[effectivePartner] || PARTNER_MODEL_HINTS['anthropic']" />
               </div>
               <div>
                 <label class="text-xs text-base-content/40 mb-1 block">最大回合数</label>
                 <input v-model.number="maxTurns" type="number" min="1" max="100" class="input input-bordered input-sm w-full text-sm" />
               </div>
             </div>
-            <p v-if="provider === 'langchain' && langchainPartners.length === 0" class="text-xs text-warning mt-2">
+            <p v-if="providerProfileMissing" class="text-xs text-warning mt-2">
+              {{ t('agents.profileMissingWarning', { name: providerProfile }) }}
+            </p>
+            <p v-if="provider === 'langchain' && selectableProfiles.length === 0" class="text-xs text-warning mt-2">
               尚未配置任何 langchain partner，请先到
               <router-link to="/settings/providers" class="link link-hover">Provider 设置页</router-link>
               为 anthropic / openai / ollama 各创建一条 langchain config。
+            </p>
+            <p class="text-xs text-base-content/50 mt-4">
+              {{ t('agents.effectiveLine', {
+                profile: providerProfile || t('agents.profileUnspecified'),
+                model: effectiveModelInfo.model,
+                source: effectiveModelInfo.source,
+              }) }}
             </p>
           </template>
 

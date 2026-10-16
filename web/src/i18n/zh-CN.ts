@@ -162,6 +162,15 @@ export default {
     speaking: '发言中',
     working: '工作中',
     offline: '离线',
+    // Model tab — Provider Profile selector (DSN_47 §9.2)
+    profileLabel: 'Provider Profile',
+    profileUnspecified: '未指定（按 partner 回退）',
+    profileDerivedPartner: 'Partner（由 profile 派生）',
+    profileMissingWarning: '凭证缺失：profile {name} 不存在或已禁用，请重新选择',
+    effectiveLine: '当前生效：profile={profile}, model={model}（来源：{source}）',
+    sourceMemberSettings: '成员设置',
+    sourceRoleTemplate: '角色模板',
+    sourceEngineDefault: '引擎默认（partner SDK 内置）',
   },
   tasks: {
     title: '任务',

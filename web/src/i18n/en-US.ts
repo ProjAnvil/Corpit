@@ -161,6 +161,15 @@ export default {
     speaking: 'Speaking',
     working: 'Working',
     offline: 'Offline',
+    // Model tab — Provider Profile selector (DSN_47 §9.2)
+    profileLabel: 'Provider Profile',
+    profileUnspecified: 'Unspecified (fall back by partner)',
+    profileDerivedPartner: 'Partner (derived from profile)',
+    profileMissingWarning: 'Missing credentials: profile {name} does not exist or is disabled — please re-select',
+    effectiveLine: 'Effective: profile={profile}, model={model} (source: {source})',
+    sourceMemberSettings: 'Member settings',
+    sourceRoleTemplate: 'Role template',
+    sourceEngineDefault: 'Engine default (partner SDK built-in)',
   },
   tasks: {
     title: 'Tasks',

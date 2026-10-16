@@ -1544,7 +1544,9 @@ type updateAgentSettingsReq struct {
 	AllowedTools         *[]string       `json:"allowed_tools,omitempty"`
 	MaxTurns             *int            `json:"max_turns,omitempty"`
 	Provider             string          `json:"provider,omitempty"`
-	Model                string          `json:"model,omitempty"`
+	// Model (DSN_47 T17): nil = leave unchanged; "" clears the stored model
+	// so the agent falls back to the provider default; non-empty updates it.
+	Model                *string         `json:"model,omitempty"`
 	Partner              *string         `json:"partner,omitempty"`
 	// ProviderProfile (DSN_47 §9.2): nil = leave unchanged; "" clears it so
 	// boot falls back to legacy type+partner credential resolution; a
@@ -1691,8 +1693,8 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 	if req.Provider != "" {
 		a.Provider = req.Provider
 	}
-	if req.Model != "" {
-		a.Model = req.Model
+	if req.Model != nil {
+		a.Model = strings.TrimSpace(*req.Model)
 	}
 
 	if err := h.eng.OrgManager.UpdateAgent(ctx, a); err != nil {

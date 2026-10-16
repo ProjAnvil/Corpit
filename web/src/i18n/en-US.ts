@@ -181,6 +181,8 @@ export default {
     basicDeptNone: 'No department',
     basicSave: 'Save basic info',
     basicSaved: 'Basic info saved',
+    // DSN_47 T24: read-only settings panel jump links
+    goToMemberDetail: 'Go to member details',
   },
   tasks: {
     title: 'Tasks',

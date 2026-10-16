@@ -182,6 +182,8 @@ export default {
     basicDeptNone: '无部门',
     basicSave: '保存基本信息',
     basicSaved: '基本信息已保存',
+    // DSN_47 T24: read-only settings panel jump links
+    goToMemberDetail: '前往成员详情',
   },
   tasks: {
     title: '任务',

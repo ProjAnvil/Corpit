@@ -1,5 +1,7 @@
 package memory
 
+import "fmt"
+
 // EngineType identifies the MemoryEngine implementation a corp uses.
 //
 // DSN_38 v2/v3 rulings: LadyM is Corpit's de facto standard and ONLY memory
@@ -12,6 +14,25 @@ const (
 	// the sole engine and the default for every corp.
 	EngineTypeLadyM EngineType = "ladym"
 )
+
+// ValidType reports whether t is a persistable engine type: empty (equivalent
+// to LadyM defaults) or "ladym" — the only engine (DSN_38). Used by the
+// PATCH /corps/:id/memory-engine handler to validate BEFORE persisting, so a
+// rejected type can never dirty Corp.Config (DSN_47 T35).
+func ValidType(t string) bool {
+	return t == "" || t == string(EngineTypeLadyM)
+}
+
+// RemovedEngineTypeError returns the actionable fail-fast error for a removed
+// or unknown engine type (DSN_38). The factory (construction time) and the
+// PATCH handler (pre-persist validation, DSN_47 T35) both format the message
+// here so the two surfaces cannot drift.
+func RemovedEngineTypeError(t string) error {
+	return fmt.Errorf("memory engine type %q no longer exists: LadyM is the only engine (DSN_38). "+
+		"Clear the corp's memory_engine config or set type=%q — note that memories written by the removed "+
+		"engines are not migrated; run a reindex after startup if needed",
+		t, string(EngineTypeLadyM))
+}
 
 // RemovedEngineTypes lists the engine types retired by DSN_38. Corps still
 // carrying one of these segments are auto-healed to LadyM at startup (DSN_38

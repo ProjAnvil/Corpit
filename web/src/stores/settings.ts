@@ -36,6 +36,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const streamOutput = ref(true)
   const agentBackend = ref<AgentBackend>('langchain')
   const langChainPartner = ref<LangChainPartner>('anthropic')
+  // DSN_47 T19: agents still booting on the corp default engine (no provider).
+  const legacyDefaultAgents = ref(0)
   const loaded = ref(false)
   const language = ref<AppLanguage>(initialLanguage())
 
@@ -53,6 +55,7 @@ export const useSettingsStore = defineStore('settings', () => {
       streamOutput.value = s.stream_output
       agentBackend.value = s.agent_backend ?? 'langchain'
       langChainPartner.value = s.langchain_partner ?? 'anthropic'
+      legacyDefaultAgents.value = s.legacy_default_agents ?? 0
       loaded.value = true
     } catch {
       // default to streaming
@@ -85,6 +88,7 @@ export const useSettingsStore = defineStore('settings', () => {
     streamOutput,
     agentBackend,
     langChainPartner,
+    legacyDefaultAgents,
     loaded,
     language,
     fetchAISettings,

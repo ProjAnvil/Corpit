@@ -35,6 +35,9 @@ var migrations = []Migration{
 	{Version: 19, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 	{Version: 20, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
 	{Version: 21, SQL: ddlCorpV19},                   // DSN_45: retire claude_sdk / claude / claude-api
+	{Version: 22, SQL: ddlV21b},                      // DSN_47: retire legacy claude default_provider in role_templates
+	{Version: 23, SQL: ddlGlobalV6},                  // DSN_47: strip retired model key from provider_configs.config
+	{Version: 24, SQL: ddlCorpV20b},                  // DSN_47: scheduler_configs.skill_scan_source (persisted skill scan dir)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -43,6 +46,8 @@ var globalMigrations = []Migration{
 	{Version: 2, SQL: ddlGlobalV2},
 	{Version: 3, SQL: ddlGlobalV3},
 	{Version: 4, SQL: ddlGlobalV4}, // app_settings (DSN_32 §4.5.2)
+	{Version: 5, SQL: ddlV21b},     // DSN_47: retire legacy claude default_provider in role_templates
+	{Version: 6, SQL: ddlGlobalV6}, // DSN_47: strip retired model key from provider_configs.config
 }
 var corpMigrations = []Migration{
 	{Version: 1, SQL: ddlCorpV1},
@@ -65,6 +70,7 @@ var corpMigrations = []Migration{
 	{Version: 18, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 	{Version: 19, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
 	{Version: 20, SQL: ddlCorpV19},                   // DSN_45: retire claude_sdk / claude / claude-api
+	{Version: 21, SQL: ddlCorpV20b},                  // DSN_47: scheduler_configs.skill_scan_source (persisted skill scan dir)
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -150,7 +156,7 @@ CREATE TABLE IF NOT EXISTS agents (
     role          TEXT NOT NULL,
     level         TEXT NOT NULL CHECK(level IN ('CEO','VP','Manager','IC')),
     reports_to    TEXT REFERENCES agents(id),
-    provider      TEXT NOT NULL DEFAULT 'claude',
+    provider      TEXT NOT NULL DEFAULT 'langchain',
     model         TEXT NOT NULL,
     workspace_dir TEXT,
     config        TEXT NOT NULL,
@@ -335,8 +341,8 @@ CREATE TABLE IF NOT EXISTS role_templates (
     name                   TEXT NOT NULL,
     display_name           TEXT NOT NULL,
     level                  TEXT NOT NULL,
-    default_provider       TEXT NOT NULL DEFAULT 'claude',
-    default_model          TEXT NOT NULL DEFAULT 'claude-sonnet-4-20250514',
+    default_provider       TEXT NOT NULL DEFAULT 'langchain',
+    default_model          TEXT NOT NULL DEFAULT 'claude-sonnet-4-5',
     personality            TEXT,
     skills                 TEXT,
     system_prompt_template TEXT,
@@ -379,8 +385,8 @@ CREATE TABLE IF NOT EXISTS role_templates (
     name                   TEXT NOT NULL,
     display_name           TEXT NOT NULL,
     level                  TEXT NOT NULL,
-    default_provider       TEXT NOT NULL DEFAULT 'claude',
-    default_model          TEXT NOT NULL DEFAULT 'claude-sonnet-4-20250514',
+    default_provider       TEXT NOT NULL DEFAULT 'langchain',
+    default_model          TEXT NOT NULL DEFAULT 'claude-sonnet-4-5',
     personality            TEXT,
     skills                 TEXT,
     system_prompt_template TEXT,
@@ -423,7 +429,7 @@ CREATE TABLE IF NOT EXISTS agents (
     role          TEXT NOT NULL,
     level         TEXT NOT NULL CHECK(level IN ('CEO','VP','Manager','IC')),
     reports_to    TEXT REFERENCES agents(id),
-    provider      TEXT NOT NULL DEFAULT 'claude',
+    provider      TEXT NOT NULL DEFAULT 'langchain',
     model         TEXT NOT NULL,
     workspace_dir TEXT,
     config        TEXT NOT NULL,
@@ -930,7 +936,7 @@ CREATE INDEX IF NOT EXISTS idx_mcp_services_corp ON mcp_services(corp_id);
 // ddlCorpV18 extends decision_records with the decision-engine audit columns
 // (DSN_44 §4.6): which engine judged the CONSIDER zone, its noul probability,
 // the run mode at judgment time, and the engine call latency. Old rows carry
-// zero values (engine='' means the legacy paths — same backward-compatibility
+// zero values (engine=” means the legacy paths — same backward-compatibility
 // convention as the reason/selected_by columns in ddlCorpV12).
 const ddlCorpV18 = `
 ALTER TABLE decision_records ADD COLUMN engine TEXT NOT NULL DEFAULT '';
@@ -957,6 +963,38 @@ ALTER TABLE decision_records ADD COLUMN engine_latency_ms INTEGER NOT NULL DEFAU
 const ddlCorpV19 = `
 UPDATE scheduler_configs SET agent_backend = 'langchain' WHERE agent_backend = 'claude_sdk';
 UPDATE agents SET provider = 'langchain' WHERE provider IN ('claude', 'claude-api');
+`
+
+// ddlCorpV20b adds scheduler_configs.skill_scan_source — the persisted
+// external skill scan directory (DSN_47 §9.4, T32). Set by the
+// ScanExternalSkills handler when the operator scans a custom path; injected
+// back into the scanner at StartWithCorpID so the path survives restarts.
+// Empty string means "use the default ~/.claude/skills". Registered as corp
+// V21 and single-DB V24 (constant follows the first-landed-version-minus-one
+// naming convention; the "b" suffix avoids clashing with the ddlCorpV20
+// numbering already consumed by ddlCorpV19's registration). The global DB has
+// no scheduler_configs table and needs no migration.
+const ddlCorpV20b = `
+ALTER TABLE scheduler_configs ADD COLUMN skill_scan_source TEXT NOT NULL DEFAULT '';
+`
+
+// ddlV21b retires the legacy "claude"/"claude-api" default_provider values in
+// role_templates (DSN_47 §5.2.6). agents.provider was already fixed by
+// ddlCorpV19 (corp V20 / single V21). Registered as single V22 and global V5 —
+// the corp DB has no role_templates table and needs no migration.
+const ddlV21b = `
+UPDATE role_templates SET default_provider='langchain' WHERE default_provider IN ('claude','claude-api');
+`
+
+// ddlGlobalV6 strips the retired "model" key from provider_configs.config
+// (DSN_47 §5.2.1, decision 9.2: provider profiles carry credentials only).
+// Rows whose config lacks the key — or is not valid JSON — are left
+// untouched. Registered as single V23 and global V6; the corp DB has no
+// provider_configs table and needs no migration.
+const ddlGlobalV6 = `
+UPDATE provider_configs
+SET config = json_remove(config, '$.model')
+WHERE json_valid(config) AND json_type(config, '$.model') IS NOT NULL;
 `
 
 // ddlMemoriesFTSTrigramRebuild rebuilds the memories_fts virtual table with

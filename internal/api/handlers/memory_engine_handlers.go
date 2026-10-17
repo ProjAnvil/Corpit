@@ -42,6 +42,15 @@ func (h *Handler) UpdateCorpMemoryEngine(c fiber.Ctx) error {
 
 	ctx := c.Context()
 
+	// DSN_47 T35: validate BEFORE persisting. Previously the handler wrote
+	// the config first and only the reload failed — a removed engine type
+	// dirtied Corp.Config and left a poisoned segment. The error text is the
+	// factory's RemovedEngineTypeError so the two surfaces cannot drift.
+	if req.MemoryEngine != nil && !memory.ValidType(req.MemoryEngine.Type) {
+		return fiber.NewError(fiber.StatusInternalServerError,
+			memory.RemovedEngineTypeError(req.MemoryEngine.Type).Error())
+	}
+
 	// Persist the new config.
 	if err := h.eng.CorpManager.UpdateCorpMemoryEngine(ctx, corpID, req.MemoryEngine); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())

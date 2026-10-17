@@ -162,3 +162,38 @@ func (r *SchedulerConfigRepo) GetAgentDefaults(ctx context.Context, corpID strin
 	}
 	return backend, partner
 }
+
+// UpdateSkillScanSource persists the external skill scan source directory for
+// a corp (DSN_47 §9.4). Creates a row with column defaults when none exists
+// yet (same upsert pattern as UpdateStreamOutput).
+func (r *SchedulerConfigRepo) UpdateSkillScanSource(ctx context.Context, corpID, path string) error {
+	result, err := r.db.ExecContext(ctx,
+		`UPDATE scheduler_configs SET skill_scan_source=? WHERE corp_id = ?`, path, corpID)
+	if err != nil {
+		return fmt.Errorf("update skill scan source: %w", err)
+	}
+	n, _ := result.RowsAffected()
+	if n == 0 {
+		// No row exists yet — create one with defaults.
+		_, err = r.db.ExecContext(ctx,
+			`INSERT INTO scheduler_configs (id, corp_id, skill_scan_source) VALUES (?, ?, ?)`,
+			NewID(), corpID, path)
+		if err != nil {
+			return fmt.Errorf("insert scheduler config for skill scan source: %w", err)
+		}
+	}
+	return nil
+}
+
+// GetSkillScanSource returns the corp's persisted external skill scan source
+// directory, or "" when unset (the scanner then uses its default
+// ~/.claude/skills path).
+func (r *SchedulerConfigRepo) GetSkillScanSource(ctx context.Context, corpID string) (string, error) {
+	var path string
+	err := r.db.QueryRowContext(ctx,
+		`SELECT skill_scan_source FROM scheduler_configs WHERE corp_id = ?`, corpID).Scan(&path)
+	if err != nil {
+		return "", nil // no row / NULL → default empty
+	}
+	return path, nil
+}

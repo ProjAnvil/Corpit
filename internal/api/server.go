@@ -77,6 +77,7 @@ func (s *Server) setupRoutes() {
 
 	// Departments
 	api.Get("/departments", h.ListDepartments)
+	// Deprecated (DSN_47 §3.7 B5): backend-only endpoint, no UI caller. Retained for API compatibility; do not build new features on it.
 	api.Post("/departments", h.CreateDepartment)
 
 	// Agents
@@ -95,6 +96,7 @@ func (s *Server) setupRoutes() {
 
 	// Skill assembly (DSN_39)
 	api.Get("/skills", h.GetSkillLibrary)
+	api.Delete("/skills/:id", h.DeleteSkillLibrary)
 	api.Get("/agents/:id/skills", h.GetAgentSkills)
 	api.Post("/agents/:id/skills/:skill", h.AttachAgentSkill)
 	api.Delete("/agents/:id/skills/:skill", h.DetachAgentSkill)
@@ -124,6 +126,7 @@ func (s *Server) setupRoutes() {
 	api.Get("/messages/search", h.SearchAllMessages)
 
 	// Tasks
+	// Deprecated (DSN_47 §3.7 B6): backend-only endpoint, no UI caller. Retained for API compatibility; do not build new features on it.
 	api.Post("/tasks", h.CreateTask)
 	api.Get("/tasks", h.ListTasks)
 	api.Get("/tasks/:id", h.GetTask)

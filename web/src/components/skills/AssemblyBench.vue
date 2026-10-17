@@ -8,7 +8,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { listAgentSkills, listAgents, listSkillLibrary } from '@/api/client'
+import { Trash2 } from 'lucide-vue-next'
+import { deleteSkill, listAgentSkills, listAgents, listSkillLibrary } from '@/api/client'
 import type { Agent, AgentSkillAttachment, SkillLibraryItem } from '@/types'
 import { useSkillAssembly } from '@/composables/useSkillAssembly'
 import AgentPickList from './AgentPickList.vue'
@@ -132,6 +133,40 @@ function attachByName(name: string) {
   if (skill) void attach(skill)
 }
 
+// --- skill deletion (DSN_47: user request via the skills page) ---
+const deleteTarget = ref<SkillLibraryItem | null>(null)
+const deleting = ref(false)
+const deleteError = ref('')
+
+function requestDelete(skill: SkillLibraryItem) {
+  deleteError.value = ''
+  deleteTarget.value = skill
+}
+
+function cancelDelete() {
+  if (deleting.value) return
+  deleteTarget.value = null
+  deleteError.value = ''
+}
+
+async function confirmDelete() {
+  const skill = deleteTarget.value
+  if (!skill || deleting.value) return
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    await deleteSkill(skill.id)
+    deleteTarget.value = null
+    // Refresh both lists: the deletion cascades grants, so the installed
+    // panel of the selected agent may change too.
+    await Promise.all([loadLibrary(), selectedId.value ? loadInstalled(selectedId.value) : null])
+  } catch (e) {
+    deleteError.value = t('skills.assembly.deleteFailed', { reason: (e as Error).message })
+  } finally {
+    deleting.value = false
+  }
+}
+
 onMounted(() => {
   void loadAgents()
   void loadLibrary()
@@ -180,11 +215,68 @@ defineExpose({ refreshLibrary: loadLibrary })
         :loading="libraryLoading"
         :error="libraryError"
         @attach="attachByName"
+        @delete="requestDelete"
         @drag-start="draggingName = $event"
         @drag-end="draggingName = null"
         @retry="loadLibrary"
         @scan-request="emit('scan-request')"
       />
     </div>
+
+    <!-- skill deletion confirmation (DSN_47): Teleport modal, repo pattern -->
+    <Teleport to="body">
+      <Transition name="fade">
+        <div
+          v-if="deleteTarget"
+          class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          data-testid="skill-delete-modal"
+          @click.self="cancelDelete"
+        >
+          <div class="bg-base-100 rounded-2xl shadow-xl max-w-sm w-full p-5 border border-error/30">
+            <div class="flex items-start gap-3 mb-3">
+              <div class="w-9 h-9 rounded-lg bg-error/15 text-error flex items-center justify-center shrink-0">
+                <Trash2 class="w-5 h-5" />
+              </div>
+              <div>
+                <div class="text-sm font-semibold">
+                  {{ t('skills.assembly.deleteConfirmTitle', { name: deleteTarget.name }) }}
+                </div>
+              </div>
+            </div>
+            <p class="text-xs text-base-content/60 leading-relaxed mb-4">
+              {{ t('skills.assembly.deleteConfirmBody') }}
+            </p>
+            <p v-if="deleteError" class="text-xs text-error mb-3">{{ deleteError }}</p>
+            <div class="flex justify-end gap-2">
+              <button class="btn btn-ghost btn-sm" :disabled="deleting" @click="cancelDelete">
+                {{ t('common.cancel') }}
+              </button>
+              <button
+                class="btn btn-error btn-sm gap-1"
+                :disabled="deleting"
+                data-testid="skill-delete-confirm"
+                @click="confirmDelete"
+              >
+                <span v-if="deleting" class="loading loading-spinner loading-xs" />
+                <Trash2 v-else class="w-3.5 h-3.5" />
+                {{ t('skills.assembly.deleteConfirmAck') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
+
+<style scoped>
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.15s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+</style>

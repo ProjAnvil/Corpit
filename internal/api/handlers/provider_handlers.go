@@ -18,7 +18,6 @@ type providerConfigDTO struct {
 	Name      string `json:"name"`
 	Type      string `json:"type"`
 	Enabled   bool   `json:"enabled"`
-	Model     string `json:"model,omitempty"`
 	BaseURL   string `json:"base_url,omitempty"`
 	Partner   string `json:"partner,omitempty"`
 	APIStyle  string `json:"api_style,omitempty"`
@@ -31,7 +30,6 @@ type createProviderRequest struct {
 	Name     string  `json:"name"`
 	Type     string  `json:"type"`
 	APIKey   string  `json:"api_key"`
-	Model    string  `json:"model,omitempty"`
 	BaseURL  string  `json:"base_url,omitempty"`
 	Partner  string  `json:"partner,omitempty"`
 	APIStyle *string `json:"api_style,omitempty"`
@@ -40,7 +38,6 @@ type createProviderRequest struct {
 
 type updateProviderRequest struct {
 	APIKey   *string `json:"api_key,omitempty"`
-	Model    *string `json:"model,omitempty"`
 	BaseURL  *string `json:"base_url,omitempty"`
 	APIStyle *string `json:"api_style,omitempty"`
 	Enabled  *bool   `json:"enabled,omitempty"`
@@ -73,10 +70,11 @@ func toProviderDTO(pc *repository.ProviderConfig) providerConfigDTO {
 		CreatedAt: fmtTime(pc.CreatedAt),
 	}
 
-	// Parse config JSON to extract model, base_url and check for API key
+	// Parse config JSON to extract base_url and check for API key. The
+	// retired "model" key (DSN_47 §9.2) is deliberately ignored here; rows
+	// written before the T10 migration may still carry it.
 	var configMap map[string]string
 	if json.Unmarshal([]byte(pc.Config), &configMap) == nil {
-		dto.Model = configMap["model"]
 		dto.BaseURL = configMap["base_url"]
 		dto.Partner = configMap["partner"]
 		dto.APIStyle = configMap["api_style"]
@@ -170,11 +168,10 @@ func (h *Handler) CreateProvider(c fiber.Ctx) error {
 
 	ctx := c.Context()
 
-	// Build config JSON with encrypted API key
+	// Build config JSON with encrypted API key. Provider profiles carry
+	// credentials only (DSN_47 §9.2): a "model" key in the request body is
+	// accepted but dropped.
 	configData := map[string]string{}
-	if req.Model != "" {
-		configData["model"] = req.Model
-	}
 	if req.BaseURL != "" {
 		configData["base_url"] = req.BaseURL
 	}
@@ -263,14 +260,9 @@ func (h *Handler) UpdateProvider(c fiber.Ctx) error {
 		configData = map[string]string{}
 	}
 
-	// Apply updates
-	if req.Model != nil {
-		if *req.Model == "" {
-			delete(configData, "model")
-		} else {
-			configData["model"] = *req.Model
-		}
-	}
+	// Apply updates. The retired "model" field (DSN_47 §9.2) is ignored: an
+	// update payload carrying it is a no-op for that key; legacy keys in
+	// stored configs are left for the T10 migration to strip.
 	if req.BaseURL != nil {
 		if *req.BaseURL == "" {
 			delete(configData, "base_url")
@@ -424,10 +416,9 @@ func (h *Handler) PingProvider(c fiber.Ctx) error {
 	var configData map[string]string
 	json.Unmarshal([]byte(existing.Config), &configData)
 
-	model := configData["model"]
-	if model == "" {
-		model = providerDefaultModel(existing.Type, configData["partner"])
-	}
+	// DSN_47 §9.2: config no longer pins a model — always resolve the ping
+	// fallback from the partner default table (provider.DefaultModels).
+	model := providerDefaultModel(existing.Type, configData["partner"])
 
 	opts := &provider.QueryOptions{
 		Model:    model,
@@ -461,23 +452,13 @@ func (h *Handler) PingProvider(c fiber.Ctx) error {
 // providerDefaultModel returns the fallback model for a ping when the
 // request or saved config does not pin one. Only the langchain provider is
 // registered (DSN_46) and its default is scoped per partner; every other
-// type has no default.
+// type has no default. Values come from the single constant table
+// provider.DefaultModels (DSN_47 §5.2).
 func providerDefaultModel(providerType, partner string) string {
 	if providerType != "langchain" {
 		return ""
 	}
-	switch partner {
-	case "anthropic":
-		return "claude-sonnet-4-5"
-	case "openai":
-		return "gpt-4o"
-	case "gemini":
-		return "gemini-2.5-flash"
-	case "ollama":
-		return "llama3"
-	default:
-		return ""
-	}
+	return provider.DefaultModelFor(partner)
 }
 
 // PingTestProvider tests connectivity for a provider config WITHOUT saving it first.

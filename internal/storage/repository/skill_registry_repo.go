@@ -154,6 +154,49 @@ func (r *SkillRegistryRepo) DeleteGrantsByAgentAndGrantedBy(ctx context.Context,
 	return nil
 }
 
+// DeleteGrantsBySkillID removes every agent_skills row referencing the skill
+// (DSN_47: skill deletion cascades grants; pinned rows are removed too —
+// a deleted skill cannot stay pinned). Returns the number of rows removed.
+// Idempotent — a no-op (0, nil) when no rows match.
+func (r *SkillRegistryRepo) DeleteGrantsBySkillID(ctx context.Context, skillID string) (int64, error) {
+	res, err := r.db.ExecContext(ctx,
+		`DELETE FROM agent_skills WHERE skill_id = ?`, skillID)
+	if err != nil {
+		return 0, fmt.Errorf("delete grants by skill %s: %w", skillID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count deleted grants for skill %s: %w", skillID, err)
+	}
+	return n, nil
+}
+
+// DeleteRoleDefaultsBySkillID removes skill_role_defaults rows referencing
+// the skill. The FK to skills(id) has no cascade, so callers must run this
+// (and DeleteGrantsBySkillID) before DeleteSkill to avoid FK violations.
+// Idempotent — a no-op when no rows match.
+func (r *SkillRegistryRepo) DeleteRoleDefaultsBySkillID(ctx context.Context, skillID string) error {
+	_, err := r.db.ExecContext(ctx,
+		`DELETE FROM skill_role_defaults WHERE skill_id = ?`, skillID)
+	if err != nil {
+		return fmt.Errorf("delete role defaults for skill %s: %w", skillID, err)
+	}
+	return nil
+}
+
+// DeleteSkill removes one skills row by id. Callers are responsible for
+// cascading grants and role defaults via DeleteGrantsBySkillID and
+// DeleteRoleDefaultsBySkillID first (foreign_keys=ON rejects otherwise).
+// Idempotent — deleting an unknown id is a no-op.
+func (r *SkillRegistryRepo) DeleteSkill(ctx context.Context, skillID string) error {
+	_, err := r.db.ExecContext(ctx,
+		`DELETE FROM skills WHERE id = ?`, skillID)
+	if err != nil {
+		return fmt.Errorf("delete skill %s: %w", skillID, err)
+	}
+	return nil
+}
+
 // GrantAgentSkill inserts an agent_skills row. The UNIQUE(agent_id, skill_id)
 // constraint makes this idempotent: re-granting an already-granted skill is
 // a no-op (INSERT OR IGNORE). Returns nil on both insert and ignore.

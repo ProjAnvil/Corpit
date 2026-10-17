@@ -577,9 +577,10 @@ func TestCmSetupProvider_Success(t *testing.T) {
 	}))
 
 	// All prompts share one bufio.Reader, so plain multi-line piped stdin is
-	// consumed in prompt order: partner, API key, model name.
+	// consumed in prompt order: partner, API key. (DSN_47 §9.2 retired the
+	// model prompt — provider profiles carry credentials only.)
 	const apiKey = "sk-live-abcdefgh1234"
-	cmWithStdin(t, "anthropic\n"+apiKey+"\ngpt-test-model\n")
+	cmWithStdin(t, "anthropic\n"+apiKey+"\n")
 
 	out := cmCaptureStdout(t, func() {
 		require.NoError(t, setupProvider(ctx, db.DB, encRepo, "langchain"))
@@ -597,7 +598,7 @@ func TestCmSetupProvider_Success(t *testing.T) {
 	var stored map[string]string
 	require.NoError(t, json.Unmarshal([]byte(pc.Config), &stored))
 	assert.Equal(t, "anthropic", stored["partner"], "partner must be stored in the config JSON")
-	assert.Equal(t, "gpt-test-model", stored["model"], "model name must be stored in cleartext")
+	assert.NotContains(t, stored, "model", "the retired model key must not be stored")
 	assert.NotContains(t, pc.Config, apiKey,
 		"the raw API key must never hit the database in cleartext")
 	assert.NotEmpty(t, stored["api_key_encrypted"], "encrypted key material must be present")
@@ -608,7 +609,8 @@ func TestCmSetupProvider_KeylessPartner(t *testing.T) {
 	ctx := context.Background()
 	// Deliberately NOT seeding an encryption keypair: the keyless path
 	// (ollama with an empty API key) must not touch encKeyRepo at all.
-	cmWithStdin(t, "ollama\n\nllama3\n") // partner, empty key, model
+	// partner, empty key (DSN_47 §9.2: no model prompt anymore).
+	cmWithStdin(t, "ollama\n\n")
 
 	out := cmCaptureStdout(t, func() {
 		require.NoError(t, setupProvider(ctx, db.DB, encRepo, "langchain"))
@@ -625,7 +627,7 @@ func TestCmSetupProvider_KeylessPartner(t *testing.T) {
 	var stored map[string]string
 	require.NoError(t, json.Unmarshal([]byte(pc.Config), &stored))
 	assert.Equal(t, "ollama", stored["partner"])
-	assert.Equal(t, "llama3", stored["model"])
+	assert.NotContains(t, stored, "model", "the retired model key must not be stored")
 	_, hasKey := stored["api_key_encrypted"]
 	assert.False(t, hasKey, "keyless config must not carry an api_key_encrypted field")
 }

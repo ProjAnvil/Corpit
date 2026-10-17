@@ -73,6 +73,7 @@ func setupEnv(t *testing.T) *testEnv {
 	api.Delete("/agents/:id", h.DeleteAgent)
 	api.Get("/role-templates", h.ListRoleTemplates)
 	api.Get("/skills", h.GetSkillLibrary)
+	api.Delete("/skills/:id", h.DeleteSkillLibrary)
 	api.Get("/agents/:id/skills", h.GetAgentSkills)
 	api.Post("/agents/:id/skills/:skill", h.AttachAgentSkill)
 	api.Delete("/agents/:id/skills/:skill", h.DetachAgentSkill)
@@ -626,6 +627,34 @@ func TestGetAISettings_Default(t *testing.T) {
 	assert.Equal(t, true, body["stream_output"])
 }
 
+// TestGetAISettings_LegacyDefaultAgents (DSN_47 T19): the GET response
+// carries the computed count of agents still on the corp default engine.
+func TestGetAISettings_LegacyDefaultAgents(t *testing.T) {
+	env := setupEnv(t)
+	ctx := context.Background()
+
+	// No agents → 0.
+	resp := doGet(t, env.app, "/api/v1/settings/ai")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, float64(0), readBody(t, resp)["legacy_default_agents"])
+
+	// One agent without an explicit provider + one with → 1.
+	legacy := &repository.Agent{
+		CorpID: env.eng.CorpID(), Name: "Legacy", Role: "Dev", Level: "IC",
+		Provider: "", Status: "idle",
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, legacy))
+	explicit := &repository.Agent{
+		CorpID: env.eng.CorpID(), Name: "Explicit", Role: "Dev", Level: "IC",
+		Provider: "langchain", Status: "idle",
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, explicit))
+
+	resp = doGet(t, env.app, "/api/v1/settings/ai")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, float64(1), readBody(t, resp)["legacy_default_agents"])
+}
+
 func TestUpdateAISettings_RoundTrip(t *testing.T) {
 	env := setupEnv(t)
 
@@ -790,107 +819,72 @@ func TestCreateAgent_MaxCountEnforced(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, resp.StatusCode)
 }
 
-func TestUpdateAgentSettings_ExternalSkills(t *testing.T) {
+// TestUpdateAgentSettings_ExternalSkillsRejected (DSN_47 T30, AC-6) verifies
+// that PUT /agents/:id/settings rejects the deprecated external_skills field
+// with 400 + "deprecated" instead of silently writing it. Skill binding now
+// goes exclusively through the assembly center (POST /agents/:id/skills/:skill).
+func TestUpdateAgentSettings_ExternalSkillsRejected(t *testing.T) {
 	env := setupEnv(t)
-	ctx := context.Background()
 	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
-	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+	require.NoError(t, env.eng.OrgManager.CreateDept(context.Background(), dept))
 
 	body := `{"name":"SkillAgent","role":"Dev","level":"IC","dept_id":"` + dept.ID + `","provider":"claude","model":"claude-sonnet-4-20250514"}`
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/agents", body)
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
-	created := readBody(t, resp)
-	agentID := created["id"].(string)
+	agentID := readBody(t, resp)["id"].(string)
 
-	// Update external skills
 	updateBody := `{"external_skills":["skill-a","skill-b"]}`
 	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+agentID+"/settings", updateBody)
-	assert.Equal(t, http.StatusOK, resp2.StatusCode)
-	updated := readBody(t, resp2)
-	skills := updated["external_skills"].([]any)
-	assert.Len(t, skills, 2)
-	assert.Equal(t, "skill-a", skills[0])
-	assert.Equal(t, "skill-b", skills[1])
+	assert.Equal(t, http.StatusBadRequest, resp2.StatusCode)
+	defer resp2.Body.Close()
+	b, err := io.ReadAll(resp2.Body)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "deprecated")
 
-	// Verify skills are persisted
+	// The rejected PUT must not have written anything: the stored config keeps
+	// its original (empty) external_skills.
 	resp3 := doGet(t, env.app, "/api/v1/agents/"+agentID+"/settings")
-	assert.Equal(t, http.StatusOK, resp3.StatusCode)
+	require.Equal(t, http.StatusOK, resp3.StatusCode)
 	fetched := readBody(t, resp3)
-	fetchedSkills := fetched["external_skills"].([]any)
-	assert.Len(t, fetchedSkills, 2)
+	assert.Empty(t, fetched["external_skills"])
 }
 
-// TestUpdateAgentSettings_ReauthorizesSkillsLive verifies that after PUT
-// /agents/:id/settings updates external_skills, the agent's agent_skills grants
-// are rebuilt IMMEDIATELY (no corp restart): newly bound external skills get a
-// system grant, unbound ones lose their system grant, manual grants
-// (granted_by=agentID) survive, and a second agent's grants are untouched.
-func TestUpdateAgentSettings_ReauthorizesSkillsLive(t *testing.T) {
+// TestUpdateAgentSettings_PreservesSystemGrants (DSN_47 T30, audit m-5)
+// verifies that PUT /agents/:id/settings with unrelated fields no longer
+// rebuilds skill grants: a pre-existing system grant row survives the update
+// untouched. Previously every save called ReauthorizeAgentSkills, which
+// deleted + rebuilt system grants from the (now read-only) external_skills
+// config — clearing grants that were never being edited.
+func TestUpdateAgentSettings_PreservesSystemGrants(t *testing.T) {
 	env := setupEnv(t)
 	ctx := context.Background()
 	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
 	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
 
-	// Seed skills in the registry (the test env has no real ~/.claude/skills
-	// scanner output, so the skills table would otherwise be empty for these
-	// names and grantSourceSkill would log "not found" instead of granting).
 	repo := repository.NewSkillRegistryRepo(env.db)
-	extA := &repository.Skill{CorpID: env.eng.CorpID(), Name: "ra-ext-a", Source: "claude", Enabled: true}
-	extB := &repository.Skill{CorpID: env.eng.CorpID(), Name: "ra-ext-b", Source: "claude", Enabled: true}
-	manualSkill := &repository.Skill{CorpID: env.eng.CorpID(), Name: "ra-manual", Source: "claude", Enabled: true}
-	require.NoError(t, repo.UpsertSkill(ctx, extA))
-	require.NoError(t, repo.UpsertSkill(ctx, extB))
-	require.NoError(t, repo.UpsertSkill(ctx, manualSkill))
+	skill := &repository.Skill{CorpID: env.eng.CorpID(), Name: "keep-grant", Source: "claude", Enabled: true}
+	require.NoError(t, repo.UpsertSkill(ctx, skill))
 
-	createAgentBody := `{"name":"ReauthAgent","role":"Dev","level":"IC","dept_id":"` + dept.ID + `","provider":"claude","model":"claude-sonnet-4-20250514"}`
-	resp := doPost(t, env.app, http.MethodPost, "/api/v1/agents", createAgentBody)
+	body := `{"name":"GrantAgent","role":"Dev","level":"IC","dept_id":"` + dept.ID + `","provider":"claude","model":"claude-sonnet-4-20250514"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/agents", body)
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
-	targetID := readBody(t, resp)["id"].(string)
+	agentID := readBody(t, resp)["id"].(string)
 
-	// A control agent whose grants must not change when the target is updated.
-	createOtherBody := `{"name":"ControlAgent","role":"Dev","level":"IC","dept_id":"` + dept.ID + `","provider":"claude","model":"claude-sonnet-4-20250514"}`
-	respOther := doPost(t, env.app, http.MethodPost, "/api/v1/agents", createOtherBody)
-	require.Equal(t, http.StatusCreated, respOther.StatusCode)
-	controlID := readBody(t, respOther)["id"].(string)
-	// Give the control agent a system grant for ext-a; the target's reauthorize
-	// must NOT clear it.
-	require.NoError(t, repo.GrantAgentSkill(ctx, controlID, extA.ID, "system"))
+	// Seed a system grant; the unrelated PUT below must leave it as-is.
+	require.NoError(t, repo.GrantAgentSkill(ctx, agentID, skill.ID, "system"))
 
-	isGranted := func(skillName string) bool {
-		t.Helper()
-		ok, err := env.eng.SkillRegistry.IsGranted(ctx, targetID, skillName)
-		require.NoError(t, err)
-		return ok
-	}
-
-	// 1. Bind ext-a. After the PUT it must be granted immediately.
-	put := `{"external_skills":["ra-ext-a"]}`
-	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+targetID+"/settings", put)
+	updateBody := `{"max_turns":7}`
+	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+agentID+"/settings", updateBody)
 	require.Equal(t, http.StatusOK, resp2.StatusCode)
-	assert.True(t, isGranted("ra-ext-a"),
-		"newly bound external skill must be granted immediately after settings update")
 
-	// 2. Seed a manual grant that must survive the next reauthorize.
-	require.NoError(t, repo.GrantAgentSkill(ctx, targetID, manualSkill.ID, targetID))
-	assert.True(t, isGranted("ra-manual"))
-
-	// 3. Swap config: drop ext-a, bind ext-b. Stale system grant for ext-a must
-	// be cleared; ext-b must be granted; manual grant must survive.
-	put2 := `{"external_skills":["ra-ext-b"]}`
-	resp3 := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+targetID+"/settings", put2)
-	require.Equal(t, http.StatusOK, resp3.StatusCode)
-	assert.True(t, isGranted("ra-ext-b"),
-		"newly bound external skill must be granted after swap")
-	assert.False(t, isGranted("ra-ext-a"),
-		"unbound external skill's system grant must be cleared after swap")
-	assert.True(t, isGranted("ra-manual"),
-		"manual grant (granted_by=agentID) must survive reauthorize")
-
-	// 4. Control agent's grants must be untouched by the target's update.
-	controlGranted, err := env.eng.SkillRegistry.IsGranted(ctx, controlID, "ra-ext-a")
+	granted, err := env.eng.SkillRegistry.IsGranted(ctx, agentID, "keep-grant")
 	require.NoError(t, err)
-	assert.True(t, controlGranted,
-		"other agent's system grant must not be cleared by per-agent reauthorize")
+	assert.True(t, granted, "pre-existing system grant must survive an unrelated settings update")
+
+	row, err := repo.GetAgentSkillRow(ctx, agentID, skill.ID)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	assert.Equal(t, "system", row.GrantedBy, "system grant row must not be rebuilt or cleared")
 }
 
 // TestUpdateAgentSettings_PermissionMode_PersistsToDB verifies the full
@@ -1221,7 +1215,8 @@ func TestCreateProvider_And_ListProviders(t *testing.T) {
 	assert.Equal(t, "my-ollama", created["name"])
 	assert.Equal(t, "langchain", created["type"])
 	assert.Equal(t, "ollama", created["partner"])
-	assert.Equal(t, "llama3", created["model"])
+	// DSN_47 §9.2: the model field is retired — accepted but dropped.
+	assert.NotContains(t, created, "model")
 	assert.Equal(t, "http://my-remote:11434", created["base_url"])
 
 	// List should return one more than initial
@@ -1284,7 +1279,8 @@ func TestUpdateProvider_BaseURL(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp2.StatusCode)
 	updated := readBody(t, resp2)
 	assert.Equal(t, "http://new-host:11434", updated["base_url"])
-	assert.Equal(t, "qwen2", updated["model"])
+	// DSN_47 §9.2: model in the update payload is a no-op.
+	assert.NotContains(t, updated, "model")
 }
 
 func TestDeleteProvider(t *testing.T) {

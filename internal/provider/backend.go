@@ -44,7 +44,7 @@ func ListBackends() []BackendInfo {
 			DisplayName: "LangChain",
 			Description: "Runs agents through the in-process langchain-golang engine against a configurable partner API.",
 			RequiresCLI: false,
-			Partners:    []string{PartnerAnthropic, PartnerOpenAI, PartnerOllama},
+			Partners:    []string{PartnerAnthropic, PartnerOpenAI, PartnerOllama, PartnerGemini},
 		},
 	}
 }
@@ -79,11 +79,29 @@ func IsValidBackend(s string) bool {
 }
 
 // IsValidPartner reports whether s is a supported langchain partner ID.
+// DSN_47 §9.5: gemini is a first-class partner alongside the original three.
 func IsValidPartner(s string) bool {
 	switch s {
-	case PartnerAnthropic, PartnerOpenAI, PartnerOllama:
+	case PartnerAnthropic, PartnerOpenAI, PartnerOllama, PartnerGemini:
 		return true
 	default:
 		return false
 	}
+}
+
+// DefaultModels maps a langchain partner to the fallback model used when
+// neither the agent nor its role template pins one (DSN_47 §5.2). This is the
+// single source of truth for default model IDs — seed data, ping fallbacks
+// and frontend hints must all derive from it.
+var DefaultModels = map[string]string{
+	PartnerAnthropic: "claude-sonnet-4-5",
+	PartnerOpenAI:    "gpt-4o",
+	PartnerGemini:    "gemini-2.5-flash",
+	PartnerOllama:    "llama3",
+}
+
+// DefaultModelFor returns the default model for a langchain partner, or ""
+// when the partner is unknown.
+func DefaultModelFor(partner string) string {
+	return DefaultModels[partner]
 }

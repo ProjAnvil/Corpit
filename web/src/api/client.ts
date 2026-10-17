@@ -109,6 +109,8 @@ export function createAgent(data: {
   model: string
   /** langchain-only: which partner backend this agent uses */
   partner?: string
+  /** DSN_47 §9.2: credential profile, resolved by exact provider-config name at boot */
+  provider_profile?: string
   persona?: string
   temperament?: string
   tool_mode?: string
@@ -123,6 +125,20 @@ export function createAgent(data: {
 export function deleteAgent(id: string): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(`/agents/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+  })
+}
+
+/**
+ * DSN_47 T20: PATCH /agents/:id — pointer semantics per field. Absent keys
+ * are unchanged; dept_id "" explicitly unbinds the department.
+ */
+export function updateAgentBasic(
+  id: string,
+  data: { role?: string; level?: string; dept_id?: string },
+): Promise<Agent> {
+  return request<Agent>(`/agents/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
   })
 }
 
@@ -340,6 +356,12 @@ export function detachAgentSkill(id: string, skill: string): Promise<{ skills: A
   )
 }
 
+/** Delete a skill from the library (DSN_47). Bundled skills are rejected
+ *  server-side with 400; grants and role defaults cascade. */
+export function deleteSkill(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/skills/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
 // --- MCP services (DSN_40) ---
 
 export function listMcpServices(): Promise<{ services: McpService[] }> {
@@ -408,7 +430,6 @@ export function createProvider(data: {
   name: string
   type: string
   api_key?: string
-  model?: string
   base_url?: string
   /** langchain-only: which partner backend this config corresponds to */
   partner?: string
@@ -426,7 +447,6 @@ export function updateProvider(
   id: string,
   data: {
     api_key?: string
-    model?: string
     base_url?: string
     /** openai partner only: "responses" | "chat_completions"; "" = clear back to auto */
     api_style?: string

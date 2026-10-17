@@ -16,6 +16,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   attach: [name: string]
+  delete: [skill: SkillLibraryItem]
   'drag-start': [name: string]
   'drag-end': []
   'scan-request': []
@@ -112,6 +113,7 @@ const isPending = (name: string) => props.pendingNames.includes(name)
             :pending="isPending(sk.name)"
             :dragging="draggingName === sk.name"
             @attach="emit('attach', $event)"
+            @delete="emit('delete', $event)"
             @drag-start="emit('drag-start', $event)"
             @drag-end="emit('drag-end')"
           />

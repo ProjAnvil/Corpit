@@ -313,6 +313,41 @@ func TestSchedulerConfigRepo_StreamOutput(t *testing.T) {
 	})
 }
 
+func TestSchedulerConfigRepo_SkillScanSource(t *testing.T) {
+	db := setupTestDB(t)
+	corpRepo := repository.NewCorpRepo(db.DB)
+	scRepo := repository.NewSchedulerConfigRepo(db.DB)
+	ctx := context.Background()
+
+	corp := &repository.Corp{Name: "SCS", Mission: "M", Config: "{}"}
+	require.NoError(t, corpRepo.Create(ctx, corp))
+
+	t.Run("GetSkillScanSource defaults to empty when no row exists", func(t *testing.T) {
+		v, err := scRepo.GetSkillScanSource(ctx, corp.ID)
+		require.NoError(t, err)
+		assert.Empty(t, v)
+	})
+	t.Run("UpdateSkillScanSource creates row when none exists", func(t *testing.T) {
+		require.NoError(t, scRepo.UpdateSkillScanSource(ctx, corp.ID, "/tmp/skills-a"))
+		v, err := scRepo.GetSkillScanSource(ctx, corp.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "/tmp/skills-a", v)
+	})
+	t.Run("UpdateSkillScanSource updates existing row", func(t *testing.T) {
+		require.NoError(t, scRepo.UpdateSkillScanSource(ctx, corp.ID, "/tmp/skills-b"))
+		v, err := scRepo.GetSkillScanSource(ctx, corp.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "/tmp/skills-b", v)
+	})
+	t.Run("does not clobber other corps", func(t *testing.T) {
+		corp2 := &repository.Corp{Name: "SCS2", Mission: "M", Config: "{}"}
+		require.NoError(t, corpRepo.Create(ctx, corp2))
+		v, err := scRepo.GetSkillScanSource(ctx, corp2.ID)
+		require.NoError(t, err)
+		assert.Empty(t, v)
+	})
+}
+
 func TestNewID(t *testing.T) {
 	id1 := repository.NewID()
 	id2 := repository.NewID()

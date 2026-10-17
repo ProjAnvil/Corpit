@@ -390,6 +390,11 @@ type createAgentReq struct {
 	// agent's config JSON under the "partner" key so that bootAgent can select
 	// the matching partner config. Aligned with agentSettingsDTO.
 	Partner              *string  `json:"partner,omitempty"`
+	// ProviderProfile (DSN_47 §9.2): langchain credential profile, stored in
+	// the agent's config JSON under "provider_profile" and resolved by exact
+	// provider-config name at boot. Existence is not validated on create —
+	// boot fails fast on a missing/disabled profile.
+	ProviderProfile      *string  `json:"provider_profile,omitempty"`
 	Persona              string   `json:"persona"`
 	Temperament          string   `json:"temperament"`
 	ToolMode             string   `json:"tool_mode"`
@@ -432,6 +437,7 @@ func (h *Handler) CreateAgent(c fiber.Ctx) error {
 		Provider:             req.Provider,
 		Model:                req.Model,
 		Partner:              req.Partner,
+		ProviderProfile:      req.ProviderProfile,
 		Persona:              req.Persona,
 		Temperament:          req.Temperament,
 		ToolMode:             req.ToolMode,
@@ -511,10 +517,14 @@ func (h *Handler) ListRoleTemplates(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"templates": out})
 }
 
+// updateAgentReq patches mutable agent fields. Pointer semantics (DSN_47
+// T20, audit fix M-3): nil = leave unchanged; "" = explicit clear (dept
+// unbind; a cleared role/level is not meaningful and is treated as absent);
+// non-empty = update.
 type updateAgentReq struct {
-	Role   string `json:"role,omitempty"`
-	Level  string `json:"level,omitempty"`
-	DeptID string `json:"dept_id,omitempty"`
+	Role   *string `json:"role,omitempty"`
+	Level  *string `json:"level,omitempty"`
+	DeptID *string `json:"dept_id,omitempty"`
 }
 
 // UpdateAgent patches mutable agent fields (role, level, dept reassignment).
@@ -527,14 +537,49 @@ func (h *Handler) UpdateAgent(c fiber.Ctx) error {
 	ctx := c.Context()
 	id := c.Params("id")
 
-	if req.Level != "" && h.eng.OrgManager != nil {
-		if err := h.eng.OrgManager.PromoteAgent(ctx, id, agent.OrgLevel(req.Level), req.Role); err != nil {
-			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	// Role/level funnel through PromoteAgent (keeps its event semantics). A
+	// role-only change back-fills the agent's current level so it is no
+	// longer a silent no-op; an empty role string is ignored by PromoteAgent
+	// itself (role cannot be cleared).
+	if req.Role != nil || req.Level != nil {
+		if h.eng.OrgManager != nil {
+			level := ""
+			if req.Level != nil {
+				level = strings.TrimSpace(*req.Level)
+			} else {
+				cur, err := h.eng.OrgManager.GetAgent(ctx, id)
+				if err != nil {
+					return fiber.NewError(fiber.StatusNotFound, "agent not found")
+				}
+				level = cur.Level
+			}
+			role := ""
+			if req.Role != nil {
+				role = strings.TrimSpace(*req.Role)
+			}
+			if err := h.eng.OrgManager.PromoteAgent(ctx, id, agent.OrgLevel(level), role); err != nil {
+				return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+			}
 		}
 	}
-	if req.DeptID != "" && h.eng.OrgManager != nil {
-		if err := h.eng.OrgManager.ReassignAgent(ctx, id, req.DeptID, ""); err != nil {
-			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	// Dept: non-empty reassigns; an explicit "" unbinds. ReassignAgent has
+	// no unbind path (it skips empty dept IDs), so the clear is done here
+	// via a direct read-modify-write of the agent row.
+	if req.DeptID != nil && h.eng.OrgManager != nil {
+		deptID := strings.TrimSpace(*req.DeptID)
+		if deptID != "" {
+			if err := h.eng.OrgManager.ReassignAgent(ctx, id, deptID, ""); err != nil {
+				return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+			}
+		} else {
+			a, err := h.eng.OrgManager.GetAgent(ctx, id)
+			if err != nil {
+				return fiber.NewError(fiber.StatusNotFound, "agent not found")
+			}
+			a.DeptID = ""
+			if err := h.eng.OrgManager.UpdateAgent(ctx, a); err != nil {
+				return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+			}
 		}
 	}
 
@@ -1434,6 +1479,7 @@ type agentSettingsDTO struct {
 	Provider             string         `json:"provider"`
 	Model                string         `json:"model"`
 	Partner              string         `json:"partner,omitempty"`
+	ProviderProfile      string         `json:"provider_profile,omitempty"`
 	ExternalSkills       []string       `json:"external_skills"`
 	ToolMode             string         `json:"tool_mode"`
 	DisabledBuiltinTools []string       `json:"disabled_builtin_tools"`
@@ -1487,6 +1533,7 @@ func (h *Handler) GetAgentSettings(c fiber.Ctx) error {
 		Provider:             a.Provider,
 		Model:                a.Model,
 		Partner:              cfg.Partner,
+		ProviderProfile:      cfg.ProviderProfile,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
 		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
@@ -1513,6 +1560,7 @@ type agentConfigJSON struct {
 	MCPServices          []string `json:"mcp_services,omitempty"`
 	AllowAllMCP          *bool    `json:"allow_all_mcp,omitempty"`
 	Partner              string   `json:"partner,omitempty"`
+	ProviderProfile      string   `json:"provider_profile,omitempty"`
 	// Round-trip preservation (DSN_47 §3.2 MAJOR-2): these keys already live
 	// in agents.config but were previously absent here, so UpdateAgentSettings
 	// silently dropped them on save.
@@ -1535,8 +1583,15 @@ type updateAgentSettingsReq struct {
 	AllowedTools         *[]string       `json:"allowed_tools,omitempty"`
 	MaxTurns             *int            `json:"max_turns,omitempty"`
 	Provider             string          `json:"provider,omitempty"`
-	Model                string          `json:"model,omitempty"`
+	// Model (DSN_47 T17): nil = leave unchanged; "" clears the stored model
+	// so the agent falls back to the provider default; non-empty updates it.
+	Model                *string         `json:"model,omitempty"`
 	Partner              *string         `json:"partner,omitempty"`
+	// ProviderProfile (DSN_47 §9.2): nil = leave unchanged; "" clears it so
+	// boot falls back to legacy type+partner credential resolution; a
+	// non-empty value must reference an existing *enabled* provider config
+	// and is resolved by exact name at boot.
+	ProviderProfile *string `json:"provider_profile,omitempty"`
 	ExternalSkills       *[]string       `json:"external_skills,omitempty"`
 	ToolMode             *string         `json:"tool_mode,omitempty"`
 	DisabledBuiltinTools *[]string       `json:"disabled_builtin_tools,omitempty"`
@@ -1580,7 +1635,11 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		cfg.MaxTurns = *req.MaxTurns
 	}
 	if req.ExternalSkills != nil {
-		cfg.ExternalSkills = *req.ExternalSkills
+		// DSN_47 §5.3.4 (AC-6): the field is deprecated; binding now goes
+		// exclusively through the assembly center. Stored values are still
+		// echoed back by GET/PUT responses for legacy display.
+		return fiber.NewError(fiber.StatusBadRequest,
+			"external_skills is deprecated; use POST /agents/:id/skills/:skill (assembly center)")
 	}
 	if req.MCPServices != nil {
 		cfg.MCPServices = *req.MCPServices
@@ -1626,6 +1685,29 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		}
 		cfg.Partner = partner
 	}
+	if req.ProviderProfile != nil {
+		// DSN_47 §9.2: profiles resolve by exact provider-config name and
+		// must be enabled. No silent fallback — a typo is a 400 here and a
+		// boot error for pre-existing rows (AC-11).
+		profile := strings.TrimSpace(*req.ProviderProfile)
+		if profile != "" {
+			configs, err := h.eng.ProviderRegistry.ListConfigs(ctx)
+			if err != nil {
+				return fiber.NewError(fiber.StatusInternalServerError, "list provider configs: "+err.Error())
+			}
+			found := false
+			for _, pc := range configs {
+				if pc.Name == profile && pc.Enabled {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fiber.NewError(fiber.StatusBadRequest, "provider_profile not found or disabled: "+profile)
+			}
+		}
+		cfg.ProviderProfile = profile
+	}
 	if req.ModelParams != nil {
 		if req.ModelParams.Temperature != nil {
 			t := *req.ModelParams.Temperature
@@ -1654,22 +1736,18 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 	if req.Provider != "" {
 		a.Provider = req.Provider
 	}
-	if req.Model != "" {
-		a.Model = req.Model
+	if req.Model != nil {
+		a.Model = strings.TrimSpace(*req.Model)
 	}
 
 	if err := h.eng.OrgManager.UpdateAgent(ctx, a); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 
-	// Re-authorize this agent's skill grants so that external_skills binding
-	// (and workspace skill changes) take effect immediately without a corp
-	// restart. Failures are logged and degrade to the next startup
-	// syncSkillRegistry — the config is already persisted above, so an
-	// authorization failure must NOT block the response.
-	if err := h.eng.ReauthorizeAgentSkills(ctx, a.ID); err != nil {
-		h.logger.Warn("reauthorize agent skills failed", "agent", a.ID, "error", err)
-	}
+	// DSN_47 §5.3.4 (T30): ReauthorizeAgentSkills is no longer called here.
+	// external_skills is frozen (read-only echo above), so a save must not
+	// rebuild system grants — pre-existing grants are preserved untouched.
+	// Re-authorization still happens on corp restart via syncSkillRegistry.
 
 	// Reboot agent runtime so that all config changes (skills, personality,
 	// tools, model, etc.) take effect for subsequent conversations.
@@ -1685,6 +1763,7 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		Provider:             a.Provider,
 		Model:                a.Model,
 		Partner:              cfg.Partner,
+		ProviderProfile:      cfg.ProviderProfile,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
 		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
@@ -1720,9 +1799,15 @@ func (h *Handler) ScanExternalSkills(c fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusInternalServerError, "skill scanner not initialized")
 	}
 
-	// If a custom path is provided, update the claude source.
+	// If a custom path is provided, update the claude source and persist it
+	// (DSN_47 §9.4, T32) so it survives restarts — StartWithCorpID re-injects
+	// it into the scanner on boot. corpID comes from the engine, not the
+	// request.
 	if req.Path != "" {
 		scanner.SetSource(config.SourceClaude, req.Path)
+		if err := h.eng.PersistSkillScanSource(c.Context(), req.Path); err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, "persist skill scan source: "+err.Error())
+		}
 	}
 
 	skills, err := scanner.ScanAll()
@@ -1769,6 +1854,7 @@ func (h *Handler) ListExternalSkills(c fiber.Ctx) error {
 // ---------------------------------------------------------------------------
 
 type skillLibraryItemDTO struct {
+	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Source      string `json:"source"`
@@ -1810,6 +1896,7 @@ func (h *Handler) GetSkillLibrary(c fiber.Ctx) error {
 	out := make([]skillLibraryItemDTO, 0, len(list))
 	for _, s := range list {
 		out = append(out, skillLibraryItemDTO{
+			ID:          s.ID,
 			Name:        s.Name,
 			Description: s.Description,
 			Source:      s.Source,
@@ -1817,6 +1904,26 @@ func (h *Handler) GetSkillLibrary(c fiber.Ctx) error {
 		})
 	}
 	return c.JSON(fiber.Map{"skills": out})
+}
+
+// DeleteSkillLibrary deletes a skill from the library (DSN_47: user request
+// via the skills page). Unknown ids yield 404; bundled skills yield 400 —
+// they ship with the binary and the next Sync would re-upsert them.
+func (h *Handler) DeleteSkillLibrary(c fiber.Ctx) error {
+	if h.eng.SkillRegistry == nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "skill registry not initialized")
+	}
+	id := c.Params("id")
+	switch err := h.eng.SkillRegistry.DeleteSkill(c.Context(), id); {
+	case err == nil:
+	case errors.Is(err, engine.ErrSkillNotFound):
+		return fiber.NewError(fiber.StatusNotFound, "skill not found")
+	case errors.Is(err, engine.ErrSkillBundled):
+		return fiber.NewError(fiber.StatusBadRequest, "bundled skills are managed by the binary")
+	default:
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(fiber.Map{"ok": true})
 }
 
 // GetAgentSkills returns the agent's attached skills with pinned/origin.
@@ -1929,9 +2036,13 @@ func (h *Handler) UpdateAISettings(c fiber.Ctx) error {
 			fmt.Sprintf("agent_backend must be one of: %s", strings.Join(ids, ", ")))
 	}
 	if req.LangChainPartner != "" && !provider.IsValidPartner(req.LangChainPartner) {
+		// Derived from ListBackends so the message cannot drift from the enum.
+		var partners []string
+		for _, b := range provider.ListBackends() {
+			partners = append(partners, b.Partners...)
+		}
 		return fiber.NewError(fiber.StatusBadRequest,
-			fmt.Sprintf("langchain_partner must be one of: %s, %s, %s",
-				provider.PartnerAnthropic, provider.PartnerOpenAI, provider.PartnerOllama))
+			fmt.Sprintf("langchain_partner must be one of: %s", strings.Join(partners, ", ")))
 	}
 	if err := h.eng.UpdateAISettings(c.Context(), req); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())

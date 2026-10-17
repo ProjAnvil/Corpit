@@ -41,7 +41,6 @@ const form = reactive({
   name: '',
   type: '',
   api_key: '',
-  model: '',
   base_url: '',
   partner: '',
   // DSN_47: openai partner only. '' = auto (per BaseURL), 'responses' |
@@ -121,7 +120,6 @@ function openAdd() {
   form.name = ''
   form.type = availableTypes.value[0] ?? ''
   form.api_key = ''
-  form.model = ''
   form.base_url = ''
   form.partner = ''
   form.apiStyle = ''
@@ -136,7 +134,6 @@ function openEdit(p: ProviderConfig) {
   form.name = p.name
   form.type = p.type
   form.api_key = ''
-  form.model = p.model ?? ''
   form.base_url = p.base_url ?? ''
   form.partner = p.partner ?? ''
   form.apiStyle = p.api_style ?? ''
@@ -163,7 +160,6 @@ async function save() {
     if (editingId.value) {
       await updateProvider(editingId.value, {
         api_key: form.api_key || undefined,
-        model: form.model || undefined,
         base_url: form.base_url || undefined,
         // Bare pass on purpose: '' must reach the backend so it clears the
         // api_style key back to "auto" (undefined would drop the key and
@@ -176,7 +172,6 @@ async function save() {
         name: form.name,
         type: form.type,
         api_key: form.api_key || undefined,
-        model: form.model || undefined,
         base_url: form.base_url || undefined,
         // Only send partner for langchain; backend stores it in the config JSON.
         partner: form.type === 'langchain' ? form.partner : undefined,
@@ -249,10 +244,9 @@ async function doDialogPingTest() {
   dialogPingResult.value = null
   try {
     dialogPingResult.value = await pingTestProvider({
-      type: form.type,
-      api_key: form.api_key || undefined,
-      model: form.model || undefined,
-      base_url: form.base_url || undefined,
+    type: form.type,
+    api_key: form.api_key || undefined,
+    base_url: form.base_url || undefined,
       partner: form.type === 'langchain' ? form.partner : undefined,
       // Test with the selected style, or the dialog can claim "connection
       // failed" for a style the user just picked while save() succeeds.
@@ -352,7 +346,6 @@ watch(
               <div class="text-xs text-base-content/40 mt-0.5">
                 {{ typeLabel(p.type) }}
                 <span v-if="p.partner" class="badge badge-xs badge-outline ml-1">partner: {{ p.partner }}</span>
-                <span v-if="p.model" class="font-mono ml-1">· {{ p.model }}</span>
                 <span v-if="p.base_url" class="font-mono ml-1">· {{ p.base_url }}</span>
               </div>
             </div>
@@ -485,16 +478,6 @@ watch(
             <div class="label-text-alt text-xs text-base-content/50">
               默认时：设置了 BaseURL 走 Chat Completions，官方端点走 Responses API。
             </div>
-          </label>
-
-          <label class="form-control w-full">
-            <div class="label"><span class="label-text">模型</span></div>
-            <input
-              v-model="form.model"
-              type="text"
-              class="input input-bordered w-full input-sm font-mono"
-              placeholder="默认模型，可选"
-            />
           </label>
 
           <label class="flex items-center gap-2 cursor-pointer">

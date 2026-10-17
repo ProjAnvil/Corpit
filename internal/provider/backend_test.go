@@ -20,7 +20,7 @@ func TestListBackends(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "LangChain", lc.DisplayName)
 	assert.False(t, lc.RequiresCLI)
-	assert.Equal(t, []string{PartnerAnthropic, PartnerOpenAI, PartnerOllama}, lc.Partners)
+	assert.Equal(t, []string{PartnerAnthropic, PartnerOpenAI, PartnerOllama, PartnerGemini}, lc.Partners)
 }
 
 func TestMapBackendToProvider(t *testing.T) {
@@ -73,7 +73,18 @@ func TestIsValidPartner(t *testing.T) {
 	assert.True(t, IsValidPartner("anthropic"))
 	assert.True(t, IsValidPartner("openai"))
 	assert.True(t, IsValidPartner("ollama"))
-	assert.False(t, IsValidPartner("gemini"))
+	assert.True(t, IsValidPartner("gemini")) // DSN_47 §9.5 (task 18): gemini is a first-class partner
 	assert.False(t, IsValidPartner(""))
 	assert.False(t, IsValidPartner("bogus"))
+}
+
+// TestListBackendsIncludesGeminiPartner guards DSN_47 §9.5: the langchain
+// backend advertises all four partners so UI dropdowns and validation errors
+// cannot drift from the registry.
+func TestListBackendsIncludesGeminiPartner(t *testing.T) {
+	backends := ListBackends()
+	require.Len(t, backends, 1)
+	assert.ElementsMatch(t,
+		[]string{PartnerAnthropic, PartnerOpenAI, PartnerOllama, PartnerGemini},
+		backends[0].Partners)
 }

@@ -56,6 +56,11 @@ type HireRequest struct {
 	// the matching partner config. Pointer so nil (unset) is distinguishable
 	// from an empty string.
 	Partner              *string
+	// ProviderProfile (DSN_47 §9.2) is stored in the agent's config JSON
+	// under "provider_profile" so bootAgent resolves credentials by exact
+	// provider-config name. Pointer so nil (unset) is distinguishable from
+	// an empty string. Existence is not validated here — boot fails fast.
+	ProviderProfile      *string
 	ReportsTo            string // Agent ID
 	Persona              string
 	Temperament          string
@@ -102,15 +107,33 @@ func (m *OrgManager) HireAgent(ctx context.Context, req HireRequest) (*repositor
 	if req.Partner != nil {
 		partner := strings.TrimSpace(*req.Partner)
 		if partner != "" {
-			switch partner {
-			case "anthropic", "openai", "ollama":
-			default:
-				return nil, fmt.Errorf("create agent: partner must be one of: anthropic, openai, ollama")
-			}
+		switch partner {
+		case "anthropic", "openai", "ollama", "gemini":
+		default:
+			return nil, fmt.Errorf("create agent: partner must be one of: anthropic, openai, ollama, gemini")
+		}
 		}
 		var raw map[string]any
 		if json.Unmarshal(cfgJSON, &raw) == nil {
 			raw["partner"] = partner
+			cfgJSON, _ = json.Marshal(raw)
+		}
+	}
+
+	// provider_profile (DSN_47 §9.2) is likewise spliced into the config JSON.
+	// The create path is deliberately lenient — no existence check here; boot
+	// resolves it by exact name and fails fast on a missing/disabled profile
+	// (AC-11), which surfaces a clear error instead of silently booting with
+	// env credentials.
+	if req.ProviderProfile != nil {
+		profile := strings.TrimSpace(*req.ProviderProfile)
+		var raw map[string]any
+		if json.Unmarshal(cfgJSON, &raw) == nil {
+			if profile != "" {
+				raw["provider_profile"] = profile
+			} else {
+				delete(raw, "provider_profile")
+			}
 			cfgJSON, _ = json.Marshal(raw)
 		}
 	}

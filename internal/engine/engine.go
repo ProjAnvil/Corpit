@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -419,6 +420,13 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.TaskManager = NewTaskManager(e.taskRepo, e.artifactRepo, e.ChatRoomManager, e.EventBus, e.corpID)
 	e.AuditLogger = NewAuditLogger(e.auditLogRepo, e.corpID, e.EventBus)
 
+	// DSN_47 §9.4 (T32): restore the persisted external skill scan source so
+	// a custom scan path survives restarts. An empty stored value keeps the
+	// default ~/.claude/skills source.
+	if src := e.SkillScanSource(ctx); src != "" && e.ExternalSkillScanner != nil {
+		e.ExternalSkillScanner.SetSource(config.SourceClaude, src)
+	}
+
 	// Wire SkillRegistry dependencies now that all managers are constructed.
 	e.SkillRegistry.SetDeps(
 		e.PermissionManager, e.OrgManager, e.AuditLogger,
@@ -822,9 +830,12 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		agentRec.Provider, agentRec.Config, corpBackend, corpPartner,
 		e.logger, agentRec.ID, agentRec.Name,
 	)
-	opts.Partner = partner
-
-	apiKey, baseURL, apiStyle, credErr := e.resolveProviderCredentials(context.Background(), providerName, partner)
+	// DSN_47 §9.2: unified credential entry. A non-empty provider_profile in
+	// the agent's config JSON resolves by exact provider-config name and
+	// overrides the partner (effectivePartner); otherwise legacy type+partner
+	// resolution applies unchanged.
+	apiKey, baseURL, apiStyle, effectivePartner, credErr := e.resolveAgentCredentials(
+		context.Background(), agentRec.Config, providerName, partner)
 	if credErr != nil {
 		// Credential resolution failed (decryption error, DB error, etc.).
 		// Previously this err was swallowed by an `if err == nil` guard,
@@ -848,6 +859,10 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		return fmt.Errorf("boot agent %q: resolve provider credentials for provider=%q partner=%q: %w",
 			agentRec.Name, providerName, partner, credErr)
 	}
+	// The profile's partner (when provider_profile resolved) or the legacy
+	// partner otherwise — assigned AFTER resolution so opts.Partner always
+	// matches the row the credentials came from.
+	opts.Partner = effectivePartner
 	if apiKey != "" {
 		opts.APIKey = apiKey
 	}
@@ -1006,6 +1021,70 @@ func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, p
 		return decrypted, rowBaseURL, configData["api_style"], nil
 	}
 	return "", "", "", nil
+}
+
+// configProviderProfile extracts the "provider_profile" key from an agent's
+// config JSON (DSN_47 §5.2.2). Empty string means "not set". A malformed
+// config JSON is treated as unset — boot's later config parsing surfaces it.
+func configProviderProfile(configJSON string) string {
+	if configJSON == "" {
+		return ""
+	}
+	var cfg struct {
+		ProviderProfile string `json:"provider_profile"`
+	}
+	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.ProviderProfile)
+}
+
+// resolveAgentCredentials resolves the credentials for one agent boot. It
+// first consults the agent's config "provider_profile" key (DSN_47 §5.2.2,
+// decision 9.2): a non-empty profile resolves by exact provider-config name
+// and returns the partner stored in that profile. An empty/absent profile
+// falls back to legacy type+partner matching. A missing or disabled profile
+// is an error — no silent env-var fallback (AC-11).
+func (e *Engine) resolveAgentCredentials(ctx context.Context, configJSON, providerName, partner string) (apiKey, baseURL, apiStyle, effectivePartner string, err error) {
+	profile := configProviderProfile(configJSON)
+	if profile == "" {
+		apiKey, baseURL, apiStyle, err = e.resolveProviderCredentials(ctx, providerName, partner)
+		return apiKey, baseURL, apiStyle, partner, err
+	}
+
+	configs, err := e.ProviderRegistry.ListConfigs(ctx)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	for _, pc := range configs {
+		if pc.Name != profile || !pc.Enabled {
+			continue
+		}
+		var configData map[string]string
+		if err := json.Unmarshal([]byte(pc.Config), &configData); err != nil {
+			return "", "", "", "", fmt.Errorf("provider profile %q has invalid config JSON: %w", profile, err)
+		}
+		eff := configData["partner"]
+		encrypted := configData["api_key_encrypted"]
+		if encrypted == "" {
+			// Keyless profile (e.g. ollama or a base_url-only proxy): the
+			// base_url is still wired up, key resolution stays with env vars.
+			return "", configData["base_url"], configData["api_style"], eff, nil
+		}
+		if e.EncryptionKeyRepo == nil {
+			return "", "", "", "", fmt.Errorf("provider profile %q carries an api key but encryption is not initialized", profile)
+		}
+		encKey, err := e.EncryptionKeyRepo.Get(ctx)
+		if err != nil {
+			return "", "", "", "", err
+		}
+		decrypted, err := crypto.Decrypt(encKey.PrivateKey, encrypted)
+		if err != nil {
+			return "", "", "", "", err
+		}
+		return decrypted, configData["base_url"], configData["api_style"], eff, nil
+	}
+	return "", "", "", "", fmt.Errorf("provider profile %q not found or disabled", profile)
 }
 
 // computeDisabledBuiltins merges explicit config-level disabled tools with
@@ -2380,6 +2459,10 @@ type AISettings struct {
 	StreamOutput     bool   `json:"stream_output"`
 	AgentBackend     string `json:"agent_backend"`
 	LangChainPartner string `json:"langchain_partner"`
+	// LegacyDefaultAgents (DSN_47 T19) counts agents whose Provider is empty
+	// — members still booting on the corp-level default engine above.
+	// Computed on read; never persisted.
+	LegacyDefaultAgents int `json:"legacy_default_agents"`
 }
 
 // GetAISettings returns the corp-level AI settings.
@@ -2389,12 +2472,57 @@ func (e *Engine) GetAISettings(ctx context.Context) AISettings {
 		AgentBackend:     string(provider.BackendLangChain),
 		LangChainPartner: provider.PartnerAnthropic,
 	}
+	// Computed before the early return so both branches carry the count; the
+	// no-corp branch resolves to 0 by definition (no corp → no members).
+	s.LegacyDefaultAgents = e.countLegacyDefaultAgents(ctx)
 	if e.schedulerConfigRepo == nil || e.corpID == "" {
 		return s
 	}
 	s.StreamOutput, _ = e.schedulerConfigRepo.GetStreamOutput(ctx, e.corpID)
 	s.AgentBackend, s.LangChainPartner = e.schedulerConfigRepo.GetAgentDefaults(ctx, e.corpID)
 	return s
+}
+
+// countLegacyDefaultAgents counts agents in the current corp whose Provider
+// is empty — i.e. members that boot on the corp-level default engine instead
+// of an explicitly configured provider. A listing failure degrades to 0
+// rather than failing the settings read.
+func (e *Engine) countLegacyDefaultAgents(ctx context.Context) int {
+	if e.OrgManager == nil || e.corpID == "" {
+		return 0
+	}
+	agents, err := e.OrgManager.ListAgents(ctx)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, a := range agents {
+		if a.Provider == "" {
+			n++
+		}
+	}
+	return n
+}
+
+// SkillScanSource returns the corp's persisted external skill scan source
+// directory (DSN_47 §9.4), or "" when unset / repo not ready. Consumed by
+// StartWithCorpID to re-point the scanner after a restart.
+func (e *Engine) SkillScanSource(ctx context.Context) string {
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return ""
+	}
+	path, _ := e.schedulerConfigRepo.GetSkillScanSource(ctx, e.corpID)
+	return path
+}
+
+// PersistSkillScanSource persists the external skill scan source directory
+// for the CURRENT corp (DSN_47 §9.4). Called by the ScanExternalSkills
+// handler after SetSource; corpID comes from the engine, never the request.
+func (e *Engine) PersistSkillScanSource(ctx context.Context, path string) error {
+	if e.schedulerConfigRepo == nil || e.corpID == "" {
+		return fmt.Errorf("scheduler config repo not initialised")
+	}
+	return e.schedulerConfigRepo.UpdateSkillScanSource(ctx, e.corpID, path)
 }
 
 // UpdateAISettings persists the corp-level AI settings. Empty AgentBackend /

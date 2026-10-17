@@ -230,6 +230,8 @@ export interface AgentSettings {
   model: string
   /** langchain-only: which partner backend to use (anthropic / openai / ollama / gemini) */
   partner?: string
+  /** DSN_47 §9.2: credential profile resolved by exact provider-config name at boot */
+  provider_profile?: string
   external_skills: string[]
   tool_mode: ToolMode
   disabled_builtin_tools: string[]
@@ -257,6 +259,8 @@ export type SkillSource = 'bundled' | 'claude' | 'workspace'
 
 /** One entry of the corp-wide skill library (GET /skills). */
 export interface SkillLibraryItem {
+  /** Row id — used by DELETE /skills/:id (DSN_47). */
+  id: string
   name: string
   description: string
   source: SkillSource
@@ -425,6 +429,8 @@ export interface AISettings {
   stream_output: boolean
   agent_backend: AgentBackend
   langchain_partner: LangChainPartner
+  /** DSN_47 T19: computed count of agents whose Provider is empty (boot on the corp default engine). Absent on older payloads. */
+  legacy_default_agents?: number
 }
 
 // Provider configuration
@@ -433,7 +439,6 @@ export interface ProviderConfig {
   name: string
   type: string
   enabled: boolean
-  model?: string
   base_url?: string
   /** langchain-only: which partner this config corresponds to */
   partner?: string

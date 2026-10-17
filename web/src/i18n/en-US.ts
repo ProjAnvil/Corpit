@@ -120,6 +120,9 @@ export default {
     languageDesc: 'Choose the display language for the interface',
     interfaceLanguage: 'Interface Language',
     languageSaved: 'Your language preference is saved in the browser. Labels on supported pages will update immediately.',
+    // DSN_47 T19: corp default engine usage note
+    aiLegacyInUse: '{n} members currently use this default engine (legacy members without an explicit provider)',
+    aiLegacyNone: 'No members use this default — every member has an explicit provider configured',
   },
   chat: {
     title: 'Chat Rooms',
@@ -161,6 +164,29 @@ export default {
     speaking: 'Speaking',
     working: 'Working',
     offline: 'Offline',
+    // Model tab — Provider Profile selector (DSN_47 §9.2)
+    profileLabel: 'Provider Profile',
+    profileUnspecified: 'Unspecified (fall back by partner)',
+    profileDerivedPartner: 'Partner (derived from profile)',
+    profileMissingWarning: 'Missing credentials: profile {name} does not exist or is disabled — please re-select',
+    effectiveLine: 'Effective: profile={profile}, model={model} (source: {source})',
+    sourceMemberSettings: 'Member settings',
+    sourceRoleTemplate: 'Role template',
+    sourceEngineDefault: 'Engine default (partner SDK built-in)',
+    // DSN_47 T20: profile-tab basic info editing
+    basicEditTitle: 'Basic Info',
+    basicRoleLabel: 'Role',
+    basicLevelLabel: 'Level',
+    basicDeptLabel: 'Department',
+    basicDeptNone: 'No department',
+    basicSave: 'Save basic info',
+    basicSaved: 'Basic info saved',
+    // DSN_47 T24: read-only settings panel jump links
+    goToMemberDetail: 'Go to member details',
+    // DSN_47 T25: approval rules tab is read-only; rules are managed in the
+    // permission boundary settings
+    approvalNotice: 'Auto-approval rules recorded in Supervised mode are listed below. Rules are managed centrally in the permission boundary settings.',
+    approvalGoToSettings: 'Go to permission boundary settings',
   },
   tasks: {
     title: 'Tasks',
@@ -268,6 +294,11 @@ export default {
       disabledTooltip: 'This skill is disabled and cannot be assembled',
       dropHint: 'Drop here to assemble onto {agent}',
       detach: 'Detach',
+      deleteTooltip: 'Delete from library',
+      deleteConfirmTitle: 'Delete skill "{name}"?',
+      deleteConfirmBody: 'This removes the skill and all of its attachments from the library. If the skill files still exist in the scan source directory or an agent workspace, the next scan will re-import them.',
+      deleteConfirmAck: 'Delete',
+      deleteFailed: 'Delete failed: {reason}',
       origin: {
         builtin: 'System default',
         human: 'Manual',

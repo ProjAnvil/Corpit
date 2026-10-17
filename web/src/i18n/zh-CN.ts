@@ -121,6 +121,9 @@ export default {
     languageDesc: '选择前端界面使用的显示语言',
     interfaceLanguage: '界面语言',
     languageSaved: '当前语言偏好会保存在本机浏览器中，已接入的页面标签会立即跟随切换。',
+    // DSN_47 T19: corp default engine usage note
+    aiLegacyInUse: '当前有 {n} 个成员使用此默认引擎（未单独配置 provider 的旧成员）',
+    aiLegacyNone: '当前没有成员使用此默认——所有成员均已显式配置 provider',
   },
   chat: {
     title: '聊天室',
@@ -162,6 +165,29 @@ export default {
     speaking: '发言中',
     working: '工作中',
     offline: '离线',
+    // Model tab — Provider Profile selector (DSN_47 §9.2)
+    profileLabel: 'Provider Profile',
+    profileUnspecified: '未指定（按 partner 回退）',
+    profileDerivedPartner: 'Partner（由 profile 派生）',
+    profileMissingWarning: '凭证缺失：profile {name} 不存在或已禁用，请重新选择',
+    effectiveLine: '当前生效：profile={profile}, model={model}（来源：{source}）',
+    sourceMemberSettings: '成员设置',
+    sourceRoleTemplate: '角色模板',
+    sourceEngineDefault: '引擎默认（partner SDK 内置）',
+    // DSN_47 T20: profile-tab basic info editing
+    basicEditTitle: '基本信息',
+    basicRoleLabel: '角色',
+    basicLevelLabel: '级别',
+    basicDeptLabel: '部门',
+    basicDeptNone: '无部门',
+    basicSave: '保存基本信息',
+    basicSaved: '基本信息已保存',
+    // DSN_47 T24: read-only settings panel jump links
+    goToMemberDetail: '前往成员详情',
+    // DSN_47 T25: approval rules tab is read-only; rules are managed in the
+    // permission boundary settings
+    approvalNotice: '以下是 Supervised 模式下记录的自动审批规则。审批规则在权限边界设置中统一管理。',
+    approvalGoToSettings: '前往权限边界设置',
   },
   tasks: {
     title: '任务',
@@ -269,6 +295,11 @@ export default {
       disabledTooltip: '该技能未启用，不可装配',
       dropHint: '拖到此处装配给 {agent}',
       detach: '拆卸',
+      deleteTooltip: '从技能库删除',
+      deleteConfirmTitle: '删除技能「{name}」？',
+      deleteConfirmBody: '将从技能库移除该技能及其全部装配关系。若技能文件仍在扫描源目录或 agent 工作区中，下次扫描会重新导入。',
+      deleteConfirmAck: '删除',
+      deleteFailed: '删除失败：{reason}',
       origin: {
         builtin: '系统预置',
         human: '手动装配',

@@ -137,22 +137,20 @@ func TestHCUpdateProvider_TableDriven(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 	})
 	t.Run("update fields", func(t *testing.T) {
-		id := hcCreateProvider(t, env, `{"name":"upd-ok","type":"langchain","partner":"ollama","model":"llama3","base_url":"http://old:11434"}`)
+		id := hcCreateProvider(t, env, `{"name":"upd-ok","type":"langchain","partner":"ollama","base_url":"http://old:11434"}`)
 		resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id,
-			`{"model":"qwen2","base_url":"http://new:11434","enabled":false}`)
+			`{"base_url":"http://new:11434","enabled":false}`)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		body := readBody(t, resp)
-		assert.Equal(t, "qwen2", body["model"])
 		assert.Equal(t, "http://new:11434", body["base_url"])
 		assert.Equal(t, false, body["enabled"])
 	})
 	t.Run("clear optional fields with empty strings", func(t *testing.T) {
-		id := hcCreateProvider(t, env, `{"name":"upd-clear","type":"langchain","partner":"ollama","model":"llama3","base_url":"http://x:11434"}`)
+		id := hcCreateProvider(t, env, `{"name":"upd-clear","type":"langchain","partner":"ollama","base_url":"http://x:11434"}`)
 		resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id,
-			`{"model":"","base_url":""}`)
+			`{"base_url":""}`)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		body := readBody(t, resp)
-		assert.Empty(t, body["model"])
 		assert.Empty(t, body["base_url"])
 	})
 	t.Run("api key without encryption initialized 500", func(t *testing.T) {

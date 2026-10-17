@@ -527,6 +527,23 @@ func TestHCScanExternalSkills(t *testing.T) {
 	})
 }
 
+// TestHCScanExternalSkills_PersistsSource (DSN_47 T32, §9.4): a scan request
+// with a custom path persists it as the corp's skill_scan_source (corpID from
+// the engine, not the request) so the path survives restarts.
+func TestHCScanExternalSkills_PersistsSource(t *testing.T) {
+	env := hcSetupEnv(t)
+	skillRoot := hcWriteSkillDir(t)
+
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/skills/scan",
+		`{"path":"`+skillRoot+`"}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	scRepo := repository.NewSchedulerConfigRepo(env.db)
+	path, err := scRepo.GetSkillScanSource(context.Background(), env.eng.CorpID())
+	require.NoError(t, err)
+	assert.Equal(t, skillRoot, path)
+}
+
 func TestHCListExternalSkills(t *testing.T) {
 	env := hcSetupEnv(t)
 

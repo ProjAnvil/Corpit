@@ -1,4 +1,4 @@
-.PHONY: build build-go web test test-integration test-integration-provider test-e2e test-eval-harness lint init start stop restart status clean
+.PHONY: build build-go dev prd web test test-integration test-integration-provider test-e2e test-eval-harness lint init start stop restart status clean
 
 BINARY := corpit
 BUILD_DIR := bin
@@ -6,9 +6,19 @@ BUILD_DIR := bin
 web:
 	cd ./web && bun install && bun run build-only
 
-build: web
+# dev: binary WITH symbols and debug info (for delve/pprof line info).
+dev: web
 	go build -o $(BUILD_DIR)/$(BINARY) ./cmd/corpit
 
+# prd: release binary, symbols and DWARF stripped (-s -w), ~24MB smaller.
+prd: web
+	go build -ldflags '-s -w' -o $(BUILD_DIR)/$(BINARY) ./cmd/corpit
+
+# build: alias of dev (kept for init/start/restart and muscle memory).
+build: dev
+
+# build-go: dev build without rebuilding the web frontend (requires web/dist
+# to already exist; fails loudly via embed if missing).
 build-go:
 	go build -o $(BUILD_DIR)/$(BINARY) ./cmd/corpit
 

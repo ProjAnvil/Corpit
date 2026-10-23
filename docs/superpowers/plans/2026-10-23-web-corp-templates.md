@@ -111,12 +111,43 @@
 3. **切换失败文案误导**。公司其实已建成，文案却像没建成，用户会重复创建（后端 name 无唯一校验）。
    修法：文案改为「公司「X」已创建，但切换失败」。
 
-### 未修（记录备查）
+### 两条待办：论证与修复
 
-- 切换窗口内没有 `EngineStatusSwitching` 保护，并发请求可能打到 stopped 引擎。
-- `AgentRegistry` 缺 `Clear()`，当前 List + 逐个 Unregister 有 TOCTOU 窗口。
+后续按「先论证再动手」重做了一遍，结论比审计建议的方案更简单。
 
-两者都要在 Engine 层做更大的状态机改造，超出本次范围。
+#### 1. 切换窗口保护 —— 不需要新状态
+
+审计建议引入 `EngineStatusSwitching`。查证后发现**不需要**：`Stop()` 本来就把
+`status` 置为 stopped，切换窗口的 `Status()` 就是 stopped。所以只要让关键接口
+检查「引擎在不在跑」，切换中和用户主动暂停两种情况就一起覆盖了，比新增一个状态值更小。
+
+修法：`requireRunning()` helper，`Status() != running` 时返回 503，
+加在会启动调度器或会往 registry 塞 runtime 的接口上
+（`SendMessage` / `CreateRoom` / `RetryAgent` / `CancelRoom` / `CreateAgent`）。
+只读接口不加——暂停时浏览房间不该报错。
+
+审计复核时发现一处真实漏洞：**`status.Store(Stopped)` 原本在 `Stop()` 的末尾**，
+而 `Stop()` 里先跑 `schedReg.StopAll()` 再关 provider。那段窗口里 `Status()` 仍是
+running，请求会通过检查并在 `StopAll` 之后注册出一个孤儿调度器。
+修法是把置位移到 `Stop()` 的第一条语句（全仓库没有用 `Status()` 做流程控制，安全）。
+
+#### 2. `AgentRegistry.Clear()`
+
+新增 `Clear() int`，一次写锁内换掉整张 map，替代 `List()` 快照 + 逐个 `Unregister`。
+
+#### 3. 顺带：29 个 spec 的 mock 工厂
+
+29 个 spec 手抄了 `vi.mock('@/api/client', () => ({...}))` 工厂，新加的 API 在其中 27 个
+里缺失，一旦被调用就是 `undefined`。改成从真实模块的 key 自动生成 `vi.fn()` 兜底，
+显式 stub 优先——以后加 API 不用再改任何 spec。
+
+（中途先试过「展开真实实现兜底」，审计指出那会把响亮的 `TypeError` 换成可能被 store
+吞掉的真 fetch，所以改成自动全 mock。）
+
+#### 已知留白
+
+`requireRunning()` 是 check-then-act，收窄窗口但不消除竞态。要彻底消除得让 handler
+拿读锁、`SwitchCorp`/`PauseCorp` 拿写锁，属更大的改造，本次不做。
 
 ## 验收
 

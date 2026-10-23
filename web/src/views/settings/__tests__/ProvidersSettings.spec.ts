@@ -17,16 +17,26 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
 
-vi.mock('@/api/client', () => ({
-  listProviders: vi.fn(),
-  createProvider: vi.fn(),
-  updateProvider: vi.fn(),
-  deleteProvider: vi.fn(),
-  getProviderAPIKey: vi.fn(),
-  pingProvider: vi.fn(),
-  pingTestProvider: vi.fn(),
-  getEncryptionStatus: vi.fn(),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    listProviders: vi.fn(),
+    createProvider: vi.fn(),
+    updateProvider: vi.fn(),
+    deleteProvider: vi.fn(),
+    getProviderAPIKey: vi.fn(),
+    pingProvider: vi.fn(),
+    pingTestProvider: vi.fn(),
+    getEncryptionStatus: vi.fn(),
+
+  }
+})
 
 const openaiProvider = {
   id: 'p1',

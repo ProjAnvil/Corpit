@@ -2,10 +2,20 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useSettingsStore, currentI18nLocale } from '../settings'
 
-vi.mock('@/api/client', () => ({
-  getAISettings: vi.fn(),
-  updateAISettings: vi.fn(),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    getAISettings: vi.fn(),
+    updateAISettings: vi.fn(),
+
+  }
+})
 
 import { getAISettings, updateAISettings } from '@/api/client'
 

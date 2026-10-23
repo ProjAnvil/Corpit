@@ -2,9 +2,19 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
-vi.mock('@/api/client', () => ({
-  updateAgentSettings: vi.fn(),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    updateAgentSettings: vi.fn(),
+
+  }
+})
 
 import { updateAgentSettings } from '@/api/client'
 import { useMcpAssembly } from '../useMcpAssembly'

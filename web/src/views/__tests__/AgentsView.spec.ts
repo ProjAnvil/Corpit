@@ -22,30 +22,40 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
 
-vi.mock('@/api/client', () => ({
-  getAgentSettings: vi.fn().mockResolvedValue({
-    personality: { persona: '', temperament: 'balanced' },
-    allowed_tools: [],
-    max_turns: 10,
-    provider: 'langchain',
-    model: '',
-    tool_mode: 'restricted',
-    disabled_builtin_tools: [],
-  }),
-  updateAgentSettings: vi.fn(),
-  listTools: vi.fn().mockResolvedValue({ tools: [] }),
-  listProviders: vi.fn().mockResolvedValue({ available_types: [], providers: [] }),
-  createAgent: vi.fn(),
-  deleteAgent: vi.fn(),
-  batchDeleteAgents: vi.fn(),
-  listRoleTemplates: vi.fn().mockResolvedValue({ templates: [] }),
-  updateAgentBasic: vi.fn().mockResolvedValue({}),
-  listApprovalRules: vi.fn().mockResolvedValue({ rules: [] }),
-  removeApprovalRule: vi.fn(),
-  // Read-only subcomponents rendered on the tools / skills tabs.
-  listMcpServices: vi.fn().mockResolvedValue({ services: [] }),
-  listAgentSkills: vi.fn().mockResolvedValue({ skills: [] }),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    getAgentSettings: vi.fn().mockResolvedValue({
+      personality: { persona: '', temperament: 'balanced' },
+      allowed_tools: [],
+      max_turns: 10,
+      provider: 'langchain',
+      model: '',
+      tool_mode: 'restricted',
+      disabled_builtin_tools: [],
+    }),
+    updateAgentSettings: vi.fn(),
+    listTools: vi.fn().mockResolvedValue({ tools: [] }),
+    listProviders: vi.fn().mockResolvedValue({ available_types: [], providers: [] }),
+    createAgent: vi.fn(),
+    deleteAgent: vi.fn(),
+    batchDeleteAgents: vi.fn(),
+    listRoleTemplates: vi.fn().mockResolvedValue({ templates: [] }),
+    updateAgentBasic: vi.fn().mockResolvedValue({}),
+    listApprovalRules: vi.fn().mockResolvedValue({ rules: [] }),
+    removeApprovalRule: vi.fn(),
+    // Read-only subcomponents rendered on the tools / skills tabs.
+    listMcpServices: vi.fn().mockResolvedValue({ services: [] }),
+    listAgentSkills: vi.fn().mockResolvedValue({ skills: [] }),
+
+  }
+})
 
 const i18n = createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zhCN } })
 

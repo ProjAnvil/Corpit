@@ -6,11 +6,20 @@ import type { CorpTemplate } from '@/types'
 
 // Whole-module mock — but keep the real implementations available so a test can
 // drive `request()` itself (see the 400-envelope case below).
-vi.mock('@/api/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/api/client')>()),
-  listCorpTemplates: vi.fn(),
-  createCorp: vi.fn(),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    listCorpTemplates: vi.fn(),
+    createCorp: vi.fn(),
+
+  }
+})
 
 import { listCorpTemplates, createCorp } from '@/api/client'
 

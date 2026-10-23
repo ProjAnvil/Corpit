@@ -6,18 +6,28 @@ import AISettings from '../AISettings.vue'
 import { useSettingsStore } from '@/stores/settings'
 import zhCN from '@/i18n/zh-CN'
 
-vi.mock('@/api/client', () => ({
-  getAISettings: vi.fn().mockResolvedValue({
-    stream_output: true,
-    agent_backend: 'langchain',
-    langchain_partner: 'anthropic',
-  }),
-  updateAISettings: vi.fn().mockResolvedValue({
-    stream_output: false,
-    agent_backend: 'langchain',
-    langchain_partner: 'anthropic',
-  }),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    getAISettings: vi.fn().mockResolvedValue({
+      stream_output: true,
+      agent_backend: 'langchain',
+      langchain_partner: 'anthropic',
+    }),
+    updateAISettings: vi.fn().mockResolvedValue({
+      stream_output: false,
+      agent_backend: 'langchain',
+      langchain_partner: 'anthropic',
+    }),
+
+  }
+})
 
 // AISettings renders its legacy note via i18n, so mounts need the plugin with
 // the real zh-CN messages.

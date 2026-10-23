@@ -7,17 +7,27 @@ import PythonBridgeSettings from '../PythonBridgeSettings.vue'
 // Tests do not depend on a real backend.
 // ---------------------------------------------------------------------------
 
-vi.mock('@/api/client', () => ({
-  listCorps: vi.fn(),
-  getUvStatus: vi.fn(),
-  setUvPath: vi.fn(),
-  detectSystemUv: vi.fn(),
-  createPythonEnv: vi.fn(),
-  getPythonEnvStatus: vi.fn(),
-  listPythonPackages: vi.fn(),
-  installPythonPackage: vi.fn(),
-  uninstallPythonPackage: vi.fn(),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    listCorps: vi.fn(),
+    getUvStatus: vi.fn(),
+    setUvPath: vi.fn(),
+    detectSystemUv: vi.fn(),
+    createPythonEnv: vi.fn(),
+    getPythonEnvStatus: vi.fn(),
+    listPythonPackages: vi.fn(),
+    installPythonPackage: vi.fn(),
+    uninstallPythonPackage: vi.fn(),
+
+  }
+})
 
 import {
   listCorps,

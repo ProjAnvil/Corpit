@@ -46,6 +46,20 @@ func (r *AgentRegistry) Unregister(id string) error {
 	return nil
 }
 
+// Clear drops every registered runtime and reports how many went.
+//
+// It empties the map under one write lock, which unregistering in a loop
+// cannot do: between List() taking its snapshot and the individual
+// Unregister calls, another goroutine can register an agent the caller never
+// saw, and it would survive the clear.
+func (r *AgentRegistry) Clear() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := len(r.agents)
+	r.agents = make(map[string]*agent.Runtime, n)
+	return n
+}
+
 // Get returns an agent runtime by ID.
 func (r *AgentRegistry) Get(id string) (*agent.Runtime, bool) {
 	r.mu.RLock()

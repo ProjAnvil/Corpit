@@ -3,22 +3,32 @@ import { setActivePinia, createPinia } from 'pinia'
 import { useRoomsStore } from '../rooms'
 import type { SSEEvent } from '@/types'
 
-vi.mock('@/api/client', () => ({
-  listRooms: vi.fn(),
-  getRoom: vi.fn(),
-  listMessages: vi.fn(),
-  listRoomMembers: vi.fn(),
-  sendMessage: vi.fn(),
-  createRoom: vi.fn(),
-  addRoomMember: vi.fn(),
-  archiveRoom: vi.fn(),
-  markRoomRead: vi.fn(),
-  searchMessages: vi.fn(),
-  cancelRoom: vi.fn(),
-  retryAgent: vi.fn(),
-  connectSSE: vi.fn(),
-  resolveToolApproval: vi.fn(),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    listRooms: vi.fn(),
+    getRoom: vi.fn(),
+    listMessages: vi.fn(),
+    listRoomMembers: vi.fn(),
+    sendMessage: vi.fn(),
+    createRoom: vi.fn(),
+    addRoomMember: vi.fn(),
+    archiveRoom: vi.fn(),
+    markRoomRead: vi.fn(),
+    searchMessages: vi.fn(),
+    cancelRoom: vi.fn(),
+    retryAgent: vi.fn(),
+    connectSSE: vi.fn(),
+    resolveToolApproval: vi.fn(),
+
+  }
+})
 
 import { connectSSE, getRoom, listMessages, listRoomMembers, markRoomRead, retryAgent } from '@/api/client'
 

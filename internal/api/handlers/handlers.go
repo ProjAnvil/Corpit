@@ -421,6 +421,12 @@ func (h *Handler) CreateAgent(c fiber.Ctx) error {
 	}
 
 	ctx := c.Context()
+	// Hiring boots a runtime into AgentRegistry, which a corp switch clears.
+	// Returning 201 for an agent that is about to be dropped is a hard bug to
+	// trace, so refuse up front.
+	if err := h.requireRunning(); err != nil {
+		return err
+	}
 
 	// Enforce max_count: check if a template with max_count > 0 matches this role
 	templates, _ := h.eng.CorpManager.ListRoleTemplates(ctx, h.eng.CorpID())
@@ -759,6 +765,9 @@ func (h *Handler) CreateRoom(c fiber.Ctx) error {
 	}
 
 	ctx := c.Context()
+	if err := h.requireRunning(); err != nil {
+		return err
+	}
 	if h.eng.ChatRoomManager == nil {
 		return fiber.NewError(fiber.StatusServiceUnavailable, "chatroom manager not ready")
 	}
@@ -895,6 +904,9 @@ func (h *Handler) SendMessage(c fiber.Ctx) error {
 		req.Type = "text"
 	}
 	ctx := c.Context()
+	if err := h.requireRunning(); err != nil {
+		return err
+	}
 	roomID := c.Params("id")
 
 	// Ensure a scheduler is running so agents can respond.
@@ -1374,6 +1386,11 @@ func (h *Handler) PauseCorp(c fiber.Ctx) error {
 // CancelRoom cancels all ongoing agent work in a room (thinking, streaming, etc.)
 // and restarts the scheduler so the room remains interactive.
 func (h *Handler) CancelRoom(c fiber.Ctx) error {
+	// CancelRoom restarts the room's scheduler, so it needs a live engine
+	// just as much as SendMessage does.
+	if err := h.requireRunning(); err != nil {
+		return err
+	}
 	roomID := c.Params("id")
 	ctx := c.Context()
 	h.eng.CancelRoom(ctx, roomID)
@@ -1396,6 +1413,9 @@ func (h *Handler) RetryAgent(c fiber.Ctx) error {
 	// Body is optional — tolerate empty/invalid body by ignoring the error.
 	_ = c.Bind().JSON(&req)
 	ctx := c.Context()
+	if err := h.requireRunning(); err != nil {
+		return err
+	}
 	newMsgID, usedTrigger, err := h.eng.RetryAgent(ctx, roomID, agentID, req.TriggerMessageID)
 	if err != nil {
 		switch {
@@ -1436,6 +1456,21 @@ func (h *Handler) ResumeCorp(c fiber.Ctx) error {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+// requireRunning rejects write operations that need a live engine.
+//
+// The engine is stopped both while the corp is paused and while a corp switch
+// is in flight. Neither should accept a message: the chatroom manager is about
+// to be replaced and the scheduler registry has already been cleared, so the
+// message would be persisted and then sit there with nothing to consume it.
+// Callers get a 503 so the UI can say the corp is busy instead of silently
+// swallowing the message.
+func (h *Handler) requireRunning() error {
+	if h.eng.Status() != engine.EngineStatusRunning {
+		return fiber.NewError(fiber.StatusServiceUnavailable, "engine is not running")
+	}
+	return nil
+}
 
 // ---------------------------------------------------------------------------
 // Archive (soft-delete) a room

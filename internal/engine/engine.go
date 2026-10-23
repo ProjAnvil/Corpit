@@ -1192,6 +1192,10 @@ func (e *Engine) startMemoryDecay() {
 // Stop shuts down the engine.
 func (e *Engine) Stop() error {
 	e.logger.Info("stopping corp engine")
+	// Report stopped from the first statement, not the last. Teardown walks
+	// the schedulers and closes providers, and a request admitted during that
+	// window would start a scheduler that StopAll has already forgotten about.
+	e.status.Store(EngineStatusStopped)
 	// Stop memory decay
 	if e.decayCancel != nil {
 		e.decayCancel()
@@ -1235,7 +1239,6 @@ func (e *Engine) Stop() error {
 			}
 		}
 	}
-	e.status.Store(EngineStatusStopped)
 	// Close corp log files
 	if e.logFile != nil {
 		e.logFile.Close()
@@ -1722,20 +1725,10 @@ func (e *Engine) SwitchCorp(ctx context.Context, corpID string) error {
 		return fmt.Errorf("stop engine before corp switch: %w", err)
 	}
 
-	// Collect ids first: Unregister takes the write lock, so mutating while
-	// ranging over the snapshot avoids any lock-ordering surprise.
-	ids := make([]string, 0, e.AgentRegistry.Count())
-	for _, rt := range e.AgentRegistry.List() {
-		if rt == nil {
-			continue
-		}
-		ids = append(ids, rt.Profile.ID)
-	}
-	for _, id := range ids {
-		if err := e.AgentRegistry.Unregister(id); err != nil {
-			e.logger.Warn("unregister agent during corp switch", "id", id, "error", err)
-		}
-	}
+	// One atomic clear. Unregistering from a List() snapshot would leave
+	// behind anything registered between the snapshot and the unregisters.
+	dropped := e.AgentRegistry.Clear()
+	e.logger.Info("cleared agents for corp switch", "dropped", dropped)
 
 	if err := e.StartWithCorpID(ctx, corpID); err != nil {
 		// Roll back so a failed switch does not leave the server running with

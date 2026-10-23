@@ -174,6 +174,68 @@ func TestAgentRegistry_RegisterUnregisterReRegister(t *testing.T) {
 	assert.Equal(t, 1, reg.Count())
 }
 
+func TestAgentRegistry_Clear(t *testing.T) {
+	reg := engine.NewAgentRegistry()
+	require.NoError(t, reg.Register(makeRuntime("a1", "Alice", "CTO", "eng", agent.LevelVP)))
+	require.NoError(t, reg.Register(makeRuntime("a2", "Bob", "Dev", "eng", agent.LevelIC)))
+
+	dropped := reg.Clear()
+	assert.Equal(t, 2, dropped, "Clear reports how many runtimes it dropped")
+	assert.Equal(t, 0, reg.Count())
+
+	// The registry has to stay usable afterwards — a corp switch clears it
+	// and then boots the next corp's agents into it.
+	require.NoError(t, reg.Register(makeRuntime("a3", "Carol", "Dev", "eng", agent.LevelIC)))
+	assert.Equal(t, 1, reg.Count())
+}
+
+// TestAgentRegistry_Clear_ConcurrentWithRegister is primarily a -race case:
+// it pins that Clear and Register do not race on the map. It cannot prove the
+// TOCTOU fix on its own — which registrations land before which clear is not
+// deterministic — so the correctness half below uses a seeded, deterministic
+// clear. Do not read this test as "TOCTOU is verified".
+func TestAgentRegistry_Clear_ConcurrentWithRegister(t *testing.T) {
+	reg := engine.NewAgentRegistry()
+
+	// Seed before any concurrency so the final assertion has something
+	// definite to check.
+	for i := range 20 {
+		id := fmt.Sprintf("seed-%d", i)
+		require.NoError(t, reg.Register(makeRuntime(id, "Seed"+id, "Dev", "eng", agent.LevelIC)))
+	}
+	require.Equal(t, 20, reg.Count())
+
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			id := fmt.Sprintf("agent-%d", i)
+			_ = reg.Register(makeRuntime(id, "Agent"+id, "Dev", "eng", agent.LevelIC))
+		}(i)
+	}
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reg.Clear()
+		}()
+	}
+	wg.Wait()
+
+	// Deterministic clear: everything registered before it must be gone.
+	// A Clear that did nothing, or that only dropped part of the map, fails
+	// here — the previous version of this test asserted things that were true
+	// even then.
+	reg.Clear()
+	assert.Equal(t, 0, reg.Count())
+	for i := range 20 {
+		id := fmt.Sprintf("seed-%d", i)
+		_, ok := reg.Get(id)
+		assert.False(t, ok, "runtime %s was registered before Clear and must not survive it", id)
+	}
+}
+
 func TestAgentRegistry_ConcurrentAccess(t *testing.T) {
 	reg := engine.NewAgentRegistry()
 	var wg sync.WaitGroup

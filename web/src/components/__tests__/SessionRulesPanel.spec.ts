@@ -5,10 +5,20 @@ import SessionRulesPanel from '../SessionRulesPanel.vue'
 import zhCN from '@/i18n/zh-CN'
 import enUS from '@/i18n/en-US'
 
-vi.mock('@/api/client', () => ({
-  listApprovalRules: vi.fn(),
-  removeApprovalRule: vi.fn(),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    listApprovalRules: vi.fn(),
+    removeApprovalRule: vi.fn(),
+
+  }
+})
 
 import { listApprovalRules, removeApprovalRule } from '@/api/client'
 

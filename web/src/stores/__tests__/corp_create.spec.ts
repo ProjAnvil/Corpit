@@ -3,15 +3,25 @@ import { setActivePinia, createPinia } from 'pinia'
 import { useCorpStore } from '../corp'
 
 // Mock the API client — includes the corp-template additions the store now uses.
-vi.mock('@/api/client', () => ({
-  getCorp: vi.fn(),
-  listAgents: vi.fn(),
-  listDepartments: vi.fn(),
-  pauseCorp: vi.fn(),
-  resumeCorp: vi.fn(),
-  createCorp: vi.fn(),
-  switchCorp: vi.fn(),
-}))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  // Anything this test does not stub explicitly becomes a vi.fn() instead
+  // of the real client: a missed stub then fails loudly rather than
+  // firing a real request that the store may swallow.
+  const auto = Object.fromEntries(Object.keys(actual).map((k) => [k, vi.fn()]))
+  return {
+    ...auto,
+
+    getCorp: vi.fn(),
+    listAgents: vi.fn(),
+    listDepartments: vi.fn(),
+    pauseCorp: vi.fn(),
+    resumeCorp: vi.fn(),
+    createCorp: vi.fn(),
+    switchCorp: vi.fn(),
+
+  }
+})
 
 import { listAgents, listDepartments, createCorp, switchCorp } from '@/api/client'
 

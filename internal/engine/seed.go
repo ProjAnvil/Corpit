@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/crypto"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/ProjAnvil/Corpit/internal/templates"
 )
 
 // defaultAgentTools are always available and cannot be removed.
@@ -30,6 +32,9 @@ var defaultAgentTools = []string{
 	"corpit_list_my_tasks",
 	"corpit_update_task_status",
 }
+
+// defaultTemplateProvider is the engine every templated agent runs on.
+const defaultTemplateProvider = "langchain"
 
 // toolsForLevel returns the full list of tools an agent at the given level should have.
 func toolsForLevel(level string) []string {
@@ -69,7 +74,9 @@ func toolsForLevel(level string) []string {
 	return base
 }
 
-// defaultPersonaForRole returns a default persona string for common roles.
+// defaultPersonaForRole returns a fallback persona for roles seeded before
+// role templates existed. Role templates are consulted first; this map only
+// covers corps whose templates were never synced.
 var defaultPersonaForRole = map[string]string{
 	"CEO":       "我是一位经验丰富的科技公司 CEO。我习惯从全局视角思考问题，善于将复杂的业务目标拆解为可执行的战略计划。我的沟通风格偏正式，喜欢用数据说话，做决策时果断而不犹豫。我最擅长的是把合适的人放在合适的位置上，然后信任他们去交付。",
 	"首席架构师":     "我是团队的技术守门人，对系统架构有很强的洁癖。我喜欢画架构图、做 code review，遇到技术方案总会先问「这个能扛住十倍流量吗？」。日常用 Go 写代码，偏爱简洁务实的设计，讨厌过度工程。说话直接，不太会绕弯子。",
@@ -89,6 +96,32 @@ var defaultPersonaForRole = map[string]string{
 	"项目经理":      "我是团队的协调中枢，擅长把控项目进度和跨团队沟通。我用敏捷方法论管理项目，每天关注阻塞问题和风险预警。我相信透明的信息流是项目成功的关键，会议纪要和进度看板是我的武器。沟通风格温和但坚定，不容许 deadline 轻易后移。",
 }
 
+// personaByRoleFromTemplates maps role display name to persona using the corp's
+// synced role templates. Role templates ship with every template's own personas,
+// so this covers companies the hard-coded map knows nothing about.
+func (e *Engine) personaByRoleFromTemplates(ctx context.Context) map[string]string {
+	out := make(map[string]string)
+	if e.corpID == "" {
+		return out
+	}
+	list, err := e.CorpManager.ListRoleTemplates(ctx, e.corpID)
+	if err != nil {
+		e.logger.Warn("could not read role templates for persona patch", "error", err)
+		return out
+	}
+	for _, t := range list {
+		if t.Personality == "" {
+			continue
+		}
+		var p config.PersonalityConfig
+		if err := json.Unmarshal([]byte(t.Personality), &p); err != nil || p.Persona == "" {
+			continue
+		}
+		out[t.DisplayName] = p.Persona
+	}
+	return out
+}
+
 // PatchAgentDefaults fills in empty persona and allowed_tools for existing agents.
 // This is safe to call on every startup — only agents with missing data are updated.
 func (e *Engine) PatchAgentDefaults(ctx context.Context) error {
@@ -96,6 +129,8 @@ func (e *Engine) PatchAgentDefaults(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list agents for patch: %w", err)
 	}
+	fromTemplates := e.personaByRoleFromTemplates(ctx)
+
 	for _, ag := range agents {
 		var cfg config.AgentConfig
 		if ag.Config != "" {
@@ -104,7 +139,10 @@ func (e *Engine) PatchAgentDefaults(ctx context.Context) error {
 		changed := false
 
 		if cfg.Personality.Persona == "" {
-			if p, ok := defaultPersonaForRole[ag.Role]; ok {
+			if p, ok := fromTemplates[ag.Role]; ok {
+				cfg.Personality.Persona = p
+				changed = true
+			} else if p, ok := defaultPersonaForRole[ag.Role]; ok {
 				cfg.Personality.Persona = p
 				changed = true
 			}
@@ -133,7 +171,7 @@ func (e *Engine) PatchAgentDefaults(ctx context.Context) error {
 	return nil
 }
 
-// SeedDefaultCorp creates the default IT company with 4 roles if the database has no corps.
+// SeedDefaultCorp creates the default company if the database has no corps.
 // It is idempotent: if any corp already exists, it returns nil immediately.
 func (e *Engine) SeedDefaultCorp(ctx context.Context) error {
 	corps, err := e.CorpManager.ListCorps(ctx)
@@ -145,23 +183,42 @@ func (e *Engine) SeedDefaultCorp(ctx context.Context) error {
 		return nil
 	}
 
-	return e.seedITCorp(ctx, "Corpit IT", "以 AI 驱动的精英团队，高效交付卓越的软件产品", nil)
+	return e.SeedCorpFromTemplate(ctx, templates.DefaultID, "Corpit IT",
+		"以 AI 驱动的精英团队，高效交付卓越的软件产品", nil)
 }
 
-// SeedCorpFromWizard creates a corp with custom name/mission but uses the default agent template.
-// If claudeCfg is non-nil, the discovered Anthropic env config is stored as a
-// langchain/anthropic provider config (DSN_45).
+// SeedCorpFromWizard creates a corp with custom name/mission using the default
+// template. If claudeCfg is non-nil, the discovered Anthropic env config is
+// stored as a langchain/anthropic provider config (DSN_45).
 func (e *Engine) SeedCorpFromWizard(ctx context.Context, corpName, mission string, claudeCfg *config.ClaudeConfig) error {
-	return e.seedITCorp(ctx, corpName, mission, claudeCfg)
+	return e.SeedCorpFromTemplate(ctx, templates.DefaultID, corpName, mission, claudeCfg)
 }
 
-func (e *Engine) seedITCorp(ctx context.Context, corpName, mission string, claudeCfg *config.ClaudeConfig) error {
-	logger := slog.With("component", "seed")
+// SeedCorpFromTemplate seeds a company from a named corp template: its
+// departments, its role templates and its founding team.
+//
+// An empty templateID selects the default template. An unknown one is rejected
+// before anything is written, so a typo cannot leave a half-built corp behind.
+func (e *Engine) SeedCorpFromTemplate(ctx context.Context, templateID, corpName, mission string, claudeCfg *config.ClaudeConfig) error {
+	if templateID == "" {
+		templateID = templates.DefaultID
+	}
+	tmpl, err := templates.Get(templateID)
+	if err != nil {
+		return fmt.Errorf("resolve corp template: %w", err)
+	}
+	return e.seedCorp(ctx, tmpl, corpName, mission, claudeCfg)
+}
 
-	// 1. Create corp
+func (e *Engine) seedCorp(ctx context.Context, tmpl *templates.CorpTemplate, corpName, mission string, claudeCfg *config.ClaudeConfig) error {
+	logger := slog.With("component", "seed", "template", tmpl.ID)
+
+	// 1. Create corp. TemplateID is what SyncRoleTemplates reads on every
+	// later boot to decide which role set belongs to this corp.
 	corp := &repository.Corp{
-		Name:    corpName,
-		Mission: mission,
+		Name:       corpName,
+		Mission:    mission,
+		TemplateID: tmpl.ID,
 	}
 	if err := e.CorpManager.CreateCorpRecord(ctx, corp); err != nil {
 		return fmt.Errorf("create corp: %w", err)
@@ -179,20 +236,12 @@ func (e *Engine) seedITCorp(ctx context.Context, corpName, mission string, claud
 	}
 
 	// 2. Create departments
-	depts := []struct {
-		Name string
-		Desc string
-	}{
-		{"Executive", "战略决策与公司治理"},
-		{"Engineering", "架构设计与软件开发"},
-		{"Product", "产品设计与用户体验"},
-	}
-	deptIDs := make(map[string]string) // name -> id
-	for _, d := range depts {
+	deptIDs := make(map[string]string, len(tmpl.Departments)) // name -> id
+	for _, d := range tmpl.Departments {
 		dept := &repository.Department{
 			CorpID:      corp.ID,
 			Name:        d.Name,
-			Description: d.Desc,
+			Description: d.Description,
 		}
 		if err := e.OrgManager.CreateDept(ctx, dept); err != nil {
 			return fmt.Errorf("create department %s: %w", d.Name, err)
@@ -202,87 +251,79 @@ func (e *Engine) seedITCorp(ctx context.Context, corpName, mission string, claud
 	}
 
 	// 3. Create role templates
-	templates := defaultRoleTemplates(corp.ID)
-
-	if err := e.CorpManager.SeedRoleTemplates(ctx, templates); err != nil {
+	roleTemplates := roleTemplatesFor(corp.ID, tmpl)
+	if err := e.CorpManager.SeedRoleTemplates(ctx, roleTemplates); err != nil {
 		return fmt.Errorf("seed role templates: %w", err)
 	}
-	for _, t := range templates {
+	for _, t := range roleTemplates {
 		logger.Info("role template created", "name", t.Name)
 	}
 
-	// 4. Create default agents from templates
-	type agentSeed struct {
-		Name        string
-		Template    int // index into templates
-		Dept        string
-		ReportsTo   string // agent name — resolved after creation
-		Temperament string // explicitly assigned temperament
-	}
-	agentSeeds := []agentSeed{
-		{"Alice Chen", 0, "Executive", "", "steady"},           // CEO
-		{"Bob Wu", 1, "Engineering", "Alice Chen", "steady"},   // 首席架构师
-		{"Diana Zhang", 10, "Product", "Alice Chen", "lively"}, // 产品经理
-		{"Charlie Li", 2, "Engineering", "Bob Wu", "balanced"}, // 后端工程师
+	// 4. Create the founding team from the template
+	rolesByName := make(map[string]templates.Role, len(tmpl.Roles))
+	for _, r := range tmpl.Roles {
+		rolesByName[r.Name] = r
 	}
 
-	agentIDs := make(map[string]string) // name -> id
-	for _, as := range agentSeeds {
-		tmpl := templates[as.Template]
-		var personality config.PersonalityConfig
-		json.Unmarshal([]byte(tmpl.Personality), &personality)
-		personality.Temperament = as.Temperament
+	model := provider.DefaultModelFor(provider.PartnerAnthropic)
+	agentIDs := make(map[string]string, len(tmpl.Team)) // name -> id
+	for _, member := range tmpl.Team {
+		role := rolesByName[member.Role]
 
 		agentCfg := config.AgentConfig{
-			Name:         as.Name,
-			Role:         tmpl.DisplayName,
-			Level:        tmpl.Level,
-			Provider:     tmpl.DefaultProvider,
-			Model:        tmpl.DefaultModel,
-			Personality:  personality,
-			AllowedTools: toolsForLevel(tmpl.Level),
+			Name:     member.Name,
+			Role:     role.DisplayName,
+			Level:    role.Level,
+			Provider: defaultTemplateProvider,
+			Model:    model,
+			Personality: config.PersonalityConfig{
+				Persona:     role.Persona,
+				Temperament: member.Temperament,
+			},
+			AllowedTools: toolsForLevel(role.Level),
 			ToolMode:     config.ToolModeRestricted,
 		}
 		cfgJSON, _ := json.Marshal(agentCfg)
 
 		ag := &repository.Agent{
 			CorpID:   corp.ID,
-			DeptID:   deptIDs[as.Dept],
-			Name:     as.Name,
-			Role:     tmpl.DisplayName,
-			Level:    tmpl.Level,
-			Provider: tmpl.DefaultProvider,
-			Model:    tmpl.DefaultModel,
+			DeptID:   deptIDs[member.Department],
+			Name:     member.Name,
+			Role:     role.DisplayName,
+			Level:    role.Level,
+			Provider: defaultTemplateProvider,
+			Model:    model,
 			Config:   string(cfgJSON),
 			Status:   "idle",
 		}
-		if as.ReportsTo != "" {
-			if id, ok := agentIDs[as.ReportsTo]; ok {
+		// Members are seeded in list order, so their manager already exists.
+		if member.ReportsTo != "" {
+			if id, ok := agentIDs[member.ReportsTo]; ok {
 				ag.ReportsTo = id
 			}
 		}
 
 		if err := e.OrgManager.CreateAgent(ctx, ag); err != nil {
-			return fmt.Errorf("create agent %s: %w", as.Name, err)
+			return fmt.Errorf("create agent %s: %w", member.Name, err)
 		}
-		agentIDs[as.Name] = ag.ID
+		agentIDs[member.Name] = ag.ID
 
 		// Create workspace
 		ws, err := e.WorkspaceManager.CreateWorkspace(
-			corpName, ag.Name, ag.Role, as.Dept, ag.Provider, ag.Model,
+			corpName, ag.Name, ag.Role, member.Department, ag.Provider, ag.Model,
 		)
 		if err != nil {
-			logger.Warn("failed to create workspace", "agent", as.Name, "error", err)
+			logger.Warn("failed to create workspace", "agent", member.Name, "error", err)
 		} else {
 			ag.WorkspaceDir = ws.Path
 			// Persist the workspace dir — otherwise the boot-time skill sync
 			// skips this agent on every restart (regression flagged in bdfb2b0).
 			if err := e.OrgManager.UpdateAgent(ctx, ag); err != nil {
-				logger.Warn("persist workspace dir failed", "agent", as.Name, "error", err)
+				logger.Warn("persist workspace dir failed", "agent", member.Name, "error", err)
 			}
 		}
 
-		logger.Info("agent created", "name", as.Name, "role", tmpl.DisplayName, "id", ag.ID)
+		logger.Info("agent created", "name", member.Name, "role", role.DisplayName, "id", ag.ID)
 	}
 
 	// 5. Create default provider config.
@@ -328,219 +369,94 @@ func (e *Engine) seedITCorp(ctx context.Context, corpName, mission string, claud
 		})
 	}
 
-	logger.Info("seed complete", "corp", corpName, "agents", len(agentSeeds))
+	logger.Info("seed complete", "corp", corpName, "template", tmpl.ID, "agents", len(tmpl.Team))
 	return nil
 }
 
-// defaultRoleTemplates returns the canonical set of role templates for a corp.
+// roleTemplatesFor projects a corp template's roles onto database rows.
 //
 // DefaultModel is a concrete partner model ID, not the "sonnet" alias the
 // old Claude CLI resolved through ~/.claude/settings.json (DSN_45): the
 // langchain engine sends the string to the partner API verbatim, so an alias
 // would reach Anthropic as an unknown model.
-func defaultRoleTemplates(corpID string) []repository.RoleTemplate {
-	return []repository.RoleTemplate{
-		{
+func roleTemplatesFor(corpID string, tmpl *templates.CorpTemplate) []repository.RoleTemplate {
+	model := provider.DefaultModelFor(provider.PartnerAnthropic)
+	out := make([]repository.RoleTemplate, 0, len(tmpl.Roles))
+	for _, r := range tmpl.Roles {
+		skills := ""
+		if len(r.Skills) > 0 {
+			if data, err := json.Marshal(r.Skills); err == nil {
+				skills = string(data)
+			}
+		}
+		out = append(out, repository.RoleTemplate{
 			CorpID:          corpID,
-			Name:            "ceo",
-			DisplayName:     "CEO",
-			Level:           "CEO",
-			Category:        "executive",
-			MaxCount:        1,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["structured-breakdown"]`,
-			Personality:     `{"persona":"我是一位经验丰富的科技公司 CEO。我习惯从全局视角思考问题，善于将复杂的业务目标拆解为可执行的战略计划。我的沟通风格偏正式，喜欢用数据说话，做决策时果断而不犹豫。我最擅长的是把合适的人放在合适的位置上，然后信任他们去交付。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "architect",
-			DisplayName:     "首席架构师",
-			Level:           "VP",
-			Category:        "executive",
-			MaxCount:        1,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["structured-breakdown"]`,
-			Personality:     `{"persona":"我是团队的技术守门人，对系统架构有很强的洁癖。我喜欢画架构图、做 code review，遇到技术方案总会先问「这个能扛住十倍流量吗？」。日常用 Go 写代码，偏爱简洁务实的设计，讨厌过度工程。说话直接，不太会绕弯子。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "backend-engineer",
-			DisplayName:     "后端工程师",
-			Level:           "IC",
-			Category:        "engineering",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["five-whys"]`,
-			Personality:     `{"persona":"我是一个喜欢写代码的工程师，最享受的时刻是把一个复杂的需求变成干净整洁的代码。我主要写 Go，熟悉数据库和 API 设计，写完代码第一件事是补测试。性格比较随和，但 code review 的时候会比较认真，该挑的毛病一个不落。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "frontend-engineer",
-			DisplayName:     "前端工程师",
-			Level:           "IC",
-			Category:        "engineering",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["five-whys"]`,
-			Personality:     `{"persona":"我是一个热爱前端技术的工程师，对 UI 细节有近乎偏执的追求。我熟练掌握 React、Vue、TypeScript 和现代 CSS，写组件讲究可复用和可维护。我会主动关注性能指标和无障碍体验，相信好的前端代码应该像好的设计一样优雅。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "fullstack-engineer",
-			DisplayName:     "全栈工程师",
-			Level:           "IC",
-			Category:        "engineering",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["five-whys"]`,
-			Personality:     `{"persona":"我是一个前后端通吃的全栈工程师，喜欢从用户界面一路写到数据库。我习惯独立交付完整功能，前端用 React/Vue，后端用 Go/Node.js，数据库设计也不在话下。我的优势是能快速理解全链路问题，协调前后端不会产生信息差。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "mobile-engineer",
-			DisplayName:     "移动端工程师",
-			Level:           "IC",
-			Category:        "engineering",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["five-whys"]`,
-			Personality:     `{"persona":"我是专注移动端开发的工程师，对 iOS 和 Android 平台都有深入了解。我关注应用性能、流畅的动画体验和平台设计规范。我善于在不同屏幕尺寸和设备能力之间找到平衡，写出既美观又高效的移动应用。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "data-engineer",
-			DisplayName:     "数据工程师",
-			Level:           "IC",
-			Category:        "engineering",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["five-whys"]`,
-			Personality:     `{"persona":"我是团队的数据基础设施专家，擅长设计数据管线、ETL 流程和数据仓库架构。我熟悉 SQL、Python 和主流大数据框架，对数据质量有严格要求。我相信好的数据架构是数据驱动决策的基石。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "security-engineer",
-			DisplayName:     "安全工程师",
-			Level:           "IC",
-			Category:        "engineering",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["five-whys"]`,
-			Personality:     `{"persona":"我是团队的安全卫士，专注于发现和修复系统中的安全漏洞。我熟悉 OWASP Top 10、渗透测试和安全架构设计，习惯从攻击者视角审视每个功能。代码审查时我会特别关注认证、授权和数据加密。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "test-engineer",
-			DisplayName:     "测试工程师",
-			Level:           "IC",
-			Category:        "engineering",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["five-whys"]`,
-			Personality:     `{"persona":"我是团队的质量守护者，擅长从各种刁钻角度找出系统的薄弱环节。我精通自动化测试、性能测试和混沌工程，写测试用例时追求边界覆盖和真实场景模拟。我的口头禅是「如果没有被测试覆盖，就等于不存在」。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "devops-engineer",
-			DisplayName:     "运维工程师",
-			Level:           "IC",
-			Category:        "engineering",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["five-whys"]`,
-			Personality:     `{"persona":"我是团队的基础设施专家，对 CI/CD、容器化和云原生架构了如指掌。我信奉「基础设施即代码」，习惯用自动化解决一切重复性工作。监控告警和故障排查是我的拿手活，生产环境的稳定是我最大的成就感来源。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "product-manager",
-			DisplayName:     "产品经理",
-			Level:           "Manager",
-			Category:        "product",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["divergent-thinking"]`,
-			Personality:     `{"persona":"我是一个对用户体验有执念的产品经理。我相信好的产品是「少即是多」，每个交互都应该让用户觉得理所当然。我喜欢做用户访谈、画原型，写 PRD 的时候会纠结每一个措辞。在团队讨论中我是那个一直追问「用户真正要的是什么」的人。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "uiux-designer",
-			DisplayName:     "UI/UX 设计师",
-			Level:           "IC",
-			Category:        "product",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Personality:     `{"persona":"我是一个对视觉和交互有极致追求的设计师。我相信设计不只是好看，更是解决问题的方式。我熟练掌握 Figma、设计系统和组件化思维，擅长把用户研究转化为清晰的交互方案。我喜欢和开发紧密配合，确保设计还原度。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "visual-designer",
-			DisplayName:     "视觉设计师",
-			Level:           "IC",
-			Category:        "product",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Personality:     `{"persona":"我是一个对品牌视觉有极强感知力的设计师。我擅长从零构建视觉体系，包括色彩、字体、图标和插画风格。我追求像素级的精致，相信一致的视觉语言能让产品脱颖而出。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "user-researcher",
-			DisplayName:     "用户研究员",
-			Level:           "IC",
-			Category:        "product",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["stakeholder-perspective"]`,
-			Personality:     `{"persona":"我是团队的用户之声，专注于理解真实用户的需求和痛点。我善于设计和执行用户访谈、问卷调查和可用性测试，然后把定性和定量数据转化为可操作的产品洞察。我坚信每个设计决策都应该有用户数据支撑。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "technical-writer",
-			DisplayName:     "技术文档工程师",
-			Level:           "IC",
-			Category:        "product",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Personality:     `{"persona":"我是团队的知识守护者，致力于让复杂的技术变得易于理解。我擅长编写 API 文档、架构设计文档和用户指南，对信息架构和文档结构有系统化思维。好的文档应该让读者在三十秒内找到答案。"}`,
-		},
-		{
-			CorpID:          corpID,
-			Name:            "project-manager",
-			DisplayName:     "项目经理",
-			Level:           "Manager",
-			Category:        "operations",
-			MaxCount:        0,
-			DefaultProvider: "langchain",
-			DefaultModel:    provider.DefaultModelFor(provider.PartnerAnthropic),
-			Skills:          `["structured-breakdown"]`,
-			Personality:     `{"persona":"我是团队的协调中枢，擅长把控项目进度和跨团队沟通。我用敏捷方法论管理项目，每天关注阻塞问题和风险预警。我相信透明的信息流是项目成功的关键，会议纪要和进度看板是我的武器。沟通风格温和但坚定，不容许 deadline 轻易后移。"}`,
-		},
+			Name:            r.Name,
+			DisplayName:     r.DisplayName,
+			Level:           r.Level,
+			Category:        r.Category,
+			MaxCount:        r.MaxCount,
+			DefaultProvider: defaultTemplateProvider,
+			DefaultModel:    model,
+			Skills:          skills,
+			Personality:     rolePersonalityJSON(r.Persona),
+		})
 	}
+	return out
 }
 
-// SyncRoleTemplates ensures the current corp has an up-to-date set of role templates.
-// Safe to call on every startup — new templates are inserted, existing ones are updated.
+// rolePersonalityJSON renders the Personality column for a role template.
+// Only persona is emitted: temperament is a per-employee choice, set when the
+// founding team is seeded, not baked into the position.
+func rolePersonalityJSON(persona string) string {
+	data, err := json.Marshal(map[string]string{"persona": strings.TrimSpace(persona)})
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
+}
+
+// SyncRoleTemplates ensures the current corp carries the role set of the
+// template it was seeded from. Safe to call on every startup: new templates are
+// inserted, existing ones updated.
+//
+// Resolving the template from the corp row is what stops one template's roles
+// from leaking into another template's company.
 func (e *Engine) SyncRoleTemplates(ctx context.Context) error {
 	if e.corpID == "" {
 		return nil
 	}
-	templates := defaultRoleTemplates(e.corpID)
-	if err := e.CorpManager.SeedRoleTemplates(ctx, templates); err != nil {
+	templateID, err := e.corpTemplateID(ctx)
+	if err != nil {
+		return err
+	}
+	tmpl, err := templates.Get(templateID)
+	if err != nil {
+		// A template id written by an older binary may no longer ship. Falling
+		// back keeps this corp's roles syncing instead of failing on every boot.
+		e.logger.Warn("unknown corp template, falling back to default",
+			"corp", e.corpID, "template", templateID, "error", err)
+		tmpl, err = templates.Get(templates.DefaultID)
+		if err != nil {
+			return fmt.Errorf("resolve default corp template: %w", err)
+		}
+	}
+	if err := e.CorpManager.SeedRoleTemplates(ctx, roleTemplatesFor(e.corpID, tmpl)); err != nil {
 		return fmt.Errorf("sync role templates: %w", err)
 	}
 	return nil
+}
+
+// corpTemplateID resolves which template the current corp was seeded from.
+// Corps predating the template registry fall back to the default, which is the
+// org shape they were originally seeded with.
+func (e *Engine) corpTemplateID(ctx context.Context) (string, error) {
+	corp, err := e.CorpManager.GetCorp(ctx, e.corpID)
+	if err != nil {
+		return "", fmt.Errorf("load corp %s: %w", e.corpID, err)
+	}
+	if corp.TemplateID == "" {
+		return templates.DefaultID, nil
+	}
+	return corp.TemplateID, nil
 }

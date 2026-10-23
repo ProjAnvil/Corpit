@@ -8,6 +8,22 @@ export interface Corp {
   created_at: string
 }
 
+/**
+ * A company template offered by GET /corp-templates (POST /corps selects one
+ * via `template_id`). Counts (departments / roles / team) are numbers, not
+ * arrays — the backend only advertises the resulting org size.
+ */
+export interface CorpTemplate {
+  id: string
+  name: string
+  mission: string
+  summary: string
+  departments: number
+  roles: number
+  team: number
+  default: boolean
+}
+
 export interface Agent {
   id: string
   name: string

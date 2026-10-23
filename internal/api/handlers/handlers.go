@@ -18,6 +18,7 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/ProjAnvil/Corpit/internal/templates"
 )
 
 // Handler groups all HTTP handler methods.
@@ -252,7 +253,18 @@ func (h *Handler) GetCorp(c fiber.Ctx) error {
 	if err != nil || len(corps) == 0 {
 		return fiber.NewError(fiber.StatusNotFound, "no corp found")
 	}
+	// Report the corp the engine is actually running, not the first row — after
+	// a switch the two differ. Falls back to the first row when the active id
+	// is not in the list (engine not started yet).
 	corp := corps[0]
+	if active := h.eng.CorpID(); active != "" {
+		for _, item := range corps {
+			if item.ID == active {
+				corp = item
+				break
+			}
+		}
+	}
 	return c.JSON(corpDTO{
 		ID: corp.ID, Name: corp.Name, Mission: corp.Mission,
 		Status: string(h.eng.Status()), CreatedAt: fmtTime(corp.CreatedAt),
@@ -389,7 +401,7 @@ type createAgentReq struct {
 	// Partner is only meaningful for langchain agents; it is stored in the
 	// agent's config JSON under the "partner" key so that bootAgent can select
 	// the matching partner config. Aligned with agentSettingsDTO.
-	Partner              *string  `json:"partner,omitempty"`
+	Partner *string `json:"partner,omitempty"`
 	// ProviderProfile (DSN_47 §9.2): langchain credential profile, stored in
 	// the agent's config JSON under "provider_profile" and resolved by exact
 	// provider-config name at boot. Existence is not validated on create —
@@ -1217,6 +1229,7 @@ func (h *Handler) ListLogs(c fiber.Ctx) error {
 type createCorpReq struct {
 	Name         string               `json:"name"`
 	Mission      string               `json:"mission"`
+	TemplateID   string               `json:"template_id,omitempty"`
 	MemoryEngine *memory.EngineConfig `json:"memory_engine,omitempty"`
 }
 
@@ -1229,14 +1242,91 @@ func (h *Handler) CreateCorp(c fiber.Ctx) error {
 	if req.Name == "" {
 		return fiber.NewError(fiber.StatusBadRequest, "name is required")
 	}
+	// Reject an unknown template up front. Left unchecked, the corp would be
+	// stored and SyncRoleTemplates would fail to resolve it on the next boot.
+	if req.TemplateID != "" {
+		// A broken template registry is our fault, not the caller's, so it is
+		// a 500 — only an id that genuinely does not exist is a 400.
+		if _, err := templates.All(); err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+		}
+		if _, err := templates.Get(req.TemplateID); err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, err.Error())
+		}
+	}
 	ctx := c.Context()
-	corp, err := h.eng.CorpManager.CreateCorpWithEngine(ctx, req.Name, req.Mission, req.MemoryEngine)
+	corp, err := h.eng.CorpManager.CreateCorpWithTemplate(ctx, req.TemplateID, req.Name, req.Mission, req.MemoryEngine)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 	return c.Status(fiber.StatusCreated).JSON(corpDTO{
 		ID: corp.ID, Name: corp.Name, Mission: corp.Mission,
 		CreatedAt: fmtTime(corp.CreatedAt),
+	})
+}
+
+type corpTemplateDTO struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Mission     string `json:"mission"`
+	Summary     string `json:"summary"`
+	Departments int    `json:"departments"`
+	Roles       int    `json:"roles"`
+	Team        int    `json:"team"`
+	Default     bool   `json:"default"`
+}
+
+// ListCorpTemplates returns the company templates shipped with this binary,
+// for the corp-creation picker.
+func (h *Handler) ListCorpTemplates(c fiber.Ctx) error {
+	all, err := templates.All()
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]corpTemplateDTO, 0, len(all))
+	for _, t := range all {
+		out = append(out, corpTemplateDTO{
+			ID:          t.ID,
+			Name:        t.Name,
+			Mission:     t.Mission,
+			Summary:     t.Summary,
+			Departments: len(t.Departments),
+			Roles:       len(t.Roles),
+			Team:        len(t.Team),
+			Default:     t.ID == templates.DefaultID,
+		})
+	}
+	return c.JSON(fiber.Map{"templates": out})
+}
+
+type switchCorpReq struct {
+	CorpID string `json:"corp_id"`
+}
+
+// SwitchCorp activates a different corp: the engine restarts against it and
+// boots that corp's agents in place of the previous corp's.
+func (h *Handler) SwitchCorp(c fiber.Ctx) error {
+	var req switchCorpReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if req.CorpID == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "corp_id is required")
+	}
+	ctx := c.Context()
+
+	// Resolve the corp before touching the running engine, so an unknown id is
+	// a 404 rather than a half-finished switch.
+	corp, err := h.eng.CorpManager.GetCorp(ctx, req.CorpID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "corp not found")
+	}
+	if err := h.eng.SwitchCorp(ctx, req.CorpID); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	return c.JSON(corpDTO{
+		ID: corp.ID, Name: corp.Name, Mission: corp.Mission,
+		Status: string(h.eng.Status()), CreatedAt: fmtTime(corp.CreatedAt),
 	})
 }
 
@@ -1325,9 +1415,19 @@ func (h *Handler) RetryAgent(c fiber.Ctx) error {
 }
 
 // ResumeCorp restarts the engine.
+//
+// It restarts the corp the engine was actually running, not the first row of
+// the corps table. After a switch the two differ, and resuming the first row
+// would silently move the user back to the other company.
 func (h *Handler) ResumeCorp(c fiber.Ctx) error {
 	ctx := c.Context()
-	if err := h.eng.Start(ctx); err != nil {
+	var err error
+	if id := h.eng.CorpID(); id != "" {
+		err = h.eng.StartWithCorpID(ctx, id)
+	} else {
+		err = h.eng.Start(ctx)
+	}
+	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 	return c.JSON(fiber.Map{"status": "running"})
@@ -1579,25 +1679,25 @@ type modelParamsJSON struct {
 }
 
 type updateAgentSettingsReq struct {
-	Personality          *personalityDTO `json:"personality,omitempty"`
-	AllowedTools         *[]string       `json:"allowed_tools,omitempty"`
-	MaxTurns             *int            `json:"max_turns,omitempty"`
-	Provider             string          `json:"provider,omitempty"`
+	Personality  *personalityDTO `json:"personality,omitempty"`
+	AllowedTools *[]string       `json:"allowed_tools,omitempty"`
+	MaxTurns     *int            `json:"max_turns,omitempty"`
+	Provider     string          `json:"provider,omitempty"`
 	// Model (DSN_47 T17): nil = leave unchanged; "" clears the stored model
 	// so the agent falls back to the provider default; non-empty updates it.
-	Model                *string         `json:"model,omitempty"`
-	Partner              *string         `json:"partner,omitempty"`
+	Model   *string `json:"model,omitempty"`
+	Partner *string `json:"partner,omitempty"`
 	// ProviderProfile (DSN_47 §9.2): nil = leave unchanged; "" clears it so
 	// boot falls back to legacy type+partner credential resolution; a
 	// non-empty value must reference an existing *enabled* provider config
 	// and is resolved by exact name at boot.
-	ProviderProfile *string `json:"provider_profile,omitempty"`
-	ExternalSkills       *[]string       `json:"external_skills,omitempty"`
-	ToolMode             *string         `json:"tool_mode,omitempty"`
-	DisabledBuiltinTools *[]string       `json:"disabled_builtin_tools,omitempty"`
-	PermissionMode       *string         `json:"permission_mode,omitempty"`
-	MCPServices          *[]string       `json:"mcp_services,omitempty"`
-	AllowAllMCP          *bool           `json:"allow_all_mcp,omitempty"`
+	ProviderProfile      *string   `json:"provider_profile,omitempty"`
+	ExternalSkills       *[]string `json:"external_skills,omitempty"`
+	ToolMode             *string   `json:"tool_mode,omitempty"`
+	DisabledBuiltinTools *[]string `json:"disabled_builtin_tools,omitempty"`
+	PermissionMode       *string   `json:"permission_mode,omitempty"`
+	MCPServices          *[]string `json:"mcp_services,omitempty"`
+	AllowAllMCP          *bool     `json:"allow_all_mcp,omitempty"`
 	// ModelParams (DSN_47 §3.2): nil = leave unchanged; a non-nil object
 	// replaces the stored overrides (an empty `{}` clears them so boot falls
 	// back to the temperament-derived default).

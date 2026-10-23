@@ -51,6 +51,16 @@ func (cm *CorpManager) CreateCorp(ctx context.Context, name, mission string) (*r
 // (the canonical shape consumed by memory.NewMemoryEngineWithDeps) and stored
 // in Corp.Config.
 func (cm *CorpManager) CreateCorpWithEngine(ctx context.Context, name, mission string, engineConfig *memory.EngineConfig) (*repository.Corp, error) {
+	return cm.CreateCorpWithTemplate(ctx, "", name, mission, engineConfig)
+}
+
+// CreateCorpWithTemplate creates a corp pinned to a named corp template.
+//
+// TemplateID lands on the corp row, and SyncRoleTemplates reads it on every
+// later boot to decide which role set belongs to this company. An empty id
+// defers to the template registry's default, so existing callers keep their
+// behaviour.
+func (cm *CorpManager) CreateCorpWithTemplate(ctx context.Context, templateID, name, mission string, engineConfig *memory.EngineConfig) (*repository.Corp, error) {
 	configJSON := ""
 	if engineConfig != nil {
 		wrapped := struct {
@@ -64,9 +74,10 @@ func (cm *CorpManager) CreateCorpWithEngine(ctx context.Context, name, mission s
 	}
 
 	corp := &repository.Corp{
-		Name:    name,
-		Mission: mission,
-		Config:  configJSON,
+		Name:       name,
+		Mission:    mission,
+		TemplateID: templateID,
+		Config:     configJSON,
 	}
 	if err := cm.repo.Create(ctx, corp); err != nil {
 		return nil, fmt.Errorf("create corp: %w", err)

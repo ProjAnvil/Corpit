@@ -74,6 +74,7 @@ func (s *Server) setupRoutes() {
 	api.Get("/corps", h.ListCorps)
 	api.Post("/corps", h.CreateCorp)
 	api.Get("/corp/org-chart", h.GetOrgChart)
+	api.Post("/corp/switch", h.SwitchCorp)
 
 	// Departments
 	api.Get("/departments", h.ListDepartments)
@@ -90,6 +91,9 @@ func (s *Server) setupRoutes() {
 	api.Patch("/agents/:id", h.UpdateAgent)
 	api.Delete("/agents/:id", h.DeleteAgent)
 	api.Post("/agents/batch-delete", h.BatchDeleteAgents)
+
+	// Corp templates (company blueprints)
+	api.Get("/corp-templates", h.ListCorpTemplates)
 
 	// Role templates
 	api.Get("/role-templates", h.ListRoleTemplates)

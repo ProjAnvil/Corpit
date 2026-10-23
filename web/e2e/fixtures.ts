@@ -5,6 +5,7 @@ import type {
   AISettings,
   AuditLog,
   Corp,
+  CorpTemplate,
   Department,
   Message,
   Room,
@@ -25,9 +26,24 @@ import type {
 
 const T0 = '2026-09-01T09:00:00+08:00'
 
-export interface World {
-  corp: Corp
+/** 一个公司的组织树（员工 + 部门）。 */
+export interface OrgTree {
   agents: Agent[]
+  departments: Department[]
+}
+
+export interface World {
+  /** 当前激活的公司（POST /corp/switch 会替换它） */
+  corp: Corp
+  /** 已创建的全部公司，corp 是其中被激活的那个 */
+  corps: Corp[]
+  /** 捕获到的 POST /corps 请求体，供创建流程断言 */
+  createCorpRequests: Record<string, unknown>[]
+  /** 每个公司各自的组织树：切换公司时 agents / departments 随之更换 */
+  orgByCorp: Record<string, OrgTree>
+  /** 当前激活公司的员工（= orgByCorp[corp.id].agents） */
+  agents: Agent[]
+  /** 当前激活公司的部门（= orgByCorp[corp.id].departments） */
   departments: Department[]
   rooms: Room[]
   /** 全量消息表（按 room_id 过滤返回） */
@@ -48,24 +64,119 @@ export interface World {
   _idSeq: number
 }
 
+const INITIAL_CORP: Corp = {
+  id: 'corp-1',
+  name: '星尘科技',
+  mission: '做出用户真正需要的产品',
+  status: 'running',
+  created_at: T0,
+}
+
+/** GET /corp-templates：与后端 internal/templates/corps/ 的 5 个模板保持一致。 */
+const CORP_TEMPLATES: CorpTemplate[] = [
+  {
+    id: 'it-studio',
+    name: '软件工作室',
+    mission: '以 AI 驱动的精英团队，高效交付卓越的软件产品',
+    summary: '适合软件产品、微 SaaS 与外包交付。交付物是代码、测试与设计稿。',
+    departments: 3,
+    roles: 16,
+    team: 4,
+    default: true,
+  },
+  {
+    id: 'game-studio',
+    name: '独立游戏工作室',
+    mission: '用一支小而精的团队，做出让人记住的独立游戏',
+    summary: '适合独立游戏与小游戏研发。交付物是可运行的构建、美术资源与测试报告。',
+    departments: 4,
+    roles: 12,
+    team: 5,
+    default: false,
+  },
+  {
+    id: 'content-studio',
+    name: '内容工作室',
+    mission: '持续产出能留住观众的内容 IP',
+    summary: '适合自媒体、短剧、漫画与虚拟偶像运营。交付物是脚本、分镜、成片与发布排期。',
+    departments: 4,
+    roles: 10,
+    team: 5,
+    default: false,
+  },
+  {
+    id: 'research-lab',
+    name: '研究与咨询机构',
+    mission: '用可复核的证据，回答客户不敢下判断的问题',
+    summary: '适合行业研究、市场分析与尽职调查。交付物是研究报告、数据附录与结论摘要。',
+    departments: 4,
+    roles: 9,
+    team: 5,
+    default: false,
+  },
+  {
+    id: 'growth-agency',
+    name: '品牌与增长营销',
+    mission: '用可归因的增长动作，把小预算花出大声量',
+    summary: '适合品牌咨询、内容营销与投放代运营。交付物是品牌方案、素材包与投放复盘。',
+    departments: 4,
+    roles: 9,
+    team: 5,
+    default: false,
+  },
+]
+
+/** 初始公司的组织树：3 人 / 2 部门。 */
+const INITIAL_ORG: OrgTree = {
+  departments: [
+    { id: 'dept-eng', name: '工程部', description: '产品研发', head_agent_id: 'agent-ada', created_at: T0 },
+    { id: 'dept-prod', name: '产品部', description: '产品规划', head_agent_id: 'agent-bella', created_at: T0 },
+  ],
+  agents: [
+    { id: 'agent-ada', name: '艾达', role: 'CEO', level: 'CEO', dept_id: 'dept-eng', reports_to: undefined, provider: 'langchain', model: 'claude-sonnet-4-5', status: 'thinking', created_at: T0 },
+    { id: 'agent-xiao', name: '小明', role: '工程师', level: 'IC', dept_id: 'dept-eng', reports_to: 'agent-ada', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: T0 },
+    { id: 'agent-bella', name: '贝拉', role: '产品经理', level: 'Manager', dept_id: 'dept-prod', reports_to: 'agent-ada', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: T0 },
+  ],
+}
+
+/**
+ * 新公司按模板预置的组织树：人数/部门数取自模板（与初始公司的 3 人 / 2 部门
+ * 不同），这样「换了公司就换了一拨员工」在 e2e 里是可观测的。
+ */
+function seedOrgForCorp(corpId: string, templateId: string, at: string): OrgTree {
+  const tpl = CORP_TEMPLATES.find((t) => t.id === templateId)
+  const deptCount = tpl?.departments ?? 4
+  const teamSize = tpl?.team ?? 5
+  const departments: Department[] = Array.from({ length: deptCount }, (_, i) => ({
+    id: `${corpId}-dept-${i + 1}`,
+    name: `${i + 1} 号部门`,
+    description: '',
+    head_agent_id: '',
+    created_at: at,
+  }))
+  const agents: Agent[] = Array.from({ length: teamSize }, (_, i) => ({
+    id: `${corpId}-agent-${i + 1}`,
+    name: `新成员${i + 1}`,
+    role: i === 0 ? 'CEO' : 'IC',
+    level: i === 0 ? 'CEO' : 'IC',
+    dept_id: departments[i % departments.length]!.id,
+    reports_to: undefined,
+    provider: 'langchain',
+    model: 'claude-sonnet-4-5',
+    status: 'idle',
+    created_at: at,
+  }))
+  return { agents, departments }
+}
+
 export function makeWorld(): World {
   return {
-    corp: {
-      id: 'corp-1',
-      name: '星尘科技',
-      mission: '做出用户真正需要的产品',
-      status: 'running',
-      created_at: T0,
-    },
-    departments: [
-      { id: 'dept-eng', name: '工程部', description: '产品研发', head_agent_id: 'agent-ada', created_at: T0 },
-      { id: 'dept-prod', name: '产品部', description: '产品规划', head_agent_id: 'agent-bella', created_at: T0 },
-    ],
-    agents: [
-      { id: 'agent-ada', name: '艾达', role: 'CEO', level: 'CEO', dept_id: 'dept-eng', reports_to: undefined, provider: 'langchain', model: 'claude-sonnet-4-5', status: 'thinking', created_at: T0 },
-      { id: 'agent-xiao', name: '小明', role: '工程师', level: 'IC', dept_id: 'dept-eng', reports_to: 'agent-ada', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: T0 },
-      { id: 'agent-bella', name: '贝拉', role: '产品经理', level: 'Manager', dept_id: 'dept-prod', reports_to: 'agent-ada', provider: 'langchain', model: 'claude-sonnet-4-5', status: 'idle', created_at: T0 },
-    ],
+    corp: { ...INITIAL_CORP },
+    corps: [{ ...INITIAL_CORP }],
+    createCorpRequests: [],
+    orgByCorp: { [INITIAL_CORP.id]: INITIAL_ORG },
+    departments: INITIAL_ORG.departments,
+    agents: INITIAL_ORG.agents,
     rooms: [
       {
         id: 'room-general',
@@ -219,6 +330,41 @@ function resolve(
   // --- Corp ---
   if (method === 'GET' && path === '/corp') return { body: world.corp }
   if (method === 'POST' && (path === '/corp/pause' || path === '/corp/resume')) return { body: {} }
+  if (method === 'GET' && path === '/corp-templates') return { body: { templates: CORP_TEMPLATES } }
+  if (method === 'POST' && path === '/corps') {
+    const body = requestBody()
+    world.createCorpRequests.push(body)
+    const name = String(body.name ?? '').trim()
+    if (!name) {
+      return { status: 400, body: { error: { code: 'bad_request', message: '公司名称不能为空' } } }
+    }
+    const corp: Corp = {
+      id: nextId(world, 'corp'),
+      name,
+      mission: String(body.mission ?? ''),
+      status: 'running',
+      created_at: nowIso(),
+    }
+    world.corps.push(corp)
+    world.orgByCorp[corp.id] = seedOrgForCorp(corp.id, String(body.template_id ?? ''), corp.created_at)
+    // 响应体只回创建确认字段（status/created_at 由服务端填充）
+    return {
+      status: 201,
+      body: { id: corp.id, name: corp.name, mission: corp.mission, created_at: corp.created_at },
+    }
+  }
+  if (method === 'GET' && path === '/corps') return { body: { corps: world.corps } }
+  if (method === 'POST' && path === '/corp/switch') {
+    const id = String(requestBody().corp_id ?? '')
+    const target = world.corps.find((c) => c.id === id)
+    if (!target) return { status: 404, body: { error: { code: 'not_found', message: '公司不存在' } } }
+    world.corp = target
+    // 组织树跟着公司换：新公司有自己的一拨员工/部门，不再复用旧公司的
+    const org = (world.orgByCorp[target.id] ??= seedOrgForCorp(target.id, '', nowIso()))
+    world.agents = org.agents
+    world.departments = org.departments
+    return { body: { ...target } }
+  }
 
   // --- Departments ---
   if (method === 'GET' && path === '/departments') return { body: { departments: world.departments } }

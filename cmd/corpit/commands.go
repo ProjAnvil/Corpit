@@ -23,6 +23,7 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/mcp"
 	"github.com/ProjAnvil/Corpit/internal/storage"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+	"github.com/ProjAnvil/Corpit/internal/templates"
 	"github.com/rs/zerolog"
 	slogzerolog "github.com/samber/slog-zerolog/v2"
 	"github.com/spf13/cobra"
@@ -33,17 +34,32 @@ var (
 	initName     string
 	initMission  string
 	initProvider string
+	initTemplate string
 )
 
 var initCmd = &cobra.Command{
 	Use:   "init",
 	Short: "Initialize a new corp",
-	Long:  "Create a new AI company. Example: corpit init --name \"Acme AI\" --mission \"Build great products\"",
+	Long: "Create a new AI company. Examples:\n" +
+		"  corpit init --name \"Acme AI\" --mission \"Build great products\"\n" +
+		"  corpit init --name \"Pixel Forge\" --template game-studio\n\n" +
+		"Run 'corpit templates' to see which templates are available.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		setupLogger("info", "text")
 
 		if initName == "" {
 			return fmt.Errorf("--name is required")
+		}
+
+		// Resolve the template before any directory or database is created, so
+		// a typo fails cleanly instead of leaving an orphaned corp db behind.
+		templateID := strings.TrimSpace(initTemplate)
+		if templateID == "" {
+			templateID = templates.DefaultID
+		}
+		tmpl, err := templates.Get(templateID)
+		if err != nil {
+			return err
 		}
 
 		if err := config.EnsureHomeDir(); err != nil {
@@ -81,7 +97,9 @@ var initCmd = &cobra.Command{
 
 		mission := initMission
 		if mission == "" {
-			mission = "以 AI 驱动的精英团队，高效交付卓越的软件产品"
+			// Each template carries a mission written for its own line of
+			// work, which beats reusing the IT studio's for a game studio.
+			mission = tmpl.Mission
 		}
 
 		// Auto-discover the Anthropic credential from the local Claude
@@ -131,11 +149,13 @@ var initCmd = &cobra.Command{
 
 		eng := engine.NewEngine(cfg, globalDB.DB, corpDB.DB)
 		applySandboxEnforcementFlag(eng, cfg)
-		if err := eng.SeedCorpFromWizard(ctx, initName, mission, claudeCfg); err != nil {
+		if err := eng.SeedCorpFromTemplate(ctx, templateID, initName, mission, claudeCfg); err != nil {
 			return fmt.Errorf("seed corp: %w", err)
 		}
 
 		fmt.Printf("\n✅ Corp '%s' initialized successfully!\n", initName)
+		fmt.Printf("   模板：%s · %d 个部门 · %d 名初始员工\n",
+			tmpl.Name, len(tmpl.Departments), len(tmpl.Team))
 		fmt.Printf("   Run 'corpit start' to start the web server.\n")
 		return nil
 	},
@@ -821,10 +841,42 @@ func readMaskedInput(reader *bufio.Reader, prompt string) (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
+// templatesCmd lists the company templates shipped with this binary, so a user
+// can see which kind of one-person company they can open before running init.
+var templatesCmd = &cobra.Command{
+	Use:   "templates",
+	Short: "List available corp templates",
+	Long:  "Show every company template shipped with this binary. Pass an id to 'corpit init --template'.",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		all, err := templates.All()
+		if err != nil {
+			return fmt.Errorf("load corp templates: %w", err)
+		}
+
+		fmt.Println()
+		fmt.Println("可用公司模板：")
+		for _, t := range all {
+			marker := "  "
+			if t.ID == templates.DefaultID {
+				marker = "* "
+			}
+			fmt.Printf("%s%-15s %s\n", marker, t.ID, t.Name)
+			fmt.Printf("     %s\n", t.Summary)
+			fmt.Printf("     %d 个部门 · %d 个岗位 · 预置 %d 人\n\n",
+				len(t.Departments), len(t.Roles), len(t.Team))
+		}
+		fmt.Println("用法：corpit init --name \"我的公司\" --template game-studio")
+		fmt.Println("（* 为默认模板）")
+		return nil
+	},
+}
+
 func init() {
 	initCmd.Flags().StringVar(&initName, "name", "", "corp name (required)")
 	initCmd.Flags().StringVar(&initMission, "mission", "", "corp mission statement")
 	initCmd.Flags().StringVar(&initProvider, "provider", "", "AI provider to configure (langchain)")
+	initCmd.Flags().StringVar(&initTemplate, "template", "", "corp template id (see: corpit templates; default: it-studio)")
 
 	startCmd.Flags().StringVar(&startAddr, "addr", ":8080", "listen address for the API server")
 	startCmd.Flags().BoolVar(&startForeground, "foreground", false, "run in foreground (used internally)")

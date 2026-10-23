@@ -38,6 +38,7 @@ var migrations = []Migration{
 	{Version: 22, SQL: ddlV21b},                      // DSN_47: retire legacy claude default_provider in role_templates
 	{Version: 23, SQL: ddlGlobalV6},                  // DSN_47: strip retired model key from provider_configs.config
 	{Version: 24, SQL: ddlCorpV20b},                  // DSN_47: scheduler_configs.skill_scan_source (persisted skill scan dir)
+	{Version: 25, SQL: ddlGlobalV7},                  // corp templates: corps.template_id
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -48,6 +49,7 @@ var globalMigrations = []Migration{
 	{Version: 4, SQL: ddlGlobalV4}, // app_settings (DSN_32 §4.5.2)
 	{Version: 5, SQL: ddlV21b},     // DSN_47: retire legacy claude default_provider in role_templates
 	{Version: 6, SQL: ddlGlobalV6}, // DSN_47: strip retired model key from provider_configs.config
+	{Version: 7, SQL: ddlGlobalV7}, // corp templates: corps.template_id
 }
 var corpMigrations = []Migration{
 	{Version: 1, SQL: ddlCorpV1},
@@ -976,6 +978,18 @@ UPDATE agents SET provider = 'langchain' WHERE provider IN ('claude', 'claude-ap
 // no scheduler_configs table and needs no migration.
 const ddlCorpV20b = `
 ALTER TABLE scheduler_configs ADD COLUMN skill_scan_source TEXT NOT NULL DEFAULT '';
+`
+
+// ddlGlobalV7 records which corp template a company was seeded from.
+// SyncRoleTemplates reads it to decide which role set to sync, so that a game
+// studio stops inheriting the IT studio's engineers on every restart.
+//
+// corps lives in the global database, so this belongs to the global chain
+// (V7) and the full-schema chain (V25) — never to the per-corp chain, which
+// has no corps table. Every corp predating the template registry was seeded
+// with the IT studio org shape, so the default pins them to it-studio.
+const ddlGlobalV7 = `
+ALTER TABLE corps ADD COLUMN template_id TEXT NOT NULL DEFAULT 'it-studio';
 `
 
 // ddlV21b retires the legacy "claude"/"claude-api" default_provider values in

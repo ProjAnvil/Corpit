@@ -209,6 +209,15 @@ type Engine struct {
 	reindexMu  sync.Mutex
 	reindexJob *reindexJob // current or most-recent async reindex job
 
+	// corpMu guards the active-corp identity. Request handlers read it
+	// concurrently (CorpID / CorpName / CorpMission) while a switch rewrites
+	// it, so an unlocked read races with StartWithCorpID.
+	corpMu sync.RWMutex
+	// switchMu serializes corp switches. Two concurrent switches would stop
+	// and restart the engine twice and could end up booting two corps' agents
+	// into one registry.
+	switchMu sync.Mutex
+
 	// contextAssemblers caches ContextAssemblerImpl instances per
 	// fetchLimit, built lazily by StartConversation /
 	// StartEventDrivenConversation / StartAutoConversation /
@@ -320,10 +329,12 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	if err != nil {
 		return fmt.Errorf("get corp %s: %w", corpID, err)
 	}
+	e.corpMu.Lock()
 	e.corpID = corp.ID
 	e.corpName = corp.Name
 	e.corpMission = corp.Mission
 	e.corpWorkspaceScope = config.ParseCorpWorkspaceConfig(corp.Config).Scope
+	e.corpMu.Unlock()
 
 	// DSN_44: hydrate the decision-engine hot-swap slot from the corp's
 	// persisted decision_engine segment. Absent segment = builtin (the
@@ -1667,12 +1678,85 @@ func (e *Engine) Status() EngineStatus {
 
 // CorpID returns the current corp ID.
 func (e *Engine) CorpID() string {
+	e.corpMu.RLock()
+	defer e.corpMu.RUnlock()
 	return e.corpID
 }
 
 // SetCorpID switches the active corp. Use with caution: agents won't reload automatically.
 func (e *Engine) SetCorpID(id string) {
+	e.corpMu.Lock()
+	defer e.corpMu.Unlock()
 	e.corpID = id
+}
+
+// SwitchCorp moves the running engine to a different corp.
+//
+// Stop() deliberately leaves agent runtimes registered so that a same-corp
+// Stop→Start keeps working (DSN_42 W1). Switching corps has to undo that:
+// otherwise the previous corp's employees stay in the registry and answer
+// alongside the new corp's agents.
+//
+// If the new corp fails to start, the previous one is started again — a failed
+// switch must not leave the server running with no corp at all.
+func (e *Engine) SwitchCorp(ctx context.Context, corpID string) error {
+	if corpID == "" {
+		return fmt.Errorf("corp id is required")
+	}
+	if _, err := e.CorpManager.GetCorp(ctx, corpID); err != nil {
+		return fmt.Errorf("get corp %s: %w", corpID, err)
+	}
+	// Serialize switches. Two at once would stop and restart the engine twice
+	// and could boot two corps' agents into one registry.
+	e.switchMu.Lock()
+	defer e.switchMu.Unlock()
+
+	if corpID == e.CorpID() {
+		return nil
+	}
+
+	previous := e.CorpID()
+	e.logger.Info("switching corp", "from", previous, "to", corpID)
+
+	if err := e.Stop(); err != nil {
+		return fmt.Errorf("stop engine before corp switch: %w", err)
+	}
+
+	// Collect ids first: Unregister takes the write lock, so mutating while
+	// ranging over the snapshot avoids any lock-ordering surprise.
+	ids := make([]string, 0, e.AgentRegistry.Count())
+	for _, rt := range e.AgentRegistry.List() {
+		if rt == nil {
+			continue
+		}
+		ids = append(ids, rt.Profile.ID)
+	}
+	for _, id := range ids {
+		if err := e.AgentRegistry.Unregister(id); err != nil {
+			e.logger.Warn("unregister agent during corp switch", "id", id, "error", err)
+		}
+	}
+
+	if err := e.StartWithCorpID(ctx, corpID); err != nil {
+		// Roll back so a failed switch does not leave the server running with
+		// no corp at all. If the rollback also fails the engine really is down,
+		// and the error has to say so — otherwise the caller reports a plain
+		// switch failure while every agent capability is dead.
+		if previous == "" {
+			return fmt.Errorf("start corp %s: %w (no previous corp to roll back to; engine is stopped)",
+				corpID, err)
+		}
+		if rbErr := e.StartWithCorpID(ctx, previous); rbErr != nil {
+			e.logger.Error("rollback after failed corp switch failed",
+				"corp_id", previous, "error", rbErr)
+			return fmt.Errorf("start corp %s: %w (rollback to %s also failed: %v; engine is stopped)",
+				corpID, err, previous, rbErr)
+		}
+		return fmt.Errorf("start corp %s: %w (rolled back to %s)", corpID, err, previous)
+	}
+
+	e.logger.Info("corp switched", "corp_id", corpID, "agents", e.AgentRegistry.Count())
+	return nil
 }
 
 // ReloadMemoryEngine rebuilds the LadyM MemoryEngine from the corp's persisted
@@ -1847,11 +1931,15 @@ func (e *Engine) newSocialGraphDeps() SocialGraphDeps {
 
 // CorpName returns the cached corp name.
 func (e *Engine) CorpName() string {
+	e.corpMu.RLock()
+	defer e.corpMu.RUnlock()
 	return e.corpName
 }
 
 // CorpMission returns the cached corp mission.
 func (e *Engine) CorpMission() string {
+	e.corpMu.RLock()
+	defer e.corpMu.RUnlock()
 	return e.corpMission
 }
 

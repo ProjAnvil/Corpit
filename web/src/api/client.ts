@@ -42,6 +42,7 @@ import type {
   SystemUvDetection,
   PythonEnvStatus,
   PipPackage,
+  CorpTemplate,
 } from '@/types'
 
 const BASE = '/api/v1'
@@ -66,6 +67,34 @@ export function getCorp(): Promise<Corp> {
 
 export function listCorps(): Promise<{ corps: Corp[] }> {
   return request<{ corps: Corp[] }>('/corps')
+}
+
+/** Templates the corp-creation dialog offers; exactly one carries default:true. */
+export function listCorpTemplates(): Promise<{ templates: CorpTemplate[] }> {
+  return request<{ templates: CorpTemplate[] }>('/corp-templates')
+}
+
+/**
+ * Create a company. `template_id` is optional — omitting it creates an empty
+ * corp; an unknown id is rejected server-side with 400.
+ */
+export function createCorp(body: {
+  name: string
+  mission: string
+  template_id?: string
+}): Promise<Corp> {
+  return request<Corp>('/corps', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+/** Make another corp the active one; returns the newly active corp. */
+export function switchCorp(corpId: string): Promise<Corp> {
+  return request<Corp>('/corp/switch', {
+    method: 'POST',
+    body: JSON.stringify({ corp_id: corpId }),
+  })
 }
 
 export function pauseCorp(): Promise<void> {

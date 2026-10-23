@@ -29,7 +29,7 @@ import (
 // on purpose: an empty address makes findServerPID skip the lsof port probe
 // entirely, which keeps PID-file-driven tests hermetic and fast.
 func cmResetFlagVars() {
-	initName, initMission, initProvider = "", "", ""
+	initName, initMission, initProvider, initTemplate = "", "", "", ""
 	startAddr, startForeground = "", false
 	cfgFile = config.DefaultConfigPath()
 }
@@ -65,7 +65,7 @@ func cmExecCfg(t *testing.T, c *cobra.Command, cfg string, args ...string) (stri
 // is checked instead.
 func cmEnsureRootWired() {
 	if len(rootCmd.Commands()) == 0 {
-		rootCmd.AddCommand(initCmd, statusCmd, startCmd, stopCmd, restartCmd)
+		rootCmd.AddCommand(initCmd, statusCmd, startCmd, stopCmd, restartCmd, templatesCmd)
 	}
 }
 

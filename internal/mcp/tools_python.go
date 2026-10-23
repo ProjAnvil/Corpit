@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 )
 
 // scriptWhitelist is the Go-level hardcoded registry of pre-registered
@@ -40,7 +40,7 @@ func getScriptWhitelistEnum() []string {
 	for name := range scriptWhitelist {
 		out = append(out, name)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

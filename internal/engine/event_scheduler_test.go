@@ -21,7 +21,7 @@ import (
 type mockAIProvider struct {
 	mu        sync.Mutex
 	response  string
-	callCount int32
+	callCount atomic.Int32
 	err       error
 	delay     time.Duration // artificial latency; if >0, sleeps or respects ctx
 }
@@ -33,7 +33,7 @@ func newMockProvider(response string) *mockAIProvider {
 func (m *mockAIProvider) Name() string                 { return "mock" }
 func (m *mockAIProvider) Ping(_ context.Context) error { return nil }
 func (m *mockAIProvider) QuerySync(ctx context.Context, _ string, _ *provider.QueryOptions) ([]provider.ProviderMessage, error) {
-	atomic.AddInt32(&m.callCount, 1)
+	m.callCount.Add(1)
 	m.mu.Lock()
 	resp, err, d := m.response, m.err, m.delay
 	m.mu.Unlock()
@@ -61,7 +61,7 @@ func (m *mockAIProvider) QuerySync(ctx context.Context, _ string, _ *provider.Qu
 }
 func (m *mockAIProvider) SupportsTools() bool { return false }
 func (m *mockAIProvider) Close() error        { return nil }
-func (m *mockAIProvider) CallCount() int      { return int(atomic.LoadInt32(&m.callCount)) }
+func (m *mockAIProvider) CallCount() int      { return int(m.callCount.Load()) }
 
 func (m *mockAIProvider) SetError(err error) {
 	m.mu.Lock()
@@ -839,9 +839,7 @@ func TestEventDrivenScheduler_ConcurrentEvents(t *testing.T) {
 	// Blast concurrent events
 	var wg sync.WaitGroup
 	for range 10 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			eventBus.Publish(engine.Event{
 				Type:   engine.EventRoomMessage,
 				RoomID: room.ID,
@@ -851,7 +849,7 @@ func TestEventDrivenScheduler_ConcurrentEvents(t *testing.T) {
 					Type:     "text",
 				},
 			})
-		}()
+		})
 	}
 	wg.Wait()
 

@@ -125,8 +125,8 @@ func tokenize(s string) map[string]bool {
 	}
 
 	// Also do whitespace tokenization (handles mixed content)
-	words := strings.Fields(s)
-	for _, w := range words {
+	words := strings.FieldsSeq(s)
+	for w := range words {
 		w = strings.Trim(w, ",.!?;:\"'()[]{}"+"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a\u201c\u201d\u2018\u2019\uff08\uff09\u3010\u3011")
 		if w != "" {
 			set[w] = true

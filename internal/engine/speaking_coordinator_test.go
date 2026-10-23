@@ -53,8 +53,7 @@ func TestCoordinator_SingleRequest(t *testing.T) {
 	cfg.BatchWindow = 50 * time.Millisecond
 	sc := engine.NewSpeakingCoordinator(cfg, mgr)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	sc.Start(ctx)
 	defer sc.Stop()
 
@@ -87,8 +86,7 @@ func TestCoordinator_BatchWindow(t *testing.T) {
 	cfg.MaxPerTrigger = 2
 	sc := engine.NewSpeakingCoordinator(cfg, mgr)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	sc.Start(ctx)
 	defer sc.Stop()
 
@@ -124,8 +122,7 @@ func TestCoordinator_DuplicateContent(t *testing.T) {
 	cfg.MaxPerTrigger = 3
 	sc := engine.NewSpeakingCoordinator(cfg, mgr)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	sc.Start(ctx)
 	defer sc.Stop()
 
@@ -211,8 +208,7 @@ func TestCoordinator_RecentSpeakerPenalty(t *testing.T) {
 	cfg.MaxPerTrigger = 3
 	sc := engine.NewSpeakingCoordinator(cfg, mgr)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	sc.Start(ctx)
 	defer sc.Stop()
 
@@ -331,8 +327,7 @@ func TestCoordinator_NegativeScoreRequest(t *testing.T) {
 	cfg.MaxPerTrigger = 3
 	sc := engine.NewSpeakingCoordinator(cfg, mgr)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	sc.Start(ctx)
 	defer sc.Stop()
 

@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,9 +36,7 @@ func (p *pvProbeProvider) QuerySync(_ context.Context, _ string, _ *QueryOptions
 // avoiding the built-ins that would hit real network endpoints.
 func pvNewRegistry(factories map[string]ProviderFactory) *Registry {
 	f := map[string]ProviderFactory{}
-	for k, v := range factories {
-		f[k] = v
-	}
+	maps.Copy(f, factories)
 	return &Registry{factories: f}
 }
 
@@ -72,8 +71,7 @@ func TestHealthChecker_StartProbesAndStopHalts(t *testing.T) {
 	})
 	hc := NewHealthChecker(reg, 5*time.Millisecond, 3)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	hc.Start(ctx)
 
 	// The initial probe plus at least one ticker-driven probe must run.

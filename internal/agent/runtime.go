@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -493,13 +494,14 @@ func (r *Runtime) CreateMemoryTools() []provider.ToolDefinition {
 				if err != nil {
 					return nil, err
 				}
-				text := fmt.Sprintf("Found %d memories:\n", len(results))
+				var text strings.Builder
+				text.WriteString(fmt.Sprintf("Found %d memories:\n", len(results)))
 				for i, r := range results {
-					text += fmt.Sprintf("%d. [%s] %s\n", i+1, r.Category, r.Content)
+					text.WriteString(fmt.Sprintf("%d. [%s] %s\n", i+1, r.Category, r.Content))
 				}
 				return map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": text},
+						{"type": "text", "text": text.String()},
 					},
 				}, nil
 			},

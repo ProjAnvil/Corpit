@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -731,10 +731,9 @@ func (r *Runner) writeMarkdownReport(path string, report *SuiteReport) {
 		b.WriteString("| Metric | Passes | Pass Rate | Result |\n")
 		b.WriteString("| --- | --- | --- | --- |\n")
 		// Sort metrics by name for stable output.
-		sortedMetrics := make([]MetricReport, len(cr.Metrics))
-		copy(sortedMetrics, cr.Metrics)
-		sort.Slice(sortedMetrics, func(i, j int) bool {
-			return sortedMetrics[i].Name < sortedMetrics[j].Name
+		sortedMetrics := slices.Clone(cr.Metrics)
+		slices.SortFunc(sortedMetrics, func(a, b MetricReport) int {
+			return strings.Compare(a.Name, b.Name)
 		})
 		for _, mr := range sortedMetrics {
 			b.WriteString(fmt.Sprintf("| %s | %d/%d | %.0f%% | %s |\n",
@@ -804,6 +803,6 @@ func (r *Runner) collectMetricNames(report *SuiteReport) []string {
 	for name := range seen {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }

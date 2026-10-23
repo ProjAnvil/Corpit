@@ -77,21 +77,23 @@ func TestRCDecisionRecordRepo_List(t *testing.T) {
 	require.NoError(t, err)
 
 	inWindow, err := repo.List(ctx, repository.DecisionRecordFilters{
-		DateFrom: ptrTime(fixed.Add(-time.Hour)),
-		DateTo:   ptrTime(fixed.Add(time.Hour)),
+		DateFrom: new(fixed.Add(-time.Hour)),
+		DateTo:   new(fixed.Add(time.Hour)),
 	}, 10, "")
 	require.NoError(t, err)
 	assert.Len(t, inWindow, 3)
 
 	outWindow, err := repo.List(ctx, repository.DecisionRecordFilters{
-		DateFrom: ptrTime(fixed.Add(time.Hour)),
+		DateFrom: new(fixed.Add(time.Hour)),
 	}, 10, "")
 	require.NoError(t, err)
 	assert.Empty(t, outWindow)
 }
 
 // ptrTime boxes a time for the DateFrom/DateTo filters.
-func ptrTime(t time.Time) *time.Time { return &t }
+//
+//go:fix inline
+func ptrTime(t time.Time) *time.Time { return new(t) }
 
 func TestRCDecisionRecordRepo_CountByDecision(t *testing.T) {
 	db := setupTestDB(t)

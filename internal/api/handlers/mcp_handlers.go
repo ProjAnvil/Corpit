@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"strings"
@@ -201,9 +202,7 @@ func (h *Handler) UpdateMcpService(c fiber.Ctx) error {
 		if merged == nil {
 			merged = map[string]string{}
 		}
-		for k, v := range req.Env {
-			merged[k] = v
-		}
+		maps.Copy(merged, req.Env)
 		for _, k := range req.RemoveEnv {
 			delete(merged, k)
 		}
@@ -218,9 +217,7 @@ func (h *Handler) UpdateMcpService(c fiber.Ctx) error {
 		if merged == nil {
 			merged = map[string]string{}
 		}
-		for k, v := range req.Headers {
-			merged[k] = v
-		}
+		maps.Copy(merged, req.Headers)
 		for _, k := range req.RemoveHeaders {
 			delete(merged, k)
 		}

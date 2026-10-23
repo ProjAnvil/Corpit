@@ -152,13 +152,13 @@ func TestOpenBypass_EmitsAudit(t *testing.T) {
 
 	ic := createTestAgentWithConfig(t, db, corp.ID, "Dev", "SWE", "IC", "open")
 
-	var hits int32
+	var hits atomic.Int32
 	eventBus.Subscribe(engine.EventPermissionAllowed, func(e engine.Event) {
 		if e.AgentID == ic.ID {
-			atomic.AddInt32(&hits, 1)
+			hits.Add(1)
 		}
 	})
 
 	permMgrWithBus.Check(ctx, ic.ID, engine.ResourceFile, engine.ActionExecute)
-	assert.Equal(t, int32(1), atomic.LoadInt32(&hits), "open bypass must emit an allow audit event")
+	assert.Equal(t, int32(1), hits.Load(), "open bypass must emit an allow audit event")
 }

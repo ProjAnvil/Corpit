@@ -76,10 +76,7 @@ func (r ftsRetriever) GetRelevantDocuments(ctx context.Context, query string) ([
 // candidates; the ensemble dedups by metadata id and ranks by reciprocal
 // rank; the final list is truncated to limit by the caller (Manager.Search).
 func (m *Manager) runHybridSearch(ctx context.Context, ownerID, scope, query string, limit int) ([]SearchResult, error) {
-	perLeg := limit * 2
-	if perLeg < 20 {
-		perLeg = 20
-	}
+	perLeg := max(limit*2, 20)
 	ensemble, err := lcretrievers.NewEnsembleRetriever([]lcretrievers.Retriever{
 		ladymRetriever{engine: m.engine, owner: ownerID, scope: scope, limit: perLeg},
 		ftsRetriever{repo: m.repo, owner: ownerID, scope: scope, limit: perLeg},

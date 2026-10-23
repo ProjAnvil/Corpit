@@ -191,7 +191,7 @@ func TestE2E_PhaseAutoTransition_PlanningToExecution(t *testing.T) {
 
 	// Send messages to meet the minimum message count for planning->execution transition
 	// DefaultPhaseRules requires at least 8 messages + consensus keyword
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		senderID := aliceID
 		content := "Planning message"
 		if i%2 == 1 {

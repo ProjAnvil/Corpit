@@ -372,8 +372,7 @@ type ErrorDetail struct {
 
 func errorHandler(c fiber.Ctx, err error) error {
 	code := fiber.StatusInternalServerError
-	var fe *fiber.Error
-	if errors.As(err, &fe) {
+	if fe, ok := errors.AsType[*fiber.Error](err); ok {
 		code = fe.Code
 	}
 	return c.Status(code).JSON(ErrorResponse{

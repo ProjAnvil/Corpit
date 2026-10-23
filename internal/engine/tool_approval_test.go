@@ -406,12 +406,9 @@ func TestConcurrentApprovals(t *testing.T) {
 
 	// Launch n concurrent approval requests.
 	for i := range n {
-		i := i
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i] = m.RequestApproval("agent-1", "Alice", "Bash", map[string]any{"i": i})
-		}()
+		})
 	}
 
 	// Wait for all pending to appear.
@@ -442,9 +439,9 @@ func TestConcurrentApprovals(t *testing.T) {
 func TestEventPublished_ApprovalNeeded(t *testing.T) {
 	m, eb := newTestApprovalManager(t)
 
-	var received int32
+	var received atomic.Int32
 	eb.Subscribe(engine.EventToolApprovalNeeded, func(e engine.Event) {
-		atomic.AddInt32(&received, 1)
+		received.Add(1)
 		data, ok := e.Data.(map[string]any)
 		assert.True(t, ok)
 		assert.Equal(t, "Bash", data["tool_name"])
@@ -457,7 +454,7 @@ func TestEventPublished_ApprovalNeeded(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		return atomic.LoadInt32(&received) == 1
+		return received.Load() == 1
 	}, time.Second, 10*time.Millisecond)
 
 	// Clean up.
@@ -470,10 +467,10 @@ func TestEventPublished_ApprovalNeeded(t *testing.T) {
 func TestEventPublished_ApprovalResolved(t *testing.T) {
 	m, eb := newTestApprovalManager(t)
 
-	var received int32
+	var received atomic.Int32
 	var resolvedDecision string
 	eb.Subscribe(engine.EventToolApprovalResolved, func(e engine.Event) {
-		atomic.AddInt32(&received, 1)
+		received.Add(1)
 		data, ok := e.Data.(map[string]any)
 		if ok {
 			resolvedDecision, _ = data["decision"].(string)
@@ -494,7 +491,7 @@ func TestEventPublished_ApprovalResolved(t *testing.T) {
 	require.NoError(t, m.Resolve(pending[0].ID, engine.ApprovalResponse{Decision: engine.DecisionAllow}))
 	<-done
 
-	assert.Equal(t, int32(1), atomic.LoadInt32(&received))
+	assert.Equal(t, int32(1), received.Load())
 	assert.Equal(t, "allow", resolvedDecision)
 }
 

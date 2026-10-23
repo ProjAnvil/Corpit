@@ -1053,8 +1053,7 @@ func TestScCoordinator_LoopDetectedDropsBatch(t *testing.T) {
 	cfg := engine.DefaultSpeakingCoordinatorConfig()
 	cfg.BatchWindow = 50 * time.Millisecond
 	sc := engine.NewSpeakingCoordinator(cfg, mgr)
-	ctx2, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx2 := t.Context()
 	sc.Start(ctx2)
 	defer sc.Stop()
 
@@ -1079,8 +1078,7 @@ func TestScCoordinator_PassContentSuppressed(t *testing.T) {
 	cfg := engine.DefaultSpeakingCoordinatorConfig()
 	cfg.BatchWindow = 50 * time.Millisecond
 	sc := engine.NewSpeakingCoordinator(cfg, mgr)
-	ctx2, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx2 := t.Context()
 	sc.Start(ctx2)
 	defer sc.Stop()
 
@@ -1105,8 +1103,7 @@ func TestScCoordinator_SendFailureContinues(t *testing.T) {
 	cfg := engine.DefaultSpeakingCoordinatorConfig()
 	cfg.BatchWindow = 50 * time.Millisecond
 	sc := engine.NewSpeakingCoordinator(cfg, mgr)
-	ctx2, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx2 := t.Context()
 	sc.Start(ctx2)
 	defer sc.Stop()
 

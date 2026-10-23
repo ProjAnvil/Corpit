@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -138,7 +137,7 @@ func load() ([]*CorpTemplate, error) {
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no corp templates embedded")
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b *CorpTemplate) int { return strings.Compare(a.ID, b.ID) })
 	return out, nil
 }
 

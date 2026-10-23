@@ -292,24 +292,24 @@ func TestPersistentEnvExists_TrueWhenPythonPresent(t *testing.T) {
 func TestCorpLock_SerializesSameCorp(t *testing.T) {
 	um, _ := newTestUvManager(t)
 
-	var inCritical int32
-	var maxConcurrent int32
-	var observed int32
+	var inCritical atomic.Int32
+	var maxConcurrent atomic.Int32
+	var observed atomic.Int32
 
 	run := func(corpName string, hold time.Duration) {
 		unlock := um.CorpLock(corpName)
 		defer unlock()
-		cur := atomic.AddInt32(&inCritical, 1)
+		cur := inCritical.Add(1)
 		// Track the high-water mark of concurrent critical sections.
 		for {
-			max := atomic.LoadInt32(&maxConcurrent)
-			if cur <= max || atomic.CompareAndSwapInt32(&maxConcurrent, max, cur) {
+			max := maxConcurrent.Load()
+			if cur <= max || maxConcurrent.CompareAndSwap(max, cur) {
 				break
 			}
 		}
 		time.Sleep(hold)
-		atomic.AddInt32(&inCritical, -1)
-		atomic.AddInt32(&observed, 1)
+		inCritical.Add(-1)
+		observed.Add(1)
 	}
 
 	const n = 8
@@ -328,28 +328,28 @@ func TestCorpLock_SerializesSameCorp(t *testing.T) {
 
 	// Within a single corp, only one critical section runs at a time, so
 	// the observed max concurrency is 1.
-	assert.Equal(t, int32(1), atomic.LoadInt32(&maxConcurrent),
+	assert.Equal(t, int32(1), maxConcurrent.Load(),
 		"per-corp lock must serialize same-corp writes")
-	assert.Equal(t, int32(n), atomic.LoadInt32(&observed))
+	assert.Equal(t, int32(n), observed.Load())
 }
 
 func TestCorpLock_DifferentCorpsRunConcurrently(t *testing.T) {
 	um, _ := newTestUvManager(t)
 
-	var inCritical int32
-	var maxConcurrent int32
+	var inCritical atomic.Int32
+	var maxConcurrent atomic.Int32
 	run := func(corpName string) {
 		unlock := um.CorpLock(corpName)
 		defer unlock()
-		cur := atomic.AddInt32(&inCritical, 1)
+		cur := inCritical.Add(1)
 		for {
-			max := atomic.LoadInt32(&maxConcurrent)
-			if cur <= max || atomic.CompareAndSwapInt32(&maxConcurrent, max, cur) {
+			max := maxConcurrent.Load()
+			if cur <= max || maxConcurrent.CompareAndSwap(max, cur) {
 				break
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
-		atomic.AddInt32(&inCritical, -1)
+		inCritical.Add(-1)
 	}
 
 	var wg sync.WaitGroup
@@ -362,7 +362,7 @@ func TestCorpLock_DifferentCorpsRunConcurrently(t *testing.T) {
 	}
 	wg.Wait()
 
-	assert.GreaterOrEqual(t, atomic.LoadInt32(&maxConcurrent), int32(2),
+	assert.GreaterOrEqual(t, maxConcurrent.Load(), int32(2),
 		"different corps should NOT serialize on each other")
 }
 

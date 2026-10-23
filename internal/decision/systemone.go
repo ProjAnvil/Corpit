@@ -45,9 +45,9 @@ func (e *SystemOneEngine) Name() string { return TypeSystemOne }
 
 // systemoneRequest is the /v1/systemone request body.
 type systemoneRequest struct {
-	Model     string                        `json:"model"`
-	State     string                        `json:"state"`
-	Questions map[string]systemoneQuestion  `json:"questions"`
+	Model     string                       `json:"model"`
+	State     string                       `json:"state"`
+	Questions map[string]systemoneQuestion `json:"questions"`
 }
 
 type systemoneQuestion struct {
@@ -121,7 +121,7 @@ func (e *SystemOneEngine) post(ctx context.Context, so *SystemOneOptions, apiKey
 	}
 
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		if attempt > 0 {
 			if ctx.Err() != nil {
 				break

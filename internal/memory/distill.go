@@ -76,17 +76,17 @@ func (d *Distiller) Distill(ctx context.Context, agentID string, limit int) (*Di
 	}
 
 	// 4. Extract text response
-	var text string
+	var text strings.Builder
 	for _, msg := range msgs {
 		for _, block := range msg.Content {
 			if block.Type == provider.ContentText {
-				text += block.Text
+				text.WriteString(block.Text)
 			}
 		}
 	}
 
 	// 5. Parse response into facts
-	facts := parseDistillResponse(text)
+	facts := parseDistillResponse(text.String())
 
 	// 6. Store each fact as a semantic memory
 	for _, fact := range facts {

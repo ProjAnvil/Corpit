@@ -202,7 +202,6 @@ func TestDSN26_Restricted_OutOfBoundsRead_Asks(t *testing.T) {
 
 func TestDSN26_AbsoluteBlacklist_DeniesAllTiers(t *testing.T) {
 	for _, tier := range []string{"restricted", "open", "supervised"} {
-		tier := tier
 		t.Run(tier, func(t *testing.T) {
 			_, enforcer, _, _ := setupEnforcerTestWithApproval(t, agent.LevelManager, engine.ReadDeny, nil, tier)
 			ctx := context.Background()

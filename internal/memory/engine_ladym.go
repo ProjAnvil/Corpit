@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/ProjAnvil/LadyM/adapter"
@@ -623,13 +624,7 @@ func (e *LadyMEngine) Reindex(ctx context.Context, ownerID, scope string) (int, 
 // hasAllTags reports whether tags contains every wanted tag.
 func hasAllTags(tags []string, want []string) bool {
 	for _, w := range want {
-		found := false
-		for _, t := range tags {
-			if t == w {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(tags, w)
 		if !found {
 			return false
 		}

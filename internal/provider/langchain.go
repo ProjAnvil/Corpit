@@ -115,8 +115,7 @@ func isRetryableLangChainError(err error) bool {
 	// Tripping the limit is deterministic for a given graph+input — retrying
 	// with the same MaxTurns just burns the attempt budget, so fail fast and
 	// let the application layer surface "increase max_turns" instead.
-	var recErr *lcTypes.GraphRecursionError
-	if errors.As(err, &recErr) {
+	if _, ok := errors.AsType[*lcTypes.GraphRecursionError](err); ok {
 		return false
 	}
 	// Typed non-retryable model errors (langchain-golang v0.10+): partners

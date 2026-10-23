@@ -98,7 +98,6 @@ func (h *Handler) EventStream(c fiber.Ctx) error {
 
 		var subs []engine.Subscription
 		for _, et := range allTypes {
-			et := et
 			sub := h.eng.EventBus.Subscribe(et, func(evt engine.Event) {
 				if len(filterSet) > 0 && !filterSet[evt.Type] {
 					return

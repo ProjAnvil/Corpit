@@ -98,8 +98,7 @@ func ClassifyError(err error) ErrorInfo {
 	// failure is wrapped into lcerrors.ProviderError by core/httpclient, so a
 	// typed probe gives exact categories that the old string sniffing could
 	// not (untyped providers used to fall through to unknown).
-	var perr *lcerrors.ProviderError
-	if errors.As(err, &perr) {
+	if perr, ok := errors.AsType[*lcerrors.ProviderError](err); ok {
 		switch perr.ModelKind {
 		case lcerrors.ModelKindAuth:
 			return ErrorInfo{Category: ErrCatAuth, Message: err.Error(), Retryable: false}

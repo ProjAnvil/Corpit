@@ -96,7 +96,7 @@ func newSemanticEmbedder(groups [][]string) *fakeEmbedder {
 
 func (f *fakeEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
 	vec := make([]float32, f.dims)
-	for _, tok := range strings.Fields(strings.ToLower(text)) {
+	for tok := range strings.FieldsSeq(strings.ToLower(text)) {
 		tok = strings.Trim(tok, ".,;:!?\"'()[]{}")
 		if i, ok := f.vocab[tok]; ok {
 			vec[i] = 1.0

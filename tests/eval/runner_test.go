@@ -186,10 +186,10 @@ func TestExtractAgentMessages_TruncatesAndLimits(t *testing.T) {
 	excessCount := maxAgentMessagesPerRun + 2
 	msgs := make([]*repository.Message, 0, excessCount)
 	longContent := ""
-	for i := 0; i < maxAgentMessageChars+100; i++ {
+	for range maxAgentMessageChars + 100 {
 		longContent += "x"
 	}
-	for i := 0; i < excessCount; i++ {
+	for i := range excessCount {
 		msgs = append(msgs, &repository.Message{
 			ID:       "msg-" + string(rune('a'+i)),
 			Content:  longContent,

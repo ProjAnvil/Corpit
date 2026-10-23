@@ -185,12 +185,12 @@ func (c *EvalConfig) loadFromFile(path string) error {
 			continue
 		}
 		// Split on first '='.
-		idx := strings.Index(line, "=")
-		if idx < 0 {
+		before, after, ok := strings.Cut(line, "=")
+		if !ok {
 			continue
 		}
-		key := strings.TrimSpace(line[:idx])
-		val := strings.TrimSpace(line[idx+1:])
+		key := strings.TrimSpace(before)
+		val := strings.TrimSpace(after)
 		// Strip surrounding quotes.
 		val = strings.Trim(val, `"'`)
 		kv[key] = val

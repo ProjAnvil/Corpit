@@ -34,17 +34,17 @@ type decidingMockProvider struct {
 	*mockAIProvider
 	decision    *provider.ReplyDecision
 	decideErr   error
-	decideCalls int32
+	decideCalls atomic.Int32
 	lastCtx     *provider.DecideContext
 }
 
 func (m *decidingMockProvider) DecideReply(_ context.Context, dc *provider.DecideContext) (*provider.ReplyDecision, error) {
-	atomic.AddInt32(&m.decideCalls, 1)
+	m.decideCalls.Add(1)
 	m.lastCtx = dc
 	return m.decision, m.decideErr
 }
 
-func (m *decidingMockProvider) DecideCalls() int { return int(atomic.LoadInt32(&m.decideCalls)) }
+func (m *decidingMockProvider) DecideCalls() int { return int(m.decideCalls.Load()) }
 
 // recordingMockProvider is an answer-path mock that records every prompt it
 // receives, letting tests distinguish WHICH pipeline stage invoked the

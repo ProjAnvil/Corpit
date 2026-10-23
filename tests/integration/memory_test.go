@@ -80,7 +80,7 @@ func TestMemory_SearchHierarchical(t *testing.T) {
 	require.NoError(t, err)
 
 	// Hierarchical search should find both agent and corp memories
-	results, err := mgr.SearchHierarchical(ctx, aliceID, env.DeptID, env.CorpID, "coding", 20)
+	results, err := mgr.SearchHierarchical(ctx, aliceID, "", env.DeptID, env.CorpID, "coding", 20)
 	require.NoError(t, err)
 	require.NotEmpty(t, results, "hierarchical search should find corp-level memory")
 

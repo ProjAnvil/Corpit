@@ -45,7 +45,7 @@ func List() ([]BundledSkill, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", p, err)
 		}
-		dir := strings.Split(strings.TrimPrefix(p, "bundled/"), "/")[0]
+		dir, _, _ := strings.Cut(strings.TrimPrefix(p, "bundled/"), "/")
 		fmName, desc := parseFrontmatter(string(raw))
 		name := dir
 		if name == "" {

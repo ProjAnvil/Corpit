@@ -393,8 +393,7 @@ func (um *UvManager) RunScript(ctx context.Context, scriptName, argsJSON string)
 	err = cmd.Run()
 	exitCode := 0
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			exitCode = exitErr.ExitCode()
 			err = nil // exit code captured; surface as part of ScriptResult
 		} else {

@@ -149,8 +149,7 @@ func waitForTurnCount(t *testing.T, sched *engine.OrchestrationScheduler, target
 
 func TestOrchSequential_TerminationGuarantee(t *testing.T) {
 	f := setupOrchTest(t, "sequential reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID:       f.roomID,
@@ -177,8 +176,7 @@ func TestOrchSequential_TerminationGuarantee(t *testing.T) {
 
 func TestOrchSequential_StopClosesDone(t *testing.T) {
 	f := setupOrchTest(t, "ok")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
@@ -202,8 +200,7 @@ func TestOrchSequential_StopClosesDone(t *testing.T) {
 
 func TestOrchSequential_MaxTurnsEffective(t *testing.T) {
 	f := setupOrchTest(t, "ok")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
@@ -227,8 +224,7 @@ func TestOrchSequential_MaxTurnsEffective(t *testing.T) {
 
 func TestOrchHandoff_StopClosesDone(t *testing.T) {
 	f := setupOrchTest(t, "handoff reply @Bob")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
@@ -251,8 +247,7 @@ func TestOrchHandoff_StopClosesDone(t *testing.T) {
 func TestOrchHandoff_TerminationGuarantee(t *testing.T) {
 	// No @ in replies → HandoffNoTargetPolicy(IdleLimit=2) must stop the loop.
 	f := setupOrchTest(t, "plain reply with no mention")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
@@ -280,8 +275,7 @@ func TestOrchSequential_ErrorNoLeak(t *testing.T) {
 	// All agents fail; the loop must not panic or hang.
 	f := setupOrchTestWithProvider(t, &stubProvider{failOnCall: true})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
@@ -298,8 +292,7 @@ func TestOrchSequential_ErrorNoLeak(t *testing.T) {
 
 func TestOrchSequential_DecisionRecordWritten(t *testing.T) {
 	f := setupOrchTest(t, "ok")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeSequential,
@@ -327,8 +320,7 @@ func TestOrchSequential_DecisionRecordWritten(t *testing.T) {
 
 func TestOrchSequential_NoGoroutineLeak(t *testing.T) {
 	f := setupOrchTest(t, "ok")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	before := runtime.NumGoroutine()
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -368,8 +360,7 @@ func newLenientCoordinator(chatMgr *engine.ChatRoomManager, capacity int) *engin
 
 func TestOrchConcurrent_StopClosesDone(t *testing.T) {
 	f := setupOrchTest(t, "concurrent reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, len(f.agentIDs))
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -394,8 +385,7 @@ func TestOrchConcurrent_StopClosesDone(t *testing.T) {
 
 func TestOrchConcurrent_AllAgentsReply(t *testing.T) {
 	f := setupOrchTest(t, "my-concurrent-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, len(f.agentIDs))
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -427,8 +417,7 @@ func TestOrchConcurrent_AllAgentsReply(t *testing.T) {
 
 func TestOrchConcurrent_ErrorNoLeak(t *testing.T) {
 	f := setupOrchTestWithProvider(t, &stubProvider{failOnCall: true})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, len(f.agentIDs))
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -447,8 +436,7 @@ func TestOrchConcurrent_ErrorNoLeak(t *testing.T) {
 
 func TestOrchConcurrent_MaxTurnsEffective(t *testing.T) {
 	f := setupOrchTest(t, "c-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, len(f.agentIDs))
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -471,8 +459,7 @@ func TestOrchConcurrent_MaxTurnsEffective(t *testing.T) {
 
 func TestOrchConcurrent_DecisionRecordWritten(t *testing.T) {
 	f := setupOrchTest(t, "d-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, len(f.agentIDs))
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -502,8 +489,7 @@ func TestOrchConcurrent_DecisionRecordWritten(t *testing.T) {
 
 func TestOrchGroupChat_StopClosesDone(t *testing.T) {
 	f := setupOrchTest(t, "gc reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -527,8 +513,7 @@ func TestOrchGroupChat_StopClosesDone(t *testing.T) {
 
 func TestOrchGroupChat_RoundRobinSelectsOne(t *testing.T) {
 	f := setupOrchTest(t, "gc-rr-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -555,8 +540,7 @@ func TestOrchGroupChat_RoundRobinSelectsOne(t *testing.T) {
 
 func TestOrchConcurrent_NoGoroutineLeak(t *testing.T) {
 	f := setupOrchTest(t, "leak reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, len(f.agentIDs))
 	before := runtime.NumGoroutine()
@@ -587,8 +571,7 @@ func TestOrchConcurrent_NoGoroutineLeak(t *testing.T) {
 // cap must close(done) once the cap is hit (Mock agents keep replying).
 func TestOrchConcurrent_TerminationGuarantee(t *testing.T) {
 	f := setupOrchTest(t, "c-term-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, len(f.agentIDs))
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -613,8 +596,7 @@ func TestOrchConcurrent_TerminationGuarantee(t *testing.T) {
 // not abort the loop), then a termination policy must stop the loop cleanly.
 func TestOrchHandoff_ErrorNoLeak(t *testing.T) {
 	f := setupOrchTestWithProvider(t, &stubProvider{failOnCall: true})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
@@ -648,8 +630,7 @@ func TestOrchHandoff_ErrorNoLeak(t *testing.T) {
 // TestOrchHandoff_MaxTurnsEffective: handoff must stop exactly when turnCount reaches MaxTurns.
 func TestOrchHandoff_MaxTurnsEffective(t *testing.T) {
 	f := setupOrchTest(t, "h-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
@@ -669,8 +650,7 @@ func TestOrchHandoff_MaxTurnsEffective(t *testing.T) {
 // non-empty Reason / SelectedBy on every turn (DSN §7.1 invariant 5).
 func TestOrchHandoff_DecisionRecordWritten(t *testing.T) {
 	f := setupOrchTest(t, "h-dr-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
 		RoomID: f.roomID, Mode: engine.ModeHandoff,
@@ -696,8 +676,7 @@ func TestOrchHandoff_DecisionRecordWritten(t *testing.T) {
 // must close(done) once the cap is reached even when agents keep replying.
 func TestOrchGroupChat_TerminationGuarantee(t *testing.T) {
 	f := setupOrchTest(t, "gc-term-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -721,8 +700,7 @@ func TestOrchGroupChat_TerminationGuarantee(t *testing.T) {
 // TestOrchGroupChat_MaxTurnsEffective: groupchat must not exceed MaxTurns across multiple triggers.
 func TestOrchGroupChat_MaxTurnsEffective(t *testing.T) {
 	f := setupOrchTest(t, "gc-mt-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -746,8 +724,7 @@ func TestOrchGroupChat_MaxTurnsEffective(t *testing.T) {
 // TestOrchGroupChat_ErrorNoLeak: groupchat fanout must not panic when all agents error.
 func TestOrchGroupChat_ErrorNoLeak(t *testing.T) {
 	f := setupOrchTestWithProvider(t, &stubProvider{failOnCall: true})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -773,8 +750,7 @@ func TestOrchGroupChat_ErrorNoLeak(t *testing.T) {
 
 func TestOrchHandoff_NoGoroutineLeak(t *testing.T) {
 	f := setupOrchTest(t, "h-leak")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	before := runtime.NumGoroutine()
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -796,8 +772,7 @@ func TestOrchHandoff_NoGoroutineLeak(t *testing.T) {
 
 func TestOrchGroupChat_NoGoroutineLeak(t *testing.T) {
 	f := setupOrchTest(t, "gc-leak")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	before := runtime.NumGoroutine()
@@ -865,8 +840,7 @@ func TestNewOrchestrationScheduler_GroupChatMissingCoordinator(t *testing.T) {
 // resolveGroupChatSelector default branch (SelectionFunc="") which the prior tests skipped.
 func TestNewOrchestrationScheduler_GroupChatDefaultPerceptionSelector(t *testing.T) {
 	f := setupOrchTest(t, "ok")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, 1)
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
@@ -890,8 +864,7 @@ func TestNewOrchestrationScheduler_GroupChatDefaultPerceptionSelector(t *testing
 // the scheduler picks agents in the configured order rather than member-join order.
 func TestOrchSequential_RespectsConfiguredAgentOrder(t *testing.T) {
 	f := setupOrchTest(t, "ok")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	// Reverse the join order to make the difference observable.
 	reversed := []string{f.agentIDs[2], f.agentIDs[1], f.agentIDs[0]}
@@ -935,8 +908,7 @@ func TestOrchSequential_RespectsConfiguredAgentOrder(t *testing.T) {
 func TestOrchConcurrent_FanoutTurnIDNoRace(t *testing.T) {
 	const numTriggers = 8
 	f := setupOrchTest(t, "fanout-race-reply")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	coord := newLenientCoordinator(f.chatMgr, len(f.agentIDs))
 	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{

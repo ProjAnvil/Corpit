@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -97,7 +98,7 @@ func readCapped(r io.Reader) ([]byte, bool) {
 			}
 			buf = append(buf, tmp[:n]...)
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return buf, false
 		}
 		if err != nil {

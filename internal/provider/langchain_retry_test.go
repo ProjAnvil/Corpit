@@ -62,22 +62,22 @@ func TestIsRetryableLangChainError(t *testing.T) {
 
 func TestWithLangChainRetry_SuccessOnFirstAttempt(t *testing.T) {
 	fastLangChainRetryBackoff(t)
-	var calls int32
+	var calls atomic.Int32
 	op := func(_ context.Context) (string, error) {
-		atomic.AddInt32(&calls, 1)
+		calls.Add(1)
 		return "ok", nil
 	}
 	result, err := withLangChainRetry(context.Background(), nil, op)
 	require.NoError(t, err)
 	assert.Equal(t, "ok", result)
-	assert.Equal(t, int32(1), atomic.LoadInt32(&calls))
+	assert.Equal(t, int32(1), calls.Load())
 }
 
 func TestWithLangChainRetry_SuccessAfterRetries(t *testing.T) {
 	fastLangChainRetryBackoff(t)
-	var calls int32
+	var calls atomic.Int32
 	op := func(_ context.Context) (string, error) {
-		n := atomic.AddInt32(&calls, 1)
+		n := calls.Add(1)
 		if n < 3 {
 			return "", errors.New("Unexpected status code 429")
 		}
@@ -86,21 +86,21 @@ func TestWithLangChainRetry_SuccessAfterRetries(t *testing.T) {
 	result, err := withLangChainRetry(context.Background(), nil, op)
 	require.NoError(t, err)
 	assert.Equal(t, "recovered", result)
-	assert.Equal(t, int32(3), atomic.LoadInt32(&calls))
+	assert.Equal(t, int32(3), calls.Load())
 }
 
 func TestWithLangChainRetry_ExhaustedReturnsRetriedAnnotation(t *testing.T) {
 	fastLangChainRetryBackoff(t)
-	var calls int32
+	var calls atomic.Int32
 	originalErr := errors.New("Unexpected status code 429")
 	op := func(_ context.Context) (string, error) {
-		atomic.AddInt32(&calls, 1)
+		calls.Add(1)
 		return "", originalErr
 	}
 	result, err := withLangChainRetry(context.Background(), nil, op)
 	require.Error(t, err)
 	assert.Empty(t, result)
-	assert.Equal(t, int32(langchainRetryMaxAttempts), atomic.LoadInt32(&calls))
+	assert.Equal(t, int32(langchainRetryMaxAttempts), calls.Load())
 	assert.Contains(t, err.Error(), "langchain query failed")
 	assert.Contains(t, err.Error(), "retried")
 	assert.Contains(t, err.Error(), fmt.Sprintf("%d times", langchainRetryMaxAttempts))
@@ -109,15 +109,15 @@ func TestWithLangChainRetry_ExhaustedReturnsRetriedAnnotation(t *testing.T) {
 
 func TestWithLangChainRetry_NonRetryableReturnsImmediately(t *testing.T) {
 	fastLangChainRetryBackoff(t)
-	var calls int32
+	var calls atomic.Int32
 	originalErr := lcerrors.NewProviderError("openai", "/chat/completions", 401, "unauthorized", 0)
 	op := func(_ context.Context) (string, error) {
-		atomic.AddInt32(&calls, 1)
+		calls.Add(1)
 		return "", originalErr
 	}
 	_, err := withLangChainRetry(context.Background(), nil, op)
 	require.Error(t, err)
-	assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "non-retryable must not retry")
+	assert.Equal(t, int32(1), calls.Load(), "non-retryable must not retry")
 	assert.ErrorIs(t, err, originalErr)
 }
 

@@ -52,10 +52,7 @@ func Paginate[T any](items []T, cursor string, limit int, getID func(T) string) 
 		}
 	}
 
-	end := start + limit
-	if end > len(items) {
-		end = len(items)
-	}
+	end := min(start+limit, len(items))
 
 	page := items[start:end]
 	hasMore := end < len(items)

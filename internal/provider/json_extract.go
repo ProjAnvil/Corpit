@@ -117,18 +117,18 @@ func stripMarkdownFence(raw string) (string, bool) {
 	if !strings.HasPrefix(trimmed, "```") {
 		return raw, false
 	}
-	nl := strings.IndexByte(trimmed, '\n')
-	if nl < 0 {
+	before, after, ok := strings.Cut(trimmed, "\n")
+	if !ok {
 		return raw, false
 	}
-	openLine := trimmed[:nl]
+	openLine := before
 	// openLine looks like "```json" — validate the language tag (if any)
 	// is not itself another fence marker.
 	lang := strings.TrimSpace(strings.TrimPrefix(openLine, "```"))
 	if strings.Contains(lang, "```") {
 		return raw, false
 	}
-	body := trimmed[nl+1:]
+	body := after
 	closeIdx := strings.LastIndex(body, "```")
 	if closeIdx < 0 {
 		return raw, false

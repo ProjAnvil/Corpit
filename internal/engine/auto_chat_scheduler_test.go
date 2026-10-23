@@ -126,8 +126,7 @@ func setupAutoChatTest(t *testing.T) *autoChatTestFixture {
 
 func TestAutoChat_SilenceFilter(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -164,8 +163,7 @@ func TestAutoChat_SilenceFilter(t *testing.T) {
 
 func TestAutoChat_MentionOverride(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -226,8 +224,7 @@ func helperReplierIDs(t *testing.T, f *autoChatTestFixture, limit int) map[strin
 // only the mentioned agent may speak; all others are silenced.
 func TestAutoChat_MentionExclusive_SingleMention(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -273,8 +270,7 @@ func TestAutoChat_MentionExclusive_SingleMention(t *testing.T) {
 // @mentioning two agents lets both reply, while the unmentioned third is silent.
 func TestAutoChat_MentionExclusive_MultipleMentions(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -314,8 +310,7 @@ func TestAutoChat_MentionExclusive_MultipleMentions(t *testing.T) {
 // exclusive gate does not engage. This is a non-regression guard.
 func TestAutoChat_MentionExclusive_NoMentionBroadcast(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -359,8 +354,7 @@ func TestAutoChat_MentionExclusive_NoMentionBroadcast(t *testing.T) {
 // exclusive gate must not force it).
 func TestAutoChat_MentionPriority_NonMentionedCanSpeak(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -415,8 +409,7 @@ func TestAutoChat_MentionExclusive_DirectRoomUnaffected(t *testing.T) {
 
 func TestAutoChat_SocialGraphUpdate(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -444,8 +437,7 @@ func TestAutoChat_SocialGraphUpdate(t *testing.T) {
 
 func TestAutoChat_MaxTurns(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -472,8 +464,7 @@ func TestAutoChat_MaxTurns(t *testing.T) {
 
 func TestAutoChat_TopicShift(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -527,8 +518,7 @@ func TestAutoChat_LoopBreak(t *testing.T) {
 
 func TestAutoChat_DegradationMinimal(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -563,8 +553,7 @@ func TestAutoChat_DegradationMinimal(t *testing.T) {
 
 func TestAutoChat_DegradationReduced(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -594,8 +583,7 @@ func TestAutoChat_DegradationReduced(t *testing.T) {
 
 func TestAutoChat_DecisionRecordPersist(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -633,8 +621,7 @@ func TestAutoChat_DecisionRecordPersist(t *testing.T) {
 
 func TestAutoChat_DetectIgnored_BasicCase(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -667,8 +654,7 @@ func TestAutoChat_DetectIgnored_BasicCase(t *testing.T) {
 
 func TestAutoChat_DetectIgnored_NoIgnoreWhenMentioned(t *testing.T) {
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()
@@ -802,8 +788,7 @@ func setupDirectChatTest(t *testing.T, prov provider.AIProvider) *directChatTest
 func TestAutoChat_DirectReply_WholeOutput(t *testing.T) {
 	mockProv := &testMockProvider{response: "Hello from whole-output!"}
 	f := setupDirectChatTest(t, mockProv)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	// Capture stream events
 	var deltas []engine.Event
@@ -874,8 +859,7 @@ func TestAutoChat_DirectReply_Streaming(t *testing.T) {
 		chunks:   []string{"Hello ", "from ", "streaming!"},
 	}
 	f := setupDirectChatTest(t, mockProv)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	// Capture stream events
 	var deltas []engine.Event
@@ -957,8 +941,7 @@ func TestAutoChat_DirectReply_StreamingFallback(t *testing.T) {
 	// testMockProvider only implements AIProvider (not StreamingProvider)
 	mockProv := &testMockProvider{response: "Fallback reply"}
 	f := setupDirectChatTest(t, mockProv)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	var deltas []engine.Event
 	var streamEnds []engine.Event
@@ -1031,8 +1014,7 @@ func TestAutoChat_DirectReply_StreamingFallback(t *testing.T) {
 func TestAutoChat_EpisodicCounters_ConcurrentAccess_NoRace(t *testing.T) {
 	t.Parallel()
 	f := setupAutoChatTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	f.coordinator.Start(ctx)
 	defer f.coordinator.Stop()

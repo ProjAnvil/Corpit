@@ -43,9 +43,9 @@ func TestSetRetryCallback_PropagatedToProvider(t *testing.T) {
 	}
 	rt := agent.NewRuntime(makeTestProfile(), prov, nil)
 
-	var calls int32
+	var calls atomic.Int32
 	cb := provider.RetryCallback(func(_, _ int, _ error, _ bool) {
-		atomic.AddInt32(&calls, 1)
+		calls.Add(1)
 	})
 	rt.SetRetryCallback(cb)
 	_, err := rt.Chat(context.Background(), "hi")
@@ -56,7 +56,7 @@ func TestSetRetryCallback_PropagatedToProvider(t *testing.T) {
 	require.NotNil(t, opts.OnRetry, "OnRetry must be forwarded to provider")
 	// The forwarded OnRetry wraps the original cb; invoking it should fire cb.
 	opts.OnRetry(1, 3, errors.New("trigger"), true)
-	assert.Equal(t, int32(1), atomic.LoadInt32(&calls),
+	assert.Equal(t, int32(1), calls.Load(),
 		"forwarded OnRetry must invoke the original callback")
 }
 

@@ -34,33 +34,33 @@ func TestEventBus_SubscribeAndPublish(t *testing.T) {
 
 func TestEventBus_MultipleHandlers(t *testing.T) {
 	eb := engine.NewEventBus()
-	var count int32
+	var count atomic.Int32
 
 	eb.Subscribe(engine.EventRoomMessage, func(e engine.Event) {
-		atomic.AddInt32(&count, 1)
+		count.Add(1)
 	})
 	eb.Subscribe(engine.EventRoomMessage, func(e engine.Event) {
-		atomic.AddInt32(&count, 1)
+		count.Add(1)
 	})
 
 	eb.Publish(engine.Event{Type: engine.EventRoomMessage})
-	assert.Equal(t, int32(2), atomic.LoadInt32(&count))
+	assert.Equal(t, int32(2), count.Load())
 }
 
 func TestEventBus_Unsubscribe(t *testing.T) {
 	eb := engine.NewEventBus()
-	var count int32
+	var count atomic.Int32
 
 	sub := eb.Subscribe(engine.EventRoomMessage, func(e engine.Event) {
-		atomic.AddInt32(&count, 1)
+		count.Add(1)
 	})
 
 	eb.Publish(engine.Event{Type: engine.EventRoomMessage})
-	assert.Equal(t, int32(1), atomic.LoadInt32(&count))
+	assert.Equal(t, int32(1), count.Load())
 
 	eb.Unsubscribe(sub)
 	eb.Publish(engine.Event{Type: engine.EventRoomMessage})
-	assert.Equal(t, int32(1), atomic.LoadInt32(&count))
+	assert.Equal(t, int32(1), count.Load())
 }
 
 func TestEventBus_SubscriberCount(t *testing.T) {
@@ -79,16 +79,16 @@ func TestEventBus_SubscriberCount(t *testing.T) {
 
 func TestEventBus_PublishAsync(t *testing.T) {
 	eb := engine.NewEventBus()
-	var count int32
+	var count atomic.Int32
 	var wg sync.WaitGroup
 	wg.Add(2)
 
 	eb.Subscribe(engine.EventRoomMessage, func(e engine.Event) {
-		atomic.AddInt32(&count, 1)
+		count.Add(1)
 		wg.Done()
 	})
 	eb.Subscribe(engine.EventRoomMessage, func(e engine.Event) {
-		atomic.AddInt32(&count, 1)
+		count.Add(1)
 		wg.Done()
 	})
 
@@ -102,7 +102,7 @@ func TestEventBus_PublishAsync(t *testing.T) {
 
 	select {
 	case <-done:
-		assert.Equal(t, int32(2), atomic.LoadInt32(&count))
+		assert.Equal(t, int32(2), count.Load())
 	case <-time.After(2 * time.Second):
 		t.Fatal("async publish timed out")
 	}
@@ -183,18 +183,16 @@ func TestEventBus_UnsubscribeCleanupLastHandler(t *testing.T) {
 
 func TestEventBus_ConcurrentSubscribePublish(t *testing.T) {
 	eb := engine.NewEventBus()
-	var count int32
+	var count atomic.Int32
 	var wg sync.WaitGroup
 
 	// Concurrent subscribe
 	for range 10 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			eb.Subscribe(engine.EventRoomMessage, func(e engine.Event) {
-				atomic.AddInt32(&count, 1)
+				count.Add(1)
 			})
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -202,15 +200,13 @@ func TestEventBus_ConcurrentSubscribePublish(t *testing.T) {
 
 	// Concurrent publish
 	for range 5 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			eb.Publish(engine.Event{Type: engine.EventRoomMessage})
-		}()
+		})
 	}
 	wg.Wait()
 
-	assert.Equal(t, int32(50), atomic.LoadInt32(&count))
+	assert.Equal(t, int32(50), count.Load())
 }
 
 func TestEventBus_SubscribeAll_CoversAllTypes(t *testing.T) {

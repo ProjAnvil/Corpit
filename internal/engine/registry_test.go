@@ -215,11 +215,9 @@ func TestAgentRegistry_Clear_ConcurrentWithRegister(t *testing.T) {
 		}(i)
 	}
 	for range 5 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			reg.Clear()
-		}()
+		})
 	}
 	wg.Wait()
 

@@ -193,7 +193,6 @@ func TestManager_SyncToFile_Concurrent(t *testing.T) {
 	var mu sync.Mutex
 	successCount := 0
 	for i := range numGoroutines {
-		i := i
 		g.Go(func() error {
 			owner := "agent-concurrent-" + string(rune('A'+i))
 			if err := mgr.SyncToFile(gctx, owner, memory.ScopeAgent, dirs[i]); err != nil {

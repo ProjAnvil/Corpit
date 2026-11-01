@@ -32,14 +32,18 @@ func (s *Server) registerSocialTools() {
 			`2nd-degree contacts: MATCH (a {key:"<your_agent_id>"})-[:CO_DISCUSSED|MENTIONED*1..2]->(b:agent) RETURN b ` +
 			`; strong direct ties: MATCH (a {key:"<your_agent_id>"})-[e]->(b) WHERE e.weight > 1.0 RETURN b, e ORDER BY e.weight DESC ` +
 			"; who mentions whom: MATCH (a:agent)-[e:MENTIONED]->(b:agent) RETURN a.key, b.key, e.weight. " +
-			"Get your own key from corpit_whoami. LIMITS: edge-property filters (e.weight) only work on fixed single-hop edges — " +
+			"Get your own key from corpit_whoami. Clause pipeline: repeated MATCH clauses join on shared variables, " +
+			"WITH projects into a new scope (WITH ... WHERE filters after the projection), OPTIONAL MATCH keeps unmatched rows " +
+			"(missed variables read null), SKIP lands in RETURN/WITH trailers. " +
+			"LIMITS: write clauses (CREATE/SET/DELETE/DETACH DELETE/MERGE/INDEX/CONSTRAINT DDL) are rejected — this tool is read-only; " +
+			"edge-property filters (e.weight) only work on fixed single-hop edges — " +
 			"variable-length hops (*1..3) cannot filter edge properties. Very recent interactions (sub-second) may not be reflected yet.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"query": map[string]any{
 					"type":        "string",
-					"description": "Cypher-subset query. Must start with MATCH; write clauses do not exist in this subset.",
+					"description": "Read-only Cypher query starting with MATCH or OPTIONAL MATCH; write clauses are rejected.",
 				},
 				"limit": map[string]any{
 					"type":        "number",

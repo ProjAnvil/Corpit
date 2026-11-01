@@ -1,7 +1,8 @@
 # DSN_41: Vectra 内置社交图谱引擎
 
-> **状态:已实施(spec v2 + plan v2 双审计通过;实施见 git log `feat(engine): DSN_41`)**
-> **依赖:`github.com/projanvil/vectra@v0.2.1`(同 org 仓库,零第三方依赖,纯标准库)**
+> **状态:已实施(spec v2 + plan v2 双审计通过;实施见 git log `feat(engine)`)**
+> **依赖:`github.com/projanvil/vectra`(同 org 仓库,零第三方依赖,纯标准库);初始 v0.2.1 → 2026-10 v0.6.0(DSN_43 升级)→ 2026-11-01 v0.14.4**
+> **v0.14.4 升级适配(2026-11-01)**:vectra v0.7 起写路径改为「absorption window(吸收窗口)」模型——pend 写只有开窗 goroutine 自己能物化(publisher 的 `Clone()` 是非 owner,flush 无效),且 v0.7 溶解了 sealed 写门、v0.14 引入 Cypher 写语法。适配三点:(1) 所有 live 图写方法(`RecordInteraction`/`DecayAll`/`EnsureAgentNode`/`migrateFromLegacy`)的镜像段包进 `live.Batch`——Batch 边界无条件 `publishLayer`,跨 goroutine 安全,且多步写单层原子发布;(2) `live.SetAutoCompact(32)` 治理每写一层带来的层栈增长;(3) `CypherQuery` 入口 `vectra.CypherIsWrite` 预检拒绝写语句(DSN_43 只读契约改由适配层执行,见 `ErrSocialQueryReadOnly`)。同时 v0.13 的子句管线(WITH/UNWIND/OPTIONAL MATCH/重复 MATCH/SKIP)让 DSN_43 工具的可用查询语法自动扩宽。
 > **关联:DSN_18(自动群聊与社交图谱原始设计)、DSN_21(关系图谱页面与 API)**
 > **实施计划:[DSN_41_implementation_plan.md](DSN_41_implementation_plan.md)**
 

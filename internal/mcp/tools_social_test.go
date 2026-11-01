@@ -54,6 +54,27 @@ func TestSocialQuery_ArgumentValidation(t *testing.T) {
 	require.Len(t, out.(map[string]any)["rows"], 0, "empty graph yields zero rows")
 }
 
+// vectra v0.14 grew a Cypher write grammar and dissolved the sealed
+// mutation gates; the adapter's read-only gate (engine.ErrSocialQueryReadOnly)
+// must surface verbatim through the tool so agents get a self-correctable
+// error instead of a mutation.
+func TestSocialQuery_WriteClausesRejectedAtToolLayer(t *testing.T) {
+	env := mcNewEnv(t)
+	s := env.server
+	ensureSocialGraph(t, env)
+
+	for _, q := range []string{
+		`CREATE (n:agent {key:"evil"})`,
+		`MATCH (a) DELETE a`,
+		`MERGE (n:agent {key:"evil"})`,
+		`CREATE INDEX ON (a.name)`,
+	} {
+		_, err := s.handleSocialQuery(context.Background(), nil, map[string]any{"query": q})
+		require.Error(t, err, "write statement must be rejected: %s", q)
+		assert.ErrorContains(t, err, "read-only")
+	}
+}
+
 func TestSocialConnections_SessionFallbackAndUnknown(t *testing.T) {
 	env := mcNewEnv(t)
 	s := env.server

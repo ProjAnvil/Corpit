@@ -32,6 +32,20 @@ var EdgeWeights = map[string]float64{
 // MaxEdgeWeight is the upper bound for edge weight to prevent infinite accumulation.
 const MaxEdgeWeight = 5.0
 
+// socialLayerCompactMax caps the live graph's unmerged layer stack: every
+// write method publishes one layer via Batch, and vectra's governor folds
+// the stack back into one layer once it reaches this many (v0.8
+// SetAutoCompact; 0 disables).
+const socialLayerCompactMax = 32
+
+// ErrSocialQueryReadOnly rejects Cypher write statements before they reach
+// the published snapshot. vectra v0.14 grew a write grammar (CREATE / SET /
+// DELETE / DETACH DELETE / MERGE / index & constraint DDL) and v0.7
+// dissolved the sealed-mutation gates, so the DSN_43 "no write clauses
+// exist" guarantee now has to be enforced here instead of inherited from
+// the engine.
+var ErrSocialQueryReadOnly = fmt.Errorf("social graph query is read-only; write clauses (CREATE/SET/DELETE/MERGE/INDEX/CONSTRAINT) are rejected")
+
 // Node labels used in the Vectra graph. Endpoints that are not registered
 // agents (the literal "human" inviter, human user senders) are first-class
 // nodes with the external label — their edges participate in scoring
@@ -169,6 +183,15 @@ func NewSocialGraph(deps SocialGraphDeps) *SocialGraph {
 	// sealed graph is a no-op, never an error). The legacy-migration first
 	// flush above therefore writes no declaration; the next flush
 	// (debounce/ticker/Close) self-heals the snapshot.
+	// DSN_41 adaptation for vectra v0.7+ direct-mode semantics: every write
+	// method's live-graph mirror runs inside one Batch, so the boundary
+	// materializes it as a single published layer. Without this, writes sit
+	// in the absorption window owned by whichever goroutine happened to open
+	// it, and the publisher goroutine's Clone() — a non-owner — would keep
+	// snapshotting the last published generation (an empty graph after
+	// boot). maxLayers caps the resulting per-write layer stack; vectra's
+	// governor folds it back into one layer.
+	sg.live.SetAutoCompact(socialLayerCompactMax)
 	sg.live.IndexProperty("name")
 
 	sg.pub.publishOnce() // synchronous first publish: no nil-published window
@@ -186,20 +209,25 @@ func (g *SocialGraph) RecordInteraction(_ context.Context, fromID, toID, edgeTyp
 	}
 
 	g.mu.Lock()
-	g.ensureNodeLocked(fromID)
-	g.ensureNodeLocked(toID)
-	key := edgeKey{from: fromID, to: toID, edgeType: edgeType}
-	now := time.Now().UTC()
-	if d, ok := g.idx[key]; ok {
-		d.weight = math.Min(d.weight+weight, MaxEdgeWeight)
-		d.eventCount++
-		d.lastUpdate = now
-		g.setEdgeLocked(key, *d)
-	} else {
-		g.setEdgeLocked(key, edgeData{weight: weight, eventCount: 1, lastUpdate: now, createdAt: now})
-	}
+	err := g.live.Batch(func(*vectra.Graph) {
+		g.ensureNodeLocked(fromID)
+		g.ensureNodeLocked(toID)
+		key := edgeKey{from: fromID, to: toID, edgeType: edgeType}
+		now := time.Now().UTC()
+		if d, ok := g.idx[key]; ok {
+			d.weight = math.Min(d.weight+weight, MaxEdgeWeight)
+			d.eventCount++
+			d.lastUpdate = now
+			g.setEdgeLocked(key, *d)
+		} else {
+			g.setEdgeLocked(key, edgeData{weight: weight, eventCount: 1, lastUpdate: now, createdAt: now})
+		}
+	})
 	g.bumpLocked()
 	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	g.pub.Wake()
 	return nil
 }
@@ -256,15 +284,20 @@ func (g *SocialGraph) GetGroupEngagement(ctx context.Context, agentID string, se
 func (g *SocialGraph) DecayAll(_ context.Context) (int, error) {
 	g.mu.Lock()
 	factor := math.Exp(-g.decayRate)
-	for key, d := range g.idx {
-		d.weight *= factor
-		g.setEdgeLocked(key, *d)
-	}
-	g.lastDecay = time.Now().UTC()
-	g.writeMetaLocked()
+	err := g.live.Batch(func(*vectra.Graph) {
+		for key, d := range g.idx {
+			d.weight *= factor
+			g.setEdgeLocked(key, *d)
+		}
+		g.lastDecay = time.Now().UTC()
+		g.writeMetaLocked()
+	})
 	g.bumpLocked()
 	n := len(g.idx)
 	g.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
 
 	g.pub.Wake()
 	g.pub.FlushNow()
@@ -295,7 +328,9 @@ func (g *SocialGraph) GetInteractionRatio(_ context.Context, agentID string) (co
 func (g *SocialGraph) EnsureAgentNode(id, name, role string) {
 	g.mu.Lock()
 	g.nodeMeta[id] = nodeInfo{label: nodeLabelAgent, name: name, role: role}
-	g.live.AddNode(id, nodeLabelAgent, agentNodeProps(name, role))
+	_ = g.live.Batch(func(*vectra.Graph) {
+		g.live.AddNode(id, nodeLabelAgent, agentNodeProps(name, role))
+	})
 	g.bumpLocked()
 	g.mu.Unlock()
 	g.pub.Wake()
@@ -464,6 +499,14 @@ func (g *SocialGraph) CypherQuery(query string, limit int) (columns []string, ro
 	if limit <= 0 {
 		limit = 50
 	}
+	// DSN_43 read-only gate (see ErrSocialQueryReadOnly): classify before
+	// executing. Parse errors surface unchanged, exactly as the engine
+	// itself would report them.
+	if isWrite, clsErr := vectra.CypherIsWrite(query); clsErr != nil {
+		return nil, nil, 0, false, clsErr
+	} else if isWrite {
+		return nil, nil, 0, false, ErrSocialQueryReadOnly
+	}
 	pub := g.published.Load()
 	if pub == nil {
 		return nil, nil, 0, false, nil
@@ -529,15 +572,19 @@ func (g *SocialGraph) migrateFromLegacy(repo *repository.SocialEdgeRepo, agentIn
 	if err != nil {
 		return 0, fmt.Errorf("list legacy social edges: %w", err)
 	}
-	for _, le := range edges {
-		g.migrateNodeLocked(le.FromID, agentInfo)
-		g.migrateNodeLocked(le.ToID, agentInfo)
-		g.setEdgeLocked(edgeKey{from: le.FromID, to: le.ToID, edgeType: le.EdgeType}, edgeData{
-			weight:     le.Weight,
-			eventCount: le.EventCount,
-			lastUpdate: le.LastUpdate.UTC(),
-			createdAt:  le.CreatedAt.UTC(),
-		})
+	if bErr := g.live.Batch(func(*vectra.Graph) {
+		for _, le := range edges {
+			g.migrateNodeLocked(le.FromID, agentInfo)
+			g.migrateNodeLocked(le.ToID, agentInfo)
+			g.setEdgeLocked(edgeKey{from: le.FromID, to: le.ToID, edgeType: le.EdgeType}, edgeData{
+				weight:     le.Weight,
+				eventCount: le.EventCount,
+				lastUpdate: le.LastUpdate.UTC(),
+				createdAt:  le.CreatedAt.UTC(),
+			})
+		}
+	}); bErr != nil {
+		return 0, bErr
 	}
 	g.bumpLocked()
 	return len(edges), nil

@@ -102,9 +102,82 @@ func TestCypherQuery_TruncationAndTotal(t *testing.T) {
 
 func TestCypherQuery_ParseErrorCarriesPosition(t *testing.T) {
 	sg := seedSocialWorld(t)
-	_, _, _, _, err := sg.CypherQuery(`DELETE (a)`, 0)
+	_, _, _, _, err := sg.CypherQuery(`MATCH (a RETRUN a`, 0)
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "expected MATCH")
+}
+
+// TestCypherQuery_WriteClausesRejected pins the DSN_43 read-only contract
+// against the vectra v0.14 Cypher write grammar: since v0.7 dissolved the
+// sealed gates (ErrSealed is deprecated and unreturned), the engine no
+// longer rejects mutations on a sealed snapshot by itself, so the adapter
+// must classify and reject write statements before they reach the
+// published graph.
+func TestCypherQuery_WriteClausesRejected(t *testing.T) {
+	sg := seedSocialWorld(t)
+	pub := sg.published.Load()
+	require.NotNil(t, pub)
+	beforeNodes, beforeEdges := pub.NodeCount(), pub.EdgeCount()
+
+	cases := map[string]string{
+		"CREATE node":       `CREATE (n:agent {key:"evil", name:"Evil"})`,
+		"SET prop":          `MATCH (a {key:"alice"}) SET a.name = "pwned"`,
+		"DELETE node":       `MATCH (a {key:"alice"}) DELETE a`,
+		"DETACH DELETE":     `MATCH (a {key:"alice"}) DETACH DELETE a`,
+		"MERGE":             `MERGE (n:agent {key:"evil"})`,
+		"CREATE INDEX":      `CREATE INDEX ON (a.name)`,
+		"CREATE CONSTRAINT": `CREATE CONSTRAINT FOR (n:agent) REQUIRE n.key IS UNIQUE`,
+	}
+	for name, q := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, _, _, _, err := sg.CypherQuery(q, 0)
+			require.Error(t, err, "write clause must be rejected")
+			assert.ErrorContains(t, err, "read-only")
+		})
+	}
+
+	// The published snapshot is untouched by every rejected statement.
+	assert.Equal(t, beforeNodes, pub.NodeCount(), "no node may appear in the published snapshot")
+	assert.Equal(t, beforeEdges, pub.EdgeCount(), "no edge may disappear from the published snapshot")
+	_, ok := pub.NodeByKey("evil")
+	assert.False(t, ok, "the CREATE'd rogue node must not exist")
+	n, ok := pub.NodeByKey("alice")
+	require.True(t, ok)
+	assert.Equal(t, "Alice", n.Props["name"], "SET must not have landed on the published snapshot")
+}
+
+// TestCypherQuery_ClausePipeline pins the vectra v0.13 clause grammar
+// (WITH / OPTIONAL MATCH / repeated MATCH) working through the adapter —
+// the query shapes DSN_43 could not express on the v0.6 single-MATCH
+// subset.
+func TestCypherQuery_ClausePipeline(t *testing.T) {
+	sg := seedSocialWorld(t)
+
+	t.Run("WITH projection then WHERE", func(t *testing.T) {
+		_, rows, _, _, err := sg.CypherQuery(
+			`MATCH (a {key:"alice"})-[e:CO_DISCUSSED]->(b:agent) WITH b, e.weight AS w WHERE w > 1.0 RETURN b.key, w`, 0)
+		require.NoError(t, err)
+		require.Len(t, rows, 1, "the strong alice->bob tie passes the post-projection WHERE")
+		assert.Equal(t, "bob", rows[0]["b.key"])
+	})
+
+	t.Run("OPTIONAL MATCH keeps unmatched rows", func(t *testing.T) {
+		// carol has no outgoing edges in the seeded world.
+		_, rows, _, _, err := sg.CypherQuery(
+			`MATCH (a {key:"carol"}) OPTIONAL MATCH (a)-[e]->(b) RETURN a.key, b.key`, 0)
+		require.NoError(t, err)
+		require.Len(t, rows, 1, "the unmatched row survives OPTIONAL MATCH")
+		assert.Equal(t, "carol", rows[0]["a.key"])
+		assert.Nil(t, rows[0]["b.key"], "the missed pattern variable reads null")
+	})
+
+	t.Run("repeated MATCH joins shared variables", func(t *testing.T) {
+		// 2-hop reachability: alice -> bob (CO_DISCUSSED), bob -> carol (MENTIONED).
+		_, rows, _, _, err := sg.CypherQuery(
+			`MATCH (a {key:"alice"})-[:CO_DISCUSSED]->(b) MATCH (b)-[:MENTIONED]->(c) RETURN c.key`, 0)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, "carol", rows[0]["c.key"])
+	})
 }
 
 func TestCypherQuery_NilPublishedDefensive(t *testing.T) {

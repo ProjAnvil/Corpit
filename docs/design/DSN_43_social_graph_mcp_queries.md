@@ -1,8 +1,8 @@
 # DSN_43: Agent 自助社交图谱查询(MCP 内部工具 + Cypher)
 
 > **状态:已实施(实施计划见 [DSN_43_implementation_plan.md](DSN_43_implementation_plan.md);实施中发现并修正:Cypher 子集不支持 RETURN DISTINCT——行身份语义下重复行本就折叠,工具描述/测试/spec 示例同步去除)**
-> **修订记录:v2 吸收审计 MAJOR×2(变长边不可过滤边属性——示例/文档/测试三处改写;IndexProperty 必须钉在 restore 之后——恢复路径整体替换 live 图,先声明会被静默丢弃且永不自愈)与 MINOR×7({key:} 锚定是扫描非索引、handler nil 守卫、connections 的 agent_id 缺省回退与未知 key 语义、截断位置钉死在适配方法、包数 17、锚点修正、1M 边界内存注记)**
-> **依赖:`github.com/projanvil/vectra v0.6.0`(Cypher 子集/类型化索引,8d03067 已升级)、DSN_41 社交图谱引擎、DSN_42 W1 外部 MCP 装配**
+> **修订记录:v2 吸收审计 MAJOR×2(变长边不可过滤边属性——示例/文档/测试三处改写;IndexProperty 必须钉在 restore 之后——恢复路径整体替换 live 图,先声明会被静默丢弃且永不自愈)与 MINOR×7({key:} 锚定是扫描非索引、handler nil 守卫、connections 的 agent_id 缺省回退与未知 key 语义、截断位置钉死在适配方法、包数 17、锚点修正、1M 边界内存注记);v0.14.4 升级(2026-11-01)——v0.13 子句管线(WITH/UNWIND/OPTIONAL MATCH/重复 MATCH join/SKIP)扩宽 agent 可用语法,工具描述已同步;v0.14 引入 Cypher 写语法(CREATE/SET/DELETE/MERGE/DDL)且 v0.7 起密封图不再拒写,「子集天然无写子句」的安全论证失效——只读契约改由 `SocialGraph.CypherQuery` 入口的 `vectra.CypherIsWrite` 预检执行(`ErrSocialQueryReadOnly`),写语句在到达 published 快照前被拒**
+> **依赖:`github.com/projanvil/vectra v0.14.4`(2026-11-01 自 v0.6.0 升级)、DSN_41 社交图谱引擎、DSN_42 W1 外部 MCP 装配**
 > **关联:DSN_18(社交图谱原始设计)、DSN_41(Vectra 内置引擎,§10 后续机会)、DSN_42(langchain v0.11 能力落地)**
 
 ---

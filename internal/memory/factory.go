@@ -146,6 +146,56 @@ func buildLadyMEmbedder(deps EngineDeps, opts LadyMOptions) (EmbeddingProvider, 
 	}
 }
 
+// ParseEmbeddingOptions extracts the LadyM embedding options from a corp's
+// memory_engine config JSON (DSN_49 C2 auxiliary wiring). Lenient by
+// design: any parse failure yields the zero options (hashing → the caller
+// disables the feature) instead of an error — auxiliary features degrade,
+// they never block startup.
+func ParseEmbeddingOptions(configJSON string) LadyMOptions {
+	if configJSON == "" {
+		return LadyMOptions{}
+	}
+	cfg, ok := parseEngineConfigJSON(configJSON)
+	if !ok || cfg.LadyMOptions == nil {
+		return LadyMOptions{}
+	}
+	return *cfg.LadyMOptions
+}
+
+// BuildEmbedderBestEffort constructs an embedding provider for auxiliary
+// features (DSN_49 C2: the social graph's semantic search). Same provider
+// matrix as buildLadyMEmbedder, but best-effort: no startup probing and no
+// fatal errors — any failure yields nil and the caller disables the
+// feature. The empty and "hashing" providers also yield nil: deterministic
+// hash vectors carry no semantics and must not silently back a
+// "similar agents" answer. Dimensions are NOT probed; the caller discovers
+// the real dimension from the first Embed call.
+func BuildEmbedderBestEffort(deps EngineDeps, opts LadyMOptions) EmbeddingProvider {
+	switch opts.Embedding {
+	case "openai":
+		apiKey, _, err := resolveAPIKey(deps, "openai")
+		if err != nil || apiKey == "" {
+			return nil
+		}
+		return NewOpenAIEmbedder(apiKey, opts.EmbeddingModel)
+	case "ollama":
+		_, resolvedBaseURL, err := resolveAPIKey(deps, "ollama")
+		if err != nil {
+			return nil
+		}
+		baseURL := opts.EmbeddingBaseURL
+		if baseURL == "" {
+			baseURL = resolvedBaseURL
+		}
+		if baseURL == "" {
+			return nil
+		}
+		return NewOllamaEmbedder(baseURL, opts.EmbeddingModel)
+	default:
+		return nil
+	}
+}
+
 // resolveAPIKey consults the optional KeyResolver.
 func resolveAPIKey(deps EngineDeps, providerType string) (apiKey, baseURL string, err error) {
 	if deps.KeyResolver == nil {

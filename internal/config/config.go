@@ -108,10 +108,6 @@ type SocialConfig struct {
 	DecayRate float64 `mapstructure:"decay_rate"`
 	// PublishDebounce coalesces snapshot publications after writes.
 	PublishDebounce string `mapstructure:"publish_debounce"`
-	// PersistDebounce bounds the crash-loss window for snapshot flushes.
-	PersistDebounce string `mapstructure:"persist_debounce"`
-	// PersistInterval is the safety-net flush period for dirty graphs.
-	PersistInterval string `mapstructure:"persist_interval"`
 }
 
 // Resolved returns cfg with defaults substituted for zero values, so that
@@ -124,12 +120,6 @@ func (c SocialConfig) Resolved() SocialConfig {
 	}
 	if out.PublishDebounce == "" {
 		out.PublishDebounce = "100ms"
-	}
-	if out.PersistDebounce == "" {
-		out.PersistDebounce = "3s"
-	}
-	if out.PersistInterval == "" {
-		out.PersistInterval = "60s"
 	}
 	return out
 }
@@ -341,8 +331,6 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("frontend.api_url", "http://localhost:5173")
 	v.SetDefault("social.decay_rate", 0.02)
 	v.SetDefault("social.publish_debounce", "100ms")
-	v.SetDefault("social.persist_debounce", "3s")
-	v.SetDefault("social.persist_interval", "60s")
 
 	// Environment variable binding
 	v.SetEnvPrefix("CORPIT")

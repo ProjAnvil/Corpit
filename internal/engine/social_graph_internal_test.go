@@ -155,13 +155,15 @@ func TestGraphPublisher_CloseIdempotentAndPostCloseNoop(t *testing.T) {
 	sg.Close()
 	sg.Close() // idempotent
 
-	// Post-close Wake/FlushNow must be no-ops, not panics.
+	// Post-close Wake must be a no-op, not a panic.
 	sg.pub.Wake()
-	sg.pub.FlushNow()
 	assert.True(t, sg.pub.closed.Load())
 }
 
-func TestGraphPublisher_ConcurrentFlushSerialized(t *testing.T) {
+func TestGraphPublisher_WritesAreWALDurableWithoutFlush(t *testing.T) {
+	// DSN_49 C3: there is no flush to serialize anymore — every Batch
+	// boundary fsyncs its WAL frame. Close checkpoints, and the reopened
+	// library must carry every write.
 	t.Setenv("CORPIT_HOME", t.TempDir())
 	sg := newInternalSocialGraph(t, SocialGraphDeps{CorpName: "pub-flush-corp"})
 	ctx := context.Background()
@@ -169,50 +171,14 @@ func TestGraphPublisher_ConcurrentFlushSerialized(t *testing.T) {
 	for i := range 10 {
 		require.NoError(t, sg.RecordInteraction(ctx, fmt.Sprintf("s%d", i), "r", "MENTIONED"))
 	}
+	sg.Close()
 
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for range 5 {
-				sg.pub.FlushNow()
-			}
-		}()
-	}
-	wg.Wait()
-
-	data, err := os.ReadFile(snapshotPathOf(t, "pub-flush-corp"))
-	require.NoError(t, err)
-	assert.Greater(t, len(data), 0, "snapshot file must exist after flush")
-}
-
-func TestGraphPublisher_DirtyLifecycle(t *testing.T) {
-	t.Setenv("CORPIT_HOME", t.TempDir())
-	sg := newInternalSocialGraph(t, SocialGraphDeps{CorpName: "pub-guard-corp"})
-	ctx := context.Background()
-
-	require.NoError(t, sg.RecordInteraction(ctx, "a", "b", "MENTIONED"))
-	assert.True(t, sg.pub.isDirty(), "mutation must mark the graph dirty")
-
-	sg.pub.FlushNow()
-	assert.False(t, sg.pub.isDirty(), "flush with no interleaved writes must clear dirty")
-
-	// A concurrent write racing a flush may keep dirty set (version guard);
-	// a follow-up flush must then deterministically clear it.
-	require.NoError(t, sg.RecordInteraction(ctx, "a", "c", "MENTIONED"))
-	var raceWG sync.WaitGroup
-	raceWG.Add(1)
-	go func() {
-		defer raceWG.Done()
-		for range 50 {
-			require.NoError(t, sg.RecordInteraction(ctx, "a", "d", "MENTIONED"))
-		}
-	}()
-	sg.pub.FlushNow()
-	raceWG.Wait()
-	sg.pub.FlushNow()
-	assert.False(t, sg.pub.isDirty(), "final flush with quiesced writers must clear dirty")
+	sg2 := NewSocialGraph(SocialGraphDeps{CorpName: "pub-flush-corp", Logger: discardLogger()})
+	t.Cleanup(sg2.Close)
+	sg2.mu.Lock()
+	edges := len(sg2.idx)
+	sg2.mu.Unlock()
+	assert.Equal(t, 10, edges, "every write survives via the WAL library, no flush needed")
 }
 
 func TestSocialGraph_MigrationFromLegacy(t *testing.T) {
@@ -404,7 +370,6 @@ func TestSocialGraph_NoPersistenceWithoutCorpName(t *testing.T) {
 	t.Setenv("CORPIT_HOME", home)
 	sg := newInternalSocialGraph(t, SocialGraphDeps{})
 	require.NoError(t, sg.RecordInteraction(context.Background(), "a", "b", "MENTIONED"))
-	sg.pub.FlushNow()
 
 	entries, err := os.ReadDir(home)
 	require.NoError(t, err)

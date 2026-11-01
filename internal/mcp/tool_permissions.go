@@ -48,6 +48,10 @@ var toolPermissionMap = map[string]toolPermission{
 	// read-only, same information class as the colleagues listing.
 	"corpit_social_query":       {Resource: engine.ResourceAgent, Action: engine.ActionRead},
 	"corpit_social_connections": {Resource: engine.ResourceAgent, Action: engine.ActionRead},
+	// DSN_49 C1/C2: agent search (name substring / semantic nearest) —
+	// same information class as the DSN_43 social tools.
+	"corpit_social_search":  {Resource: engine.ResourceAgent, Action: engine.ActionRead},
+	"corpit_social_similar": {Resource: engine.ResourceAgent, Action: engine.ActionRead},
 }
 
 // checkToolPermission checks whether the agent is allowed to call the given tool.

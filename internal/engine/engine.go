@@ -1919,7 +1919,39 @@ func (e *Engine) newSocialGraphDeps() SocialGraphDeps {
 	if e.socialEdgeRepo != nil {
 		deps.LegacyRepo = e.socialEdgeRepo
 	}
+	deps.Embed = e.buildSocialEmbedFn()
 	return deps
+}
+
+// buildSocialEmbedFn wires the DSN_49 C2 semantic-search embedder from the
+// corp's memory-engine embedding configuration (construction-time snapshot:
+// memory hot-reloads do not rewire it — restart to pick up a model change).
+// Best-effort by contract: no provider / the deterministic hashing provider
+// / any construction failure yields nil, which disables the feature instead
+// of blocking startup (the fail-fast probing of the LadyM path is
+// deliberately not reused here).
+func (e *Engine) buildSocialEmbedFn() func(ctx context.Context, text string) ([]float32, error) {
+	if e.CorpManager == nil || e.corpID == "" {
+		return nil
+	}
+	corp, err := e.CorpManager.GetCorp(context.Background(), e.corpID)
+	if err != nil {
+		e.logger.Warn("social graph semantic search disabled: corp config unavailable", "error", err)
+		return nil
+	}
+	opts := memory.ParseEmbeddingOptions(corp.Config)
+	provider := memory.BuildEmbedderBestEffort(memory.EngineDeps{
+		KeyResolver: func(ctx context.Context, providerType string) (string, string, error) {
+			key, baseURL, _, err := e.resolveProviderCredentials(ctx, providerType, "")
+			return key, baseURL, err
+		},
+	}, opts)
+	if provider == nil {
+		return nil
+	}
+	e.logger.Info("social graph semantic search enabled",
+		"embedding", opts.Embedding, "model", opts.EmbeddingModel)
+	return provider.Embed
 }
 
 // CorpName returns the cached corp name.

@@ -47,10 +47,8 @@ social:
   # decay_rate: 0.02
   # 快照发布合并窗口：写入后图快照的密封/发布节流（默认 100ms）
   # publish_debounce: 100ms
-  # 落盘 debounce：崩溃时最多丢失该窗口内的交互记录（默认 3s）
-  # persist_debounce: 3s
-  # 兜底周期落盘：脏图的强制刷盘周期（默认 60s）
-  # persist_interval: 60s
+  # （持久化自 DSN_49 起由 WAL 库接管：每帧 fsync、零丢窗，无 debounce/interval 配置；
+  #   旧配置文件中残留的 persist_debounce/persist_interval 键会被静默忽略）
 
 # ─── LangSmith 追踪（可选，DSN_42 W4） ──────────────────────
 # langchain provider 内置 LangSmith tracer：设置以下环境变量即激活

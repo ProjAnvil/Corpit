@@ -12,7 +12,9 @@ import (
 // DSN_41: the social graph engine (Vectra) reads its knobs from the
 // `social:` config section. These tests pin the defaults contract — an
 // absent section must yield the documented defaults — and the override
-// path via config file.
+// path via config file. DSN_49 C3 removed the persist_debounce/persist_
+// interval knobs (WAL-library persistence has no flush window); stray keys
+// in existing config files must stay tolerated.
 
 func TestSocialConfig_LoadDefaultsWhenSectionAbsent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "corpit.yaml")
@@ -23,8 +25,6 @@ func TestSocialConfig_LoadDefaultsWhenSectionAbsent(t *testing.T) {
 
 	assert.InDelta(t, 0.02, cfg.Social.DecayRate, 1e-9)
 	assert.Equal(t, "100ms", cfg.Social.PublishDebounce)
-	assert.Equal(t, "3s", cfg.Social.PersistDebounce)
-	assert.Equal(t, "60s", cfg.Social.PersistInterval)
 }
 
 func TestSocialConfig_LoadOverrides(t *testing.T) {
@@ -32,8 +32,6 @@ func TestSocialConfig_LoadOverrides(t *testing.T) {
 	yaml := `social:
   decay_rate: 0.05
   publish_debounce: 250ms
-  persist_debounce: 10s
-  persist_interval: 5m
 `
 	require.NoError(t, os.WriteFile(path, []byte(yaml), 0o644))
 
@@ -42,8 +40,25 @@ func TestSocialConfig_LoadOverrides(t *testing.T) {
 
 	assert.InDelta(t, 0.05, cfg.Social.DecayRate, 1e-9)
 	assert.Equal(t, "250ms", cfg.Social.PublishDebounce)
-	assert.Equal(t, "10s", cfg.Social.PersistDebounce)
-	assert.Equal(t, "5m", cfg.Social.PersistInterval)
+}
+
+// TestSocialConfig_StrayPersistKeysTolerated pins the upgrade path: config
+// files written before DSN_49 still carry the removed persist_* keys, and
+// Viper's lenient parsing must not turn them into a load error.
+func TestSocialConfig_StrayPersistKeysTolerated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "corpit.yaml")
+	yaml := `social:
+  decay_rate: 0.02
+  publish_debounce: 100ms
+  persist_debounce: 10s
+  persist_interval: 5m
+`
+	require.NoError(t, os.WriteFile(path, []byte(yaml), 0o644))
+
+	cfg, err := Load(path)
+	require.NoError(t, err)
+	assert.InDelta(t, 0.02, cfg.Social.DecayRate, 1e-9)
+	assert.Equal(t, "100ms", cfg.Social.PublishDebounce)
 }
 
 func TestSocialConfig_ResolvedFillsZeroValues(t *testing.T) {
@@ -53,12 +68,10 @@ func TestSocialConfig_ResolvedFillsZeroValues(t *testing.T) {
 	got := SocialConfig{}.Resolved()
 	assert.InDelta(t, 0.02, got.DecayRate, 1e-9)
 	assert.Equal(t, "100ms", got.PublishDebounce)
-	assert.Equal(t, "3s", got.PersistDebounce)
-	assert.Equal(t, "60s", got.PersistInterval)
 
 	// Non-zero fields pass through untouched.
-	custom := SocialConfig{DecayRate: 0.1, PublishDebounce: "1s", PersistDebounce: "2s", PersistInterval: "3s"}.Resolved()
-	assert.Equal(t, SocialConfig{DecayRate: 0.1, PublishDebounce: "1s", PersistDebounce: "2s", PersistInterval: "3s"}, custom)
+	custom := SocialConfig{DecayRate: 0.1, PublishDebounce: "1s"}.Resolved()
+	assert.Equal(t, SocialConfig{DecayRate: 0.1, PublishDebounce: "1s"}, custom)
 
 	// Negative decay rates are treated as unset (guard against typos).
 	assert.InDelta(t, 0.02, SocialConfig{DecayRate: -1}.Resolved().DecayRate, 1e-9)

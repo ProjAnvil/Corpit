@@ -141,9 +141,13 @@ func TestSocialGraph_FlushFailsOnUnwritableDir(t *testing.T) {
 	require.NoError(t, os.Chmod(corpDir, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(corpDir, 0o755) })
 
+	// DSN_49 C3: the read-only dir fails the WAL Open (non-NotExists), the
+	// recovery rebuild also fails, and the session degrades to in-memory —
+	// logged, never fatal (covered end-to-end by TestWAL_ReadOnlyDir
+	// DegradesToMemory). Here: construction must not panic and nothing may
+	// be written into the read-only dir.
 	sg := newInternalSocialGraph(t, SocialGraphDeps{CorpName: "ro-corp"})
 	require.NoError(t, sg.RecordInteraction(context.Background(), "a", "b", "MENTIONED"))
-	assert.NotPanics(t, func() { sg.pub.FlushNow() }) // error branch: logged, not fatal
 	_, err := os.Stat(filepath.Join(corpDir, "social_graph.snapshot"))
 	assert.Error(t, err, "no snapshot can be written into the read-only dir")
 }

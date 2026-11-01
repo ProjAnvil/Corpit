@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,6 +46,28 @@ const socialLayerCompactMax = 32
 // the engine.
 var ErrSocialQueryReadOnly = fmt.Errorf("social graph query is read-only; write clauses (CREATE/SET/DELETE/MERGE/INDEX/CONSTRAINT) are rejected")
 
+// ErrVectorIndexNotReady reports that the DSN_49 C2 vector feature cannot
+// answer right now: no embedding provider was configured (or it is the
+// deterministic 'hashing' kind, which carries no semantics), the embedding
+// call failed, or the model dimension drifted from the persisted index
+// declaration. Callers fall back to SearchByName / corpit_social_search.
+var ErrVectorIndexNotReady = fmt.Errorf("social graph vector index not ready (no embedding provider, hashing provider, or model changed); try corpit_social_search")
+
+// AgentCard is one search hit over agent nodes (DSN_49 C1/C2 DTO).
+type AgentCard struct {
+	ID   string `json:"agent_id"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+// SimilarAgent is one approximate-nearest-neighbor hit (DSN_49 C2 DTO).
+// Scores come from the index metric (cosine similarity for "cosine").
+type SimilarAgent struct {
+	ID    string  `json:"agent_id"`
+	Name  string  `json:"name"`
+	Score float64 `json:"score"`
+}
+
 // Node labels used in the Vectra graph. Endpoints that are not registered
 // agents (the literal "human" inviter, human user senders) are first-class
 // nodes with the external label — their edges participate in scoring
@@ -78,6 +100,10 @@ type nodeInfo struct {
 	label string
 	name  string
 	role  string
+	// vecEpoch guards the async vector backfill against rename races
+	// (DSN_49 §4.2): EnsureAgentNode bumps it on every call, a backfill
+	// carrying a stale epoch is dropped instead of overwriting fresher data.
+	vecEpoch uint64
 }
 
 // SocialGraphDeps carries everything NewSocialGraph needs. CorpName empty
@@ -94,6 +120,13 @@ type SocialGraphDeps struct {
 	// snapshot advances. Nil disables the notification — every unit test
 	// builds the graph without a bus, and the SSE feed is the only consumer.
 	EventBus *EventBus
+	// Embed generates a semantic vector for short text (agent name/role or
+	// a search query, DSN_49 C2). nil disables the vector feature entirely
+	// (no embedding provider configured, or the provider is 'hashing' —
+	// deterministic hash vectors carry no semantics and must not silently
+	// back a "similar agents" answer). Construction-time snapshot: memory
+	// engine hot-reloads do not rewire it; restart to pick up a new model.
+	Embed func(ctx context.Context, text string) ([]float32, error)
 }
 
 // SocialGraph manages agent-to-agent social relationships on an embedded
@@ -116,8 +149,14 @@ type SocialGraph struct {
 	corpID           string    // immutable after construction
 	version          uint64    // guarded by mu
 	publishedVersion uint64    // guarded by mu: last version announced on the bus
-	dirty            bool      // guarded by mu
 	lastDecay        time.Time // guarded by mu
+
+	// DSN_49 C2: construction-time embedding snapshot and the lazy vector
+	// index state machine (0=undeclared, 1=declared, 2=unavailable).
+	embed       func(ctx context.Context, text string) ([]float32, error) // immutable after construction
+	vecState    atomic.Uint32
+	vecInFlight map[string]bool // guarded by mu: at most one backfill task per agent
+	closeOnce   sync.Once
 }
 
 // NewSocialGraph creates the graph engine: restore from snapshot, else
@@ -130,13 +169,15 @@ func NewSocialGraph(deps SocialGraphDeps) *SocialGraph {
 		logger = slog.Default()
 	}
 	sg := &SocialGraph{
-		idx:       map[edgeKey]*edgeData{},
-		byFrom:    map[string]map[edgeKey]struct{}{},
-		nodeMeta:  map[string]nodeInfo{},
-		live:      vectra.New(),
-		decayRate: cfg.DecayRate,
-		bus:       deps.EventBus,
-		corpID:    deps.CorpID,
+		idx:         map[edgeKey]*edgeData{},
+		byFrom:      map[string]map[edgeKey]struct{}{},
+		nodeMeta:    map[string]nodeInfo{},
+		live:        vectra.New(),
+		decayRate:   cfg.DecayRate,
+		bus:         deps.EventBus,
+		corpID:      deps.CorpID,
+		embed:       deps.Embed,
+		vecInFlight: map[string]bool{},
 	}
 
 	snapshotPath := ""
@@ -144,27 +185,34 @@ func NewSocialGraph(deps SocialGraphDeps) *SocialGraph {
 		snapshotPath = filepath.Join(config.CorpDir(deps.CorpName), "social_graph.snapshot")
 	}
 	merge := parseSocialDuration(cfg.PublishDebounce, 100*time.Millisecond, logger)
-	debounce := parseSocialDuration(cfg.PersistDebounce, 3*time.Second, logger)
-	interval := parseSocialDuration(cfg.PersistInterval, 60*time.Second, logger)
-	sg.pub = newGraphPublisher(sg, snapshotPath, merge, debounce, interval, logger)
+	sg.pub = newGraphPublisher(sg, merge, logger)
 
 	loaded := false
 	if snapshotPath != "" {
-		if data, readErr := readSnapshotFile(snapshotPath); readErr == nil {
-			g, importErr := vectra.ImportSnapshot(data)
-			if importErr == nil {
-				sg.live = g
-				sg.rebuildIndexFromGraph()
-				loaded = true
-				logger.Info("social graph restored from snapshot", "nodes", g.NodeCount(), "edges", g.EdgeCount())
+		// DSN_49 C3: the single-file ImportSnapshot restore is replaced by a
+		// WAL-library session (ModeAlways: every frame fsynced, zero loss
+		// window). Adoption of a legacy single-file snapshot checkpoints it
+		// behind a manifest immediately (plan-audit B1); loaded means "a
+		// library predated this Open", never "Open succeeded" (B2).
+		if g, existed, openErr := openSocialGraphWAL(snapshotPath, logger); openErr == nil {
+			sg.live = g
+			sg.rebuildIndexFromGraph()
+			loaded = existed
+			logger.Info("social graph opened WAL library", "nodes", g.NodeCount(), "edges", g.EdgeCount(), "restored", existed)
+		} else if !isNotExistsError(openErr) {
+			// A library that exists but will not open is corrupt (or the
+			// storage beneath it is broken): quarantine every artifact and
+			// rebuild fresh so this session's legacy re-migration persists;
+			// failing that, degrade to an explicit in-memory session (DSN_49
+			// spec §4.3 — the old single-file rename loop never applied to a
+			// manifest-backed library).
+			if g2, recErr := recoverCorruptLibrary(snapshotPath, logger); recErr == nil {
+				sg.live = g2
 			} else {
-				corrupt := snapshotPath + ".corrupt-" + time.Now().UTC().Format("20060102T150405Z")
-				if renameErr := renameFile(snapshotPath, corrupt); renameErr == nil {
-					logger.Error("social graph snapshot corrupt, renamed and fell back to legacy table", "corrupt_path", corrupt, "import_error", importErr)
-				} else {
-					logger.Error("social graph snapshot corrupt and rename failed", "rename_error", renameErr, "import_error", importErr)
-				}
+				logger.Warn("social graph running in-memory this session (WAL open failed and recovery failed)", "error", openErr, "recovery_error", recErr)
 			}
+		} else {
+			logger.Warn("social graph WAL open failed; running in-memory this session", "error", openErr)
 		}
 	}
 	if !loaded && deps.LegacyRepo != nil {
@@ -172,7 +220,8 @@ func NewSocialGraph(deps SocialGraphDeps) *SocialGraph {
 			logger.Error("social graph legacy migration failed", "error", err)
 		} else if n > 0 {
 			logger.Info("social graph migrated from legacy table", "edges", n)
-			sg.pub.flush() // synchronous first persist (spec §4.4)
+			// DSN_49 C3: no post-migration flush — the migration ran inside
+			// one Batch whose boundary already fsynced the WAL frame.
 		}
 	}
 
@@ -193,6 +242,24 @@ func NewSocialGraph(deps SocialGraphDeps) *SocialGraph {
 	// governor folds it back into one layer.
 	sg.live.SetAutoCompact(socialLayerCompactMax)
 	sg.live.IndexProperty("name")
+	// DSN_49 C1: same position, same discipline as IndexProperty — declared
+	// after the restore/migration branches so a wholesale-replaced live graph
+	// cannot silently drop it (idempotent, WAL-framed at the next Batch
+	// boundary; a crash before that self-heals via re-declaration).
+	sg.live.IndexFullText("name")
+
+	// DSN_49 C2: recover the vector-index state machine from declarations
+	// that survived the restart in the library — without this the in-memory
+	// vecState starts at zero and SimilarAgents would refuse to serve even
+	// though the index and its vectors are right there.
+	if sg.embed != nil {
+		for _, d := range sg.live.VectorIndexes() {
+			if d.Name == vecIndexName {
+				sg.vecState.Store(vecStateDeclared)
+				break
+			}
+		}
+	}
 
 	sg.pub.publishOnce() // synchronous first publish: no nil-published window
 	sg.pub.start()
@@ -300,7 +367,6 @@ func (g *SocialGraph) DecayAll(_ context.Context) (int, error) {
 	}
 
 	g.pub.Wake()
-	g.pub.FlushNow()
 	return n, nil
 }
 
@@ -327,13 +393,18 @@ func (g *SocialGraph) GetInteractionRatio(_ context.Context, agentID string) (co
 // label with current name/role props. Existing edges are untouched.
 func (g *SocialGraph) EnsureAgentNode(id, name, role string) {
 	g.mu.Lock()
-	g.nodeMeta[id] = nodeInfo{label: nodeLabelAgent, name: name, role: role}
+	info := g.nodeMeta[id]
+	info.label, info.name, info.role = nodeLabelAgent, name, role
+	info.vecEpoch++ // invalidates any in-flight vector backfill (DSN_49 C2)
+	g.nodeMeta[id] = info
 	_ = g.live.Batch(func(*vectra.Graph) {
 		g.live.AddNode(id, nodeLabelAgent, agentNodeProps(name, role))
 	})
 	g.bumpLocked()
+	epoch := info.vecEpoch
 	g.mu.Unlock()
 	g.pub.Wake()
+	g.maybeGenAgentVector(id, epoch)
 }
 
 // MetaLastDecay reports when edges were last decayed (restored from
@@ -369,9 +440,27 @@ func (g *SocialGraph) notifyPublished(version uint64, nodes, edges int) {
 	})
 }
 
-// Close stops the publisher with a final synchronous flush. Idempotent.
+// Close stops the publisher, then checkpoints the WAL library synchronously
+// (DSN_49 C3/P2.4). The live.Close() must run under mu: it rewrites
+// writer-private state (flushPending/forceMerge/publishLayer), so racing a
+// concurrent RecordInteraction Batch or a publisher clone (the 5s stop
+// timeout can leave one in flight) would be a data race — mu makes both
+// mutually exclusive by construction. After Close, write methods return
+// ErrClosed (a behavior change from the flush era's "succeed but drop").
+// Idempotent.
 func (g *SocialGraph) Close() {
-	g.pub.Close()
+	g.closeOnce.Do(func() {
+		g.pub.Close()
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.live != nil {
+			if err := g.live.Close(); err != nil {
+				// A failed checkpoint keeps the WAL for the next recovery
+				// attempt (engine contract); surface it, do not panic.
+				slog.Warn("social graph WAL close checkpoint failed", "error", err)
+			}
+		}
+	})
 }
 
 // SnapshotFilter mirrors the legacy ListAllWithFilter query parameters.
@@ -490,6 +579,46 @@ func (g *SocialGraph) ConnectionsOf(key, dir string) []SocialConnection {
 	return out
 }
 
+// SearchByName returns agents whose name prop contains substr, served by
+// the published snapshot's full-text index (DSN_49 C1): case-insensitive,
+// CJK-friendly bigram substring match — the thing Cypher's CONTAINS (scan,
+// case-sensitive) cannot give weak models. total reports the full match
+// count and truncated flags the cut. External endpoints never match (they
+// carry no meaningful name).
+func (g *SocialGraph) SearchByName(substr string, limit int) (results []AgentCard, total int, truncated bool) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	pub := g.published.Load()
+	if pub == nil || substr == "" {
+		return nil, 0, false
+	}
+	nodes, ok := pub.LookupByContains("name", substr)
+	if !ok {
+		return nil, 0, false
+	}
+	for _, n := range nodes {
+		if n.Label != nodeLabelAgent {
+			continue
+		}
+		results = append(results, AgentCard{
+			ID:   n.Key,
+			Name: propString(n.Props, "name"),
+			Role: propString(n.Props, "role"),
+		})
+	}
+	total = len(results)
+	sort.Slice(results, func(i, j int) bool { return results[i].Name < results[j].Name })
+	if total > limit {
+		results = results[:limit]
+		return results, total, true
+	}
+	return results, total, false
+}
+
 // CypherQuery runs a read-only Cypher-subset query against the published
 // sealed snapshot (DSN_43). The engine itself has no row cap, so rows are
 // truncated here: total reports the full result size and truncated flags
@@ -552,7 +681,6 @@ func (g *SocialGraph) setEdgeLocked(key edgeKey, d edgeData) {
 
 func (g *SocialGraph) bumpLocked() {
 	g.version++
-	g.dirty = true
 }
 
 // writeMetaLocked persists lastDecay in the synthetic meta node so it
@@ -761,12 +889,4 @@ func parseSocialDuration(raw string, fallback time.Duration, logger *slog.Logger
 		return fallback
 	}
 	return d
-}
-
-func readSnapshotFile(path string) ([]byte, error) {
-	return os.ReadFile(path)
-}
-
-func renameFile(oldPath, newPath string) error {
-	return os.Rename(oldPath, newPath)
 }

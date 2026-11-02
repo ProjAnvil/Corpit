@@ -119,15 +119,16 @@ async function mountSidebar(): Promise<VueWrapper> {
   return wrapper
 }
 
-/** Find the sidebar room row whose text contains the given label. 群聊行是
- * div[role=button](行内嵌删除按钮,button 嵌套 button 非法),直聊行仍是 button。 */
+/** Find the sidebar room row whose text contains the given label. Group rows
+ * are div[role=button] (they embed a delete button; nesting button in button
+ * is invalid), while DM rows remain plain buttons. */
 function rowButton(wrapper: VueWrapper, label: string) {
   return [...wrapper.findAll('[role="button"]'), ...wrapper.findAll('button')].find((b) =>
     b.text().includes(label),
   )
 }
 
-describe('AppSidebar — 房间 attention 指示', () => {
+describe('AppSidebar — room attention indicators', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     const corpStore = useCorpStore()
@@ -193,7 +194,7 @@ describe('AppSidebar — 房间 attention 指示', () => {
     roomsStore.rooms = [
       makeRoom({ id: 'd1', name: '', room_type: 'direct', purpose: 'direct:a1' }),
     ]
-    // 无 room_id 的审批:agent a1 正在 d1 thinking → 归属 d1
+    // Approval without room_id: agent a1 is thinking in d1 → attributed to d1
     roomsStore.pendingApprovals.set('appr-1', makeApproval({ agent_id: 'a1', room_id: undefined }))
     roomsStore.thinkingByRoom.set('d1', new Set(['a1']))
     const wrapper = await mountSidebar()
@@ -217,7 +218,7 @@ describe('AppSidebar — 房间 attention 指示', () => {
   })
 })
 
-describe('AppSidebar — 非当前房间审批 toast', () => {
+describe('AppSidebar — non-current-room approval toasts', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     const corpStore = useCorpStore()
@@ -278,7 +279,8 @@ describe('AppSidebar — 非当前房间审批 toast', () => {
     await nextTick()
     expect(useToastStore().toasts).toHaveLength(1)
 
-    // 审批被决议删除后,同 id 再次出现在 pendingApprovals(如 SSE 竞态)→ 不再 toast
+    // After an approval is resolved and removed, the same id reappearing in
+    // pendingApprovals (e.g. an SSE race) → no more toasts
     roomsStore.pendingApprovals.delete('appr-1')
     await nextTick()
     roomsStore.pendingApprovals.set('appr-1', approval)
@@ -309,7 +311,7 @@ describe('AppSidebar — 非当前房间审批 toast', () => {
   })
 })
 
-describe('AppSidebar — 删群聊确认 modal', () => {
+describe('AppSidebar — group deletion confirm modal', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     const corpStore = useCorpStore()
@@ -335,7 +337,7 @@ describe('AppSidebar — 删群聊确认 modal', () => {
     expect(wrapper.find('dialog.modal').exists()).toBe(true)
     expect(wrapper.text()).toContain('删除群聊')
     expect(wrapper.text()).toContain('将删除该群聊及其全部历史消息，此操作不可恢复。')
-    // 取消 / 删除(error 色)按钮
+    // Cancel / delete (error-colored) buttons
     const cancelBtn = wrapper.findAll('button').find((b) => b.text() === '取消')
     const deleteBtn = wrapper.findAll('button').find((b) => b.text() === '删除')
     expect(cancelBtn).toBeTruthy()

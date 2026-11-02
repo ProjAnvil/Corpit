@@ -23,7 +23,7 @@ import { timeAgo } from '@/utils/time'
 /**
  * DashboardView — redesigned overview page (DSN_29).
  *
- * Layout: 主内容列 (flex-1) + 右侧栏 (360px @ ≥xl). Stage 1 of the redesign
+ * Layout: main content column (flex-1) + right sidebar (360px @ ≥xl). Stage 1 of the redesign
  * populates only the main column; the right sidebar is a placeholder div to
  * be filled by ActivityFeed / TeamTile / RoomTile in stage 2.
  *
@@ -83,7 +83,7 @@ function onNavigate(path: string) {
 <template>
   <div class="h-full overflow-y-auto">
     <div class="flex flex-col xl:flex-row gap-6 p-6 max-w-400 mx-auto">
-      <!-- 主内容列 -->
+      <!-- Main content column -->
       <main class="flex-1 min-w-0 flex flex-col gap-6">
         <!-- 1. Hero -->
         <DashboardHero
@@ -96,7 +96,7 @@ function onNavigate(path: string) {
 
         <!-- 2. KPI Row -->
         <div class="grid grid-cols-2 md:grid-cols-2 xl:grid-cols-4 gap-3">
-          <!-- KPI #1: Agent 总数 + 按级别拆 -->
+          <!-- KPI #1: total agents + level breakdown -->
           <KpiCard
             :icon="Users"
             color="primary"
@@ -122,7 +122,7 @@ function onNavigate(path: string) {
             </template>
           </KpiCard>
 
-          <!-- KPI #2: 活跃 Agent + 进度条 -->
+          <!-- KPI #2: active agents + progress bar -->
           <KpiCard
             :icon="Zap"
             color="success"
@@ -145,7 +145,7 @@ function onNavigate(path: string) {
             </template>
           </KpiCard>
 
-          <!-- KPI #3: 房间数 + 群聊 vs DM 分裂条 -->
+          <!-- KPI #3: room count + group vs DM split bar -->
           <KpiCard
             :icon="MessageSquare"
             color="accent"
@@ -173,7 +173,7 @@ function onNavigate(path: string) {
             </template>
           </KpiCard>
 
-          <!-- KPI #4: 上次活跃时间 (§6.1 降级 — 不显示今日消息数字) -->
+          <!-- KPI #4: last active time (§6.1 downgrade — no today-message count) -->
           <KpiCard
             :icon="Activity"
             color="info"
@@ -206,7 +206,7 @@ function onNavigate(path: string) {
         />
       </main>
 
-      <!-- 右侧栏 (阶段二填) -->
+      <!-- Right sidebar (filled in stage 2) -->
       <aside class="hidden xl:flex flex-col gap-4 w-90 shrink-0">
         <div class="bg-base-200 rounded-xl p-5 border border-base-300 border-dashed text-center">
           <p class="text-sm text-base-content/40">

@@ -69,7 +69,7 @@ async function mountPage() {
   return wrapper
 }
 
-// openAdd clicks the "添加供应商" header button.
+// openAdd clicks the "Add provider" header button.
 async function openAddDialog(wrapper: VueWrapper) {
   const btn = wrapper.findAll('button').find((b) => b.text().includes('添加供应商'))
   if (!btn) throw new Error('add-provider button not found')

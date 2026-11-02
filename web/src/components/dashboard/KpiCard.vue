@@ -5,7 +5,7 @@ import type { Component } from 'vue'
  * KpiCard — generic shell for the dashboard KPI row (DSN_29 §4.2).
  *
  * The shell renders: icon tile + label + main value + an optional slot for
- * the "副信息" region (占比条 / 分布 / 上次活跃时间). Each dashboard KPI
+ * the "secondary info" region (ratio bar / distribution / last-active time). Each dashboard KPI
  * composes this shell with a different slot body, so the four cards can
  * present distinct visualisations (4-segment bar, progress bar, split bar,
  * timestamp) while sharing the surrounding chrome.
@@ -47,7 +47,7 @@ defineProps<{
     <div class="text-3xl font-bold font-mono tabular-nums text-base-content leading-none">
       {{ value }}
     </div>
-    <!-- 副信息 slot: 占比条 / 分布 / 时间等 -->
+    <!-- Secondary info slot: ratio bar / distribution / time, etc. -->
     <div v-if="$slots.sub" class="min-h-[1.5rem] flex items-center">
       <slot name="sub" />
     </div>

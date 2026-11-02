@@ -221,7 +221,7 @@ export function computeActiveAgentCount(agents: Agent[]): number {
 /**
  * Find the most recent message timestamp across all room last-message previews.
  *
- * Used by the Hero pulse (DSN_29 §6.1 降级): instead of "today's message count"
+ * Used by the Hero pulse (DSN_29 §6.1 fallback): instead of "today's message count"
  * we display "last active N minutes ago", derived from this timestamp.
  *
  * Returns null when the map is empty or all timestamps are invalid.

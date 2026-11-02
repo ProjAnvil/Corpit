@@ -57,7 +57,7 @@ beforeEach(() => {
 })
 
 describe('useSkillAssembly.attach', () => {
-  it('乐观插入 pending 卡，成功后以服务器列表落定', async () => {
+  it('optimistically inserts a pending card, settles on the server list on success', async () => {
     attachMock.mockResolvedValue({ skills: [fiveWhysAtt] })
     const { attach, pendingNames } = useSkillAssembly(agent, installed, t)
 
@@ -71,7 +71,7 @@ describe('useSkillAssembly.attach', () => {
     expect(attachMock).toHaveBeenCalledWith('a1', 'five-whys')
   })
 
-  it('失败回滚乐观插入', async () => {
+  it('rolls back the optimistic insert on failure', async () => {
     attachMock.mockRejectedValue(new Error('boom'))
     const { attach, pendingNames } = useSkillAssembly(agent, installed, t)
 
@@ -80,7 +80,7 @@ describe('useSkillAssembly.attach', () => {
     expect(pendingNames.value).toHaveLength(0)
   })
 
-  it('重复装配已存在技能：直接返回，不发请求', async () => {
+  it('attaching an already-installed skill returns early without a request', async () => {
     installed.value = [fiveWhysAtt]
     const { attach } = useSkillAssembly(agent, installed, t)
     await attach(fiveWhysLib)
@@ -88,7 +88,7 @@ describe('useSkillAssembly.attach', () => {
     expect(installed.value).toHaveLength(1)
   })
 
-  it('agent 为 null 时为 no-op', async () => {
+  it('is a no-op when agent is null', async () => {
     agent.value = null
     const { attach } = useSkillAssembly(agent, installed, t)
     await attach(fiveWhysLib)
@@ -97,7 +97,7 @@ describe('useSkillAssembly.attach', () => {
 })
 
 describe('useSkillAssembly.detach', () => {
-  it('乐观移除，成功后以服务器列表落定', async () => {
+  it('optimistically removes, settles on the server list on success', async () => {
     installed.value = [fiveWhysAtt]
     detachMock.mockResolvedValue({ skills: [] })
     const { detach } = useSkillAssembly(agent, installed, t)
@@ -107,7 +107,7 @@ describe('useSkillAssembly.detach', () => {
     expect(detachMock).toHaveBeenCalledWith('a1', 'five-whys')
   })
 
-  it('失败恢复原位（快照回滚）', async () => {
+  it('restores the original position on failure (snapshot rollback)', async () => {
     installed.value = [fiveWhysAtt]
     detachMock.mockRejectedValue(new Error('network down'))
     const { detach } = useSkillAssembly(agent, installed, t)
@@ -117,16 +117,16 @@ describe('useSkillAssembly.detach', () => {
     expect(installed.value[0]?.name).toBe('five-whys')
   })
 
-  it('pinned 409（错误消息含"不可拆卸"）时不误报普通失败文案', async () => {
+  it('pinned 409 (error message contains "不可拆卸") does not misreport as the generic failure copy', async () => {
     installed.value = [fiveWhysAtt]
     detachMock.mockRejectedValue(new Error('角色默认技能不可拆卸'))
     const { detach } = useSkillAssembly(agent, installed, t)
     await detach('five-whys')
-    // 回滚发生即可（文案断言留给组件级测试）
+    // Only the rollback needs to happen here (copy assertions are left to component-level tests)
     expect(installed.value).toHaveLength(1)
   })
 
-  it('拆卸不存在的技能为 no-op', async () => {
+  it('detaching a non-installed skill is a no-op', async () => {
     const { detach } = useSkillAssembly(agent, installed, t)
     await detach('ghost')
     expect(detachMock).not.toHaveBeenCalled()

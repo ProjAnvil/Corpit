@@ -1009,7 +1009,8 @@ func TestAutoChat_DirectReply_StreamingFallback(t *testing.T) {
 // messages write to the same map concurrently → Go fatal
 // "concurrent map writes" or a -race WARNING without the mutex guard.
 //
-// 本测试锁定 episodicCounters 并发安全，删除/弱化前需 lead 审批。
+// This test locks in the concurrency safety of episodicCounters; lead
+// approval is required before deleting or weakening it.
 // See: docs/todos/20260705-autochat-episodiccounters-map-race.md
 func TestAutoChat_EpisodicCounters_ConcurrentAccess_NoRace(t *testing.T) {
 	t.Parallel()

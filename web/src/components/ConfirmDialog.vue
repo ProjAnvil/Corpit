@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /**
- * 通用确认 modal(daisyUI)。用于替换原生 confirm() —— 支持 Esc / 遮罩
- * 点击关闭,按钮文案与样式可定制。emit:
- *   - confirm:用户点击确认按钮
- *   - cancel :取消按钮 / Esc / 遮罩点击
+ * Generic confirm modal (daisyUI). Replaces the native confirm() — supports
+ * closing via Esc / backdrop click; button labels and styles are customizable.
+ * emit:
+ *   - confirm: the user clicked the confirm button
+ *   - cancel : cancel button / Esc / backdrop click
  */
 withDefaults(
   defineProps<{

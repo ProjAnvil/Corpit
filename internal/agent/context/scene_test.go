@@ -378,7 +378,7 @@ func TestRoomHeader_QuotedNameNoEscaping(t *testing.T) {
 }
 
 // TestRoomHeader_IncludeRoomPurpose_Gated pins the QA-found dimension
-// (DSN_36 batch 2 块 A): the "[Room Purpose: ...]" line must be emitted
+// (DSN_36 batch 2 block A): the "[Room Purpose: ...]" line must be emitted
 // ONLY when SceneSpec.IncludeRoomPurpose is true AND room.Purpose is
 // non-empty. AutoChat's DM path (generateDirectReply /
 // generateDirectReplyStream — auto_chat_scheduler.go:802-805) does NOT

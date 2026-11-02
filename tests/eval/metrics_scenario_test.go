@@ -97,7 +97,7 @@ func TestToolOutputContainsMetric_FailsWhenAbsent(t *testing.T) {
 }
 
 // TestToolOutputContainsMetric_CaseInsensitive verifies the match ignores
-// case (spec: "Hello, World!" 大小写不敏感).
+// case (spec: "Hello, World!" matched case-insensitively).
 func TestToolOutputContainsMetric_CaseInsensitive(t *testing.T) {
 	rec := NewToolResultRecorder()
 	start := time.Now()

@@ -30,7 +30,7 @@ var migrations = []Migration{
 	{Version: 14, SQL: ddlCorpV13},                   // skills registry (DSN_24/DSN_33)
 	{Version: 15, SQL: ddlMemoriesFTSTrigramRebuild}, // DSN_37: trigram tokenizer rebuild
 	{Version: 16, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
-	{Version: 17, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
+	{Version: 17, SQL: ddlCorpV15},                   // task expected_artifacts (Stop acceptance hook)
 	{Version: 18, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
 	{Version: 19, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 	{Version: 20, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
@@ -67,7 +67,7 @@ var corpMigrations = []Migration{
 	{Version: 13, SQL: ddlCorpV13},                   // skills registry (DSN_24/DSN_33)
 	{Version: 14, SQL: ddlMemoriesFTSTrigramRebuild}, // DSN_37: trigram tokenizer rebuild
 	{Version: 15, SQL: ddlCorpV14},                   // corp default agent backend + langchain partner
-	{Version: 16, SQL: ddlCorpV15},                   // task expected_artifacts (Stop 验收钩子)
+	{Version: 16, SQL: ddlCorpV15},                   // task expected_artifacts (Stop acceptance hook)
 	{Version: 17, SQL: ddlCorpV16},                   // bundled skill source + agent_skills.pinned (DSN_39)
 	{Version: 18, SQL: ddlCorpV17},                   // mcp_services registry (DSN_40)
 	{Version: 19, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
@@ -655,7 +655,7 @@ INSERT INTO messages_fts(rowid, content) SELECT rowid, content FROM messages;
 `
 
 const ddlCorpV6 = `
--- social_edges: 社交关系图谱
+-- social_edges: social relationship graph
 CREATE TABLE IF NOT EXISTS social_edges (
     id          TEXT PRIMARY KEY,
     from_id     TEXT NOT NULL,
@@ -670,7 +670,7 @@ CREATE TABLE IF NOT EXISTS social_edges (
 CREATE INDEX IF NOT EXISTS idx_social_edges_from ON social_edges(from_id);
 CREATE INDEX IF NOT EXISTS idx_social_edges_to   ON social_edges(to_id);
 
--- topic_snapshots: 话题快照 (one per room, UNIQUE on room_id for upsert)
+-- topic_snapshots: topic snapshot (one per room, UNIQUE on room_id for upsert)
 CREATE TABLE IF NOT EXISTS topic_snapshots (
     id          TEXT PRIMARY KEY,
     room_id     TEXT NOT NULL UNIQUE,
@@ -687,7 +687,7 @@ ALTER TABLE agents ADD COLUMN participation_config TEXT NOT NULL DEFAULT '{}';
 `
 
 const ddlCorpV7 = `
--- decision_records: 感知决策记录（可观测性）
+-- decision_records: perception decision records (observability)
 CREATE TABLE IF NOT EXISTS decision_records (
     id               TEXT PRIMARY KEY,
     event_id         TEXT NOT NULL,
@@ -788,7 +788,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 `
 
 // ddlCorpV11 adds orchestration_mode and orchestration_config to chatrooms (DSN_27).
-// 现有房间全部 backfill 为 freeform（NOT NULL DEFAULT 'freeform' 自动覆盖）。
+// Existing rooms are all backfilled to freeform (NOT NULL DEFAULT 'freeform' covers them automatically).
 const ddlCorpV11 = `
 -- Add orchestration mode + config to chatrooms (DSN_27 Phase 1).
 ALTER TABLE chatrooms ADD COLUMN orchestration_mode TEXT NOT NULL DEFAULT 'freeform';
@@ -859,7 +859,7 @@ ALTER TABLE scheduler_configs ADD COLUMN langchain_partner TEXT NOT NULL DEFAULT
 
 // ddlCorpV15 adds expected_artifacts to tasks — the deliverable paths a
 // task must produce, checked by the Stop-hook artifact validator when the
-// agent claims completion (harness ②: 不信自述，信文件系统). Stored as a
+// agent claims completion (harness ②: trust the file system, not self-reporting). Stored as a
 // JSON array of paths relative to the agent's working scope.
 const ddlCorpV15 = `
 ALTER TABLE tasks ADD COLUMN expected_artifacts TEXT NOT NULL DEFAULT '[]';

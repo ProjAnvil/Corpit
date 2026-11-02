@@ -202,7 +202,7 @@ describe('MessageBubble', () => {
         }),
       },
     })
-    // Falls back to '任务' when metadata can't be parsed
+    // Falls back to the default task label when metadata can't be parsed
     expect(wrapper.text()).toContain('任务')
     expect(wrapper.text()).toContain('Some task message')
   })

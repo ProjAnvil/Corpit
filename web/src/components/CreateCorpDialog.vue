@@ -17,7 +17,7 @@ const corpStore = useCorpStore()
 const templates = ref<CorpTemplate[]>([])
 const templatesLoading = ref(true)
 /** Set when GET /corp-templates fails — creating without a template would
- *  be a guess, so 创建 is blocked instead of silently POSTing an empty corp. */
+ *  be a guess, so creation is blocked instead of silently POSTing an empty corp. */
 const templatesError = ref('')
 
 const selectedTemplateId = ref('')

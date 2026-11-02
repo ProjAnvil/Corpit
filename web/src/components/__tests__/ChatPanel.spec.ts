@@ -137,7 +137,7 @@ describe('ChatPanel — scroll governance (useChatScroll integration)', () => {
     expect(wrapper.find('[data-testid="new-messages-pill"]').exists()).toBe(false)
   })
 
-  it('shows "↓ N 条新消息" pill when messages arrive while scrolled up', async () => {
+  it('shows the "N new messages" pill when messages arrive while scrolled up', async () => {
     const roomsStore = useRoomsStore()
     roomsStore.messages = [makeMessage()]
     const wrapper = mountPanel()

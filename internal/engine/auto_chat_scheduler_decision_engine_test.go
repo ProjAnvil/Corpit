@@ -12,8 +12,8 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/decision"
-	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/memory"
 	"github.com/ProjAnvil/Corpit/internal/storage"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 	"github.com/stretchr/testify/assert"

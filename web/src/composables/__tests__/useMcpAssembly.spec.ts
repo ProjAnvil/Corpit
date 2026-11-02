@@ -36,7 +36,7 @@ beforeEach(() => {
 })
 
 describe('useMcpAssembly', () => {
-  it('attachService：乐观追加 + settings PUT 携带全量 mcp_services + allow_all', async () => {
+  it('attachService: optimistic append + settings PUT carries the full mcp_services + allow_all', async () => {
     updateMock.mockResolvedValue({} as never)
     const { attachService } = useMcpAssembly(agent, mcpServices, allowAll, t)
 
@@ -48,21 +48,21 @@ describe('useMcpAssembly', () => {
     }))
   })
 
-  it('attachService 失败：整组快照回滚', async () => {
+  it('attachService failure: whole-group snapshot rollback', async () => {
     updateMock.mockRejectedValue(new Error('boom'))
     const { attachService } = useMcpAssembly(agent, mcpServices, allowAll, t)
     await attachService('hub')
     expect(mcpServices.value).toEqual(['github'])
   })
 
-  it('attachService 重复：info toast 不发请求', async () => {
+  it('attachService duplicate: info toast, no request', async () => {
     const { attachService } = useMcpAssembly(agent, mcpServices, allowAll, t)
     await attachService('github')
     expect(updateMock).not.toHaveBeenCalled()
     expect(mcpServices.value).toEqual(['github'])
   })
 
-  it('detachService：移除并 PUT；失败回滚', async () => {
+  it('detachService: removes and PUTs; rolls back on failure', async () => {
     updateMock.mockResolvedValue({} as never)
     const { detachService } = useMcpAssembly(agent, mcpServices, allowAll, t)
     await detachService('github')
@@ -74,7 +74,7 @@ describe('useMcpAssembly', () => {
     expect(mcpServices.value).toEqual([])
   })
 
-  it('setAllowAll：乐观切换 + PUT allow_all_mcp；失败回滚', async () => {
+  it('setAllowAll: optimistic toggle + PUT allow_all_mcp; rolls back on failure', async () => {
     updateMock.mockResolvedValue({} as never)
     const { setAllowAll } = useMcpAssembly(agent, mcpServices, allowAll, t)
 
@@ -87,7 +87,7 @@ describe('useMcpAssembly', () => {
     expect(allowAll.value).toBe(true) // failed toggle must roll back
   })
 
-  it('agent 为 null 时全部 no-op', async () => {
+  it('all operations are no-ops when agent is null', async () => {
     agent.value = null
     const { attachService, detachService, setAllowAll } = useMcpAssembly(agent, mcpServices, allowAll, t)
     await attachService('hub')
@@ -100,7 +100,7 @@ describe('useMcpAssembly', () => {
   // ['mcp_services', 'allow_all_mcp'] — one assertion locking both "only
   // contains" and "contains nothing else" (slice invariant of
   // useMcpAssembly.ts persist).
-  it('persist payload 的键集合恰等于 [mcp_services, allow_all_mcp]', async () => {
+  it('persist payload\'s key set is exactly [mcp_services, allow_all_mcp]', async () => {
     updateMock.mockResolvedValue({} as never)
     const { attachService } = useMcpAssembly(agent, mcpServices, allowAll, t)
     await attachService('hub')

@@ -64,13 +64,13 @@ export interface RoleTemplate {
  * ChatOrchestrationMode (DSN_27) selects how speakers are chosen in a group
  * chat room.
  *
- * - `freeform`   现有自由涌现式（AutoChatScheduler + 感知层 + [PASS]）。
- * - `sequential` 严格按预设顺序链式触发（A→B→C）。
- * - `concurrent` 并发扇出，全员同时发言一轮后聚合。
- * - `handoff`    @mention 转交发言权，跨轮独占。
- * - `groupchat`  编排器主导的可插拔选人策略（感知/轮询/自定义）。
+ * - `freeform`   the existing freeform emergent mode (AutoChatScheduler + perception layer + [PASS]).
+ * - `sequential` strict chained triggering in a preset order (A→B→C).
+ * - `concurrent` concurrent fan-out: everyone speaks one round simultaneously, then results aggregate.
+ * - `handoff`    @mention transfers the floor, held exclusively across rounds.
+ * - `groupchat`  orchestrator-driven pluggable speaker-selection strategy (perception / round-robin / custom).
  *
- * 字段名与 Go 端 `ChatOrchestrationMode` 字符串值对齐（DSN §4.3, §4.8.4）。
+ * Field names align with the Go-side `ChatOrchestrationMode` string values (DSN §4.3, §4.8.4).
  */
 export type ChatOrchestrationMode =
   | 'freeform'
@@ -80,23 +80,24 @@ export type ChatOrchestrationMode =
   | 'groupchat'
 
 /**
- * OrchestrationConfig (DSN_27 §4.3) 是 orchestration_config JSON 列的反序列化
- * 结构。不同 mode 用不同字段，未用字段保持 undefined。
+ * OrchestrationConfig (DSN_27 §4.3) is the deserialized shape of the
+ * orchestration_config JSON column. Different modes use different fields;
+ * unused fields stay undefined.
  */
 export interface OrchestrationConfig {
-  /** Sequential: agent 顺序，按数组下标循环。 */
+  /** Sequential: agent order, cycled by array index. */
   agent_order?: string[]
-  /** Sequential: 循环几轮后停止（0 = 仅一轮，K = K+1 轮）。 */
+  /** Sequential: how many rounds to loop before stopping (0 = one round only, K = K+1 rounds). */
   rounds?: number
-  /** GroupChat: selection 策略名。"perception"(默认) | "round_robin"。 */
+  /** GroupChat: selection strategy name. "perception" (default) | "round_robin". */
   selection_func?: 'perception' | 'round_robin'
-  /** GroupChat: round-robin 模式下每轮选 N 个（默认 1）。 */
+  /** GroupChat: how many to select per round in round-robin mode (default 1). */
   select_per_turn?: number
-  /** Handoff: 连续多少轮无 @ 目标后停止（默认 2）。 */
+  /** Handoff: stop after this many consecutive rounds with no @ target (default 2). */
   handoff_idle_limit?: number
 }
 
-/** 房间列表内嵌的最后一条消息摘要(去 N+1:由 GET /rooms 一次带回)。 */
+/** Summary of a room's last message, embedded in the room list (avoids N+1: returned in one go by GET /rooms). */
 export interface RoomLastMessage {
   content: string
   sender_id: string
@@ -114,14 +115,16 @@ export interface Room {
   created_by: string
   created_at: string
   unread_count?: number
-  /** DSN_27: 编排模式（默认 freeform）。旧房间后端会回填 freeform。 */
+  /** DSN_27: orchestration mode (default freeform). The backend backfills freeform for legacy rooms. */
   orchestration_mode: ChatOrchestrationMode
-  /** DSN_27: 模式相关配置（按 mode 用不同字段）。省略时表示无配置。 */
+  /** DSN_27: mode-specific config (different fields per mode). Omitted means no config. */
   orchestration_config?: OrchestrationConfig
   /**
-   * 该房最后一条消息的摘要(GET /rooms 响应内嵌,空房省略/null)。
-   * 前端用它一次性种子化 lastMessages 预览,替代旧的每房 listMessages
-   * N+1 拉取;SSE room.message 增量更新照旧。
+   * Summary of the room's last message (embedded in the GET /rooms response;
+   * omitted/null for empty rooms). The frontend uses it to seed the
+   * lastMessages preview in one pass, replacing the old per-room
+   * listMessages N+1 fetching; SSE room.message incremental updates continue
+   * as before.
    */
   last_message?: RoomLastMessage | null
 }
@@ -499,9 +502,11 @@ export interface ToolApproval {
   /** DSN_26: boundary context (normalized target path / command base). Empty for legacy supervised flow. */
   boundary_key?: string
   /**
-   * 审批产生的房间归属。由 SSE 信封的 room_id 透传(stream.delta 同款字段);
-   * Go 侧审批实体尚无 room 关联(产生处 CanUseTool 回调无房上下文),
-   * 缺省时消费端自行兜底(如按 agent 反查所在房)。
+   * Room attribution for the approval. Passed through from the SSE envelope's
+   * room_id (same field as stream.delta); the Go-side approval entity has no
+   * room association yet (the CanUseTool callback where approvals originate
+   * has no room context). When absent, consumers fall back on their own
+   * (e.g. look up the agent's room).
    */
   room_id?: string
 }

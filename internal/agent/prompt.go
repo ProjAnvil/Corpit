@@ -21,7 +21,7 @@ type PromptBuilder struct {
 
 // WorkspaceContract states the agent's filesystem boundaries as ground
 // truth in the system prompt (harness layer ①: the prompt half of
-// "prompt 指引 + hook 兜底"). The mechanical backstop is the PreToolUse
+// "prompt guidance + hook backstop"). The mechanical backstop is the PreToolUse
 // sandbox enforcer; this layer tells the agent where work belongs so it
 // cooperates instead of discovering the wall by collision.
 type WorkspaceContract struct {

@@ -1,13 +1,13 @@
 /**
- * 编排模式标签(P2 需求6)。
+ * Orchestration mode labels (P2 requirement 6).
  *
- * 最初从已删除的 RoomDetailView.vue 移植而来;供 ChatView
- * 群聊头部等处复用。DSN_27 §4.9:房间头部只读展示编排模式,一期不支持
- * 热切换。
+ * Originally ported from the retired RoomDetailView.vue; reused by the
+ * ChatView group header and elsewhere. DSN_27 §4.9: the room header displays
+ * the orchestration mode read-only; hot-switching is not supported in v1.
  */
 import type { ChatOrchestrationMode } from '@/types'
 
-/** ChatOrchestrationMode → 中文标签(与 Go 端字符串值对齐,DSN §4.3/§4.8.4)。 */
+/** ChatOrchestrationMode → Chinese label (aligned with Go-side string values, DSN §4.3/§4.8.4). */
 export const MODE_LABELS: Record<ChatOrchestrationMode, string> = {
   freeform: '自由涌现',
   sequential: '严格链式',
@@ -17,10 +17,10 @@ export const MODE_LABELS: Record<ChatOrchestrationMode, string> = {
 }
 
 /**
- * 编排模式 → 展示标签。
- *   - 已知 mode → 中文标签;
- *   - 未知 mode → 原样返回字符串(后端新增模式时不至于显示空白);
- *   - 空/缺省 → null(调用方据此不渲染徽章)。
+ * Orchestration mode → display label.
+ *   - known mode → Chinese label;
+ *   - unknown mode → returned as-is (so newly added backend modes don't render blank);
+ *   - empty/missing → null (callers skip rendering the badge).
  */
 export function orchestrationLabel(
   mode: ChatOrchestrationMode | string | undefined | null,

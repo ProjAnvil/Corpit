@@ -135,7 +135,7 @@ func ValidatePackageName(pkg string) error {
 // resolveCorpName converts the :id route param into a corp name. Returns
 // fiber.NewError(404) when the corp lookup fails so callers can `return ..., err`.
 //
-// NOTE on DSN deviation (DSN_32 §12.2 注意项 5): the design assumed
+// NOTE on DSN deviation (DSN_32 §12.2 note 5): the design assumed
 // `h.eng.CorpManager.GetCorpName(ctx, corpID)` existed. It does not — only
 // GetCorp(ctx, id) is available, returning *repository.Corp. We read .Name
 // from it, which is the same data the DSN intended to surface. Behaviour

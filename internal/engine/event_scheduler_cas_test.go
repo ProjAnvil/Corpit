@@ -15,23 +15,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestEventDrivenScheduler_InvokeAgentDedup 验证 invokeAgent 入口的 CAS 占位
-// 根治同一 agent 被并发重复 invoke（TD-B 回归）。
+// TestEventDrivenScheduler_InvokeAgentDedup verifies that the CAS slot-claim
+// at the invokeAgent entry eliminates for good concurrent duplicate invokes
+// of the same agent (TD-B regression).
 //
-// N=20 goroutine 并发调 InvokeAgentForTest 同一 agent，mock provider 的
-// Chat 设 200ms delay 制造竞争窗口。CAS 保证只有 1 个 goroutine 进入 Chat
-// （idle→thinking 占位成功），其余 N-1 个 CAS 失败 return nil。
+// N=20 goroutines concurrently call InvokeAgentForTest on the same agent; the
+// mock provider's Chat has a 200ms delay to open a race window. The CAS
+// guarantees exactly 1 goroutine enters Chat (idle→thinking claim succeeds)
+// while the other N-1 CAS failures return nil.
 //
-// goroutine 安全（coordinator 关切点）：mockAIProvider.QuerySync 的 delay
-// 路径有 `<-ctx.Done()` 可退出分支（响应 thinkTimeout ctx 继承自父 ctx），
-// Chat 是同步调用，wg.Wait() 后所有 invokeAgent goroutine 已退出。测试末尾
-// 断言 NumGoroutine 不爆炸增长。
+// Goroutine safety (the coordinator's concern): the delay path of
+// mockAIProvider.QuerySync has a `<-ctx.Done()` exit branch (the thinkTimeout
+// ctx inherits from the parent ctx), Chat is synchronous, and after wg.Wait()
+// every invokeAgent goroutine has exited. The test ends by asserting
+// NumGoroutine does not explode.
 func TestEventDrivenScheduler_InvokeAgentDedup(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
 
 	ag, prov := registerMockAgent(t, db, corp.ID, "DedupAgent", "role", "IC", registry, "ok")
-	// 200ms delay 制造竞争窗口：让首个 CAS 成功的 goroutine 停在 Chat 内，
-	// 其余 N-1 个 goroutine 在此期间跑 invokeAgent 的 CAS 路径。
+	// The 200ms delay opens a race window: the first goroutine whose CAS
+	// succeeds sits inside Chat while the other N-1 goroutines run the CAS
+	// path of invokeAgent in the meantime.
 	prov.SetDelay(200 * time.Millisecond)
 
 	ctx := context.Background()
@@ -55,51 +59,57 @@ func TestEventDrivenScheduler_InvokeAgentDedup(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			<-barrier // 同步放行：所有 goroutine 同时起跑，最大化 CAS 竞争
+			<-barrier // synchronized release: all goroutines start together to maximize CAS contention
 			errs[idx] = sched.InvokeAgentForTest(ctx, ag.ID)
 		}(i)
 	}
 	close(barrier)
 	wg.Wait()
 
-	// 核心断言：CAS dedup 保证只有 1 次 Chat
+	// Core assertion: CAS dedup guarantees exactly 1 Chat call.
 	assert.Equal(t, 1, prov.CallCount(),
 		"CAS should dedupe %d concurrent invokes to exactly 1 Chat call", N)
 
-	// 所有 invokeAgent 都 return nil（1 个成功完成 + N-1 个 CAS 失败 return nil）
+	// Every invokeAgent returns nil (1 completed successfully + N-1 CAS failures returning nil).
 	for i, e := range errs {
 		assert.NoErrorf(t, e, "invokeAgent[%d] should return nil (CAS-fail is normal dedup, not error)", i)
 	}
 
-	// goroutine 不泄漏：wg.Wait() 后所有 invokeAgent goroutine 已退出。
-	// 给 runtime 一点时间回收，容忍 race detector 的少量噪声。
+	// No goroutine leak: after wg.Wait() every invokeAgent goroutine has
+	// exited. Give the runtime a moment to reclaim, tolerating a bit of
+	// race-detector noise.
 	time.Sleep(50 * time.Millisecond)
 	delta := runtime.NumGoroutine() - startGoroutines
 	assert.Lessf(t, delta, 5,
 		"goroutine leak: started with %d, now %d (delta %d)",
 		startGoroutines, runtime.NumGoroutine(), delta)
 
-	// agent 最终回到 idle（invokeAgent 的 publishIdle defer 兜底）
+	// The agent ends up back at idle (backstopped by invokeAgent's publishIdle defer).
 	assert.Equal(t, agent.StatusIdle, rt.GetStatus())
 }
 
-// TestEventDrivenScheduler_InvokeAgentBuildContextRollback 验证 CAS 成功后
-// buildContextPrompt 失败时，status 被显式回滚为 idle（不卡 thinking）。
+// TestEventDrivenScheduler_InvokeAgentBuildContextRollback verifies that when
+// buildContextPrompt fails after a successful CAS, the status is explicitly
+// rolled back to idle (not stuck in thinking).
 //
-// 这是 TD-B 改造的关键二阶效应：CAS 把 invokeAgent 内语句顺序改了
-// （CAS 从 buildContextPrompt 之后移到之前），buildContextPrompt 失败时
-// status 已是 thinking，下方 publishIdle defer 此时尚未注册无法兜底，
-// 必须显式 SetStatus(idle) 回滚，否则 agent 永久卡死。
+// This is the key second-order effect of the TD-B rework: the CAS reordered
+// the statements inside invokeAgent (the CAS moved from after
+// buildContextPrompt to before it), so when buildContextPrompt fails the
+// status is already thinking and the publishIdle defer below is not
+// registered yet and cannot backstop — an explicit SetStatus(idle) rollback
+// is mandatory, otherwise the agent deadlocks in thinking forever.
 //
-// 构造方式：用独立关闭的 DB 构造 closedChatMgr，让 buildContextPrompt 内的
-// chatMgr.GetMessages 因 DB 关闭返回 error。
+// Construction: build closedChatMgr from a separately closed DB so that
+// chatMgr.GetMessages inside buildContextPrompt errors because the DB is
+// closed.
 func TestEventDrivenScheduler_InvokeAgentBuildContextRollback(t *testing.T) {
 	db, corp, _, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
 
 	ag, _ := registerMockAgent(t, db, corp.ID, "RollbackAgent", "role", "IC", registry, "ok")
 
-	// 独立关闭的 DB 构造 closedChatMgr —— GetMessages 会因 DB 关闭返回 error。
-	// 不关闭 setupEventSchedulerTest 的 db（避免 t.Cleanup 二次 Close）。
+	// Build closedChatMgr from a separately closed DB — GetMessages will
+	// error because the DB is closed. Do NOT close setupEventSchedulerTest's
+	// db (avoiding a double Close from t.Cleanup).
 	closedDB, err := storage.OpenMemory()
 	require.NoError(t, err)
 	require.NoError(t, storage.Migrate(closedDB.DB))
@@ -109,7 +119,7 @@ func TestEventDrivenScheduler_InvokeAgentBuildContextRollback(t *testing.T) {
 		repository.NewAgentRepo(closedDB.DB),
 		eventBus, corp.ID,
 	)
-	closedDB.Close() // 关闭 DB，后续查询返回 "sql: database is closed"
+	closedDB.Close() // close the DB; subsequent queries return "sql: database is closed"
 
 	cfg := engine.DefaultEventDrivenConfig()
 	sched := engine.NewEventDrivenScheduler("rollback-room", cfg, closedChatMgr, taskMgr, registry, eventBus)
@@ -122,8 +132,9 @@ func TestEventDrivenScheduler_InvokeAgentBuildContextRollback(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "build context")
 
-	// 关键断言：CAS 已把 status 设为 thinking，buildContextPrompt 失败后
-	// 必须显式回滚为 idle，否则 agent 永久卡 thinking。
+	// Key assertion: the CAS already set the status to thinking; after
+	// buildContextPrompt fails it must be explicitly rolled back to idle,
+	// otherwise the agent stays stuck in thinking forever.
 	assert.Equal(t, agent.StatusIdle, rt.GetStatus(),
 		"buildContextPrompt failure must roll status back to idle (not stuck in thinking)")
 }

@@ -175,7 +175,7 @@ func toDecisionRecordDTO(rec *repository.DecisionRecord) decisionRecordDTO {
 		Decision: rec.Decision, MonologueAction: rec.MonologueAction,
 		FinalAction: rec.FinalAction, Reasoning: rec.Reasoning,
 		CreatedAt: fmtTime(rec.CreatedAt),
-		Engine: rec.Engine, EngineProbability: rec.EngineProbability,
+		Engine:    rec.Engine, EngineProbability: rec.EngineProbability,
 		EngineMode: rec.EngineMode, EngineLatencyMs: rec.EngineLatencyMs,
 	}
 }

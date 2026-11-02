@@ -240,9 +240,10 @@ type AgentConfig struct {
 	// AllowAllMCP is explicitly false (DSN_40 §4.2).
 	MCPServices []string `json:"mcp_services,omitempty" yaml:"mcp_services,omitempty"`
 	// AllowAllMCP gates the MCP assembly mode: nil or true → the agent may
-	// use every enabled MCP service (the default, per DSN_40's "MCP 默认全员
-	// 可用"); explicit false → only MCPServices entries. Pointer so the
-	// absent field keeps the default-on semantics.
+	// use every enabled MCP service (the default, per DSN_40's "every
+	// enabled MCP service is available to all agents"); explicit false →
+	// only MCPServices entries. Pointer so the absent field keeps the
+	// default-on semantics.
 	AllowAllMCP *bool `json:"allow_all_mcp,omitempty" yaml:"allow_all_mcp,omitempty"`
 	// ModelParams carries agent-level model sampling overrides (DSN_47 §3.2).
 	// Absent → all params fall back to their engine-derived defaults

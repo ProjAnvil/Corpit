@@ -1,16 +1,20 @@
 /**
- * P2 需求1 — 加载更早消息(loadEarlierMessages / loadingEarlier / hasMoreMessages)。
+ * P2 requirement 1 — load earlier messages (loadEarlierMessages /
+ * loadingEarlier / hasMoreMessages).
  *
- * 后端分页契约(真 before 游标):
+ * Backend pagination contract (true before-cursor):
  *  GET /rooms/:id/messages?before=<msg_id>&limit=N → PaginatedResponse<Message>
- *   - items = **严格早于** before 的紧邻 N 条,时间**升序**;
- *   - has_more = 是否还有更早的消息;
- *   - next_cursor = items[0].id(下一页请求的 before 值);
- *   - before 与 cursor 互斥(由调用方保证)。
+ *   - items = the N messages **strictly earlier** than before, in
+ *     **ascending** time order;
+ *   - has_more = whether older messages exist;
+ *   - next_cursor = items[0].id (the `before` value for the next page request);
+ *   - before and cursor are mutually exclusive (guaranteed by the caller).
  *
- * 不带 before 的请求(首屏 selectRoom)仍取"最近 limit 条,升序"。
- * contractListMessages mock 逐条镜像该契约:loadEarlierMessages 必须以
- * 当前已加载最旧一条的 ID 作 before 请求,响应去重后前插。
+ * Requests without before (first-screen selectRoom) still return "the most
+ * recent limit messages, ascending". The contractListMessages mock mirrors
+ * this contract item by item: loadEarlierMessages must request with the ID of
+ * the currently oldest loaded message as `before`, then prepend the
+ * deduplicated response.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
@@ -50,9 +54,9 @@ const mockGetRoom = vi.mocked(getRoom)
 const mockListMessages = vi.mocked(listMessages)
 const mockListRoomMembers = vi.mocked(listRoomMembers)
 
-/** selectRoom 的取页大小(与 rooms.ts 中一致)。 */
+/** Page size for selectRoom (matches rooms.ts). */
 const SELECT_LIMIT = 100
-/** loadEarlierMessages 的取页大小(与 rooms.ts 中一致)。 */
+/** Page size for loadEarlierMessages (matches rooms.ts). */
 const EARLIER_LIMIT = 50
 
 function makeRoom(id = 'r1') {
@@ -80,16 +84,18 @@ function makeMessage(id: string, idx: number, roomId = 'r1') {
   }
 }
 
-/** m1..mN 时间正序 fixture。 */
+/** m1..mN fixture in chronological order. */
 function fixture(n: number): ReturnType<typeof makeMessage>[] {
   return Array.from({ length: n }, (_, i) => makeMessage(`m${i + 1}`, i))
 }
 
 /**
- * 镜像后端 before 游标契约:
- *  - 无 before:返回最近 limit 条(升序),has_more = 全量超过 limit;
- *  - 有 before:返回严格早于 before 的紧邻 limit 条(升序),
- *    has_more = 窗口前还有更早,next_cursor = items[0].id。
+ * Mirrors the backend before-cursor contract:
+ *  - without before: returns the most recent limit messages (ascending),
+ *    has_more = total exceeds limit;
+ *  - with before: returns the limit messages immediately preceding before
+ *    (ascending), has_more = older messages exist before the window,
+ *    next_cursor = items[0].id.
  */
 function contractListMessages(all: ReturnType<typeof makeMessage>[]) {
   return vi.fn(async (_roomId: string, _cursor: string | undefined, limit: number, before?: string) => {
@@ -130,14 +136,14 @@ describe('rooms store — selectRoom infers hasMoreMessages', () => {
   })
 
   it('a full page (items.length === limit) means there may be earlier messages', async () => {
-    // 105 条 → 首屏取最近 100 条 [m6..m105](全页)→ 可能有更早
+    // 105 messages → first screen takes the most recent 100 [m6..m105] (full page) → older may exist
     const { store } = await selectRoomWith(fixture(105))
     expect(store.messages).toHaveLength(100)
     expect(store.hasMoreMessages).toBe(true)
   })
 
   it('a short page means no earlier messages', async () => {
-    // 37 条全量返回 → 不满页 → 没有更早
+    // 37 messages all returned → short page → nothing earlier
     const { store } = await selectRoomWith(fixture(37))
     expect(store.messages).toHaveLength(37)
     expect(store.hasMoreMessages).toBe(false)
@@ -157,8 +163,9 @@ describe('rooms store — loadEarlierMessages (before cursor contract)', () => {
   })
 
   it('>100 messages: prepends the strictly-earlier page in order and hides the button at the end', async () => {
-    // 150 条:首屏 [m51..m150];更早一页 = 严格早于 m51 的紧邻 50 条 [m1..m50],
-    // has_more=false → 前插后全量 [m1..m150],按钮消失。
+    // 150 messages: first screen [m51..m150]; the earlier page = the 50
+    // messages immediately preceding m51 [m1..m50], has_more=false → after
+    // prepending the full history [m1..m150], the button disappears.
     const { store } = await selectRoomWith(fixture(150))
     expect(store.messages).toHaveLength(100)
 
@@ -173,7 +180,7 @@ describe('rooms store — loadEarlierMessages (before cursor contract)', () => {
   it('requests with before = the OLDEST loaded message id (cursor left empty)', async () => {
     const { store, contractMock } = await selectRoomWith(fixture(150))
     contractMock.mockClear()
-    // 手动喂一页,避免依赖 mock 的 before 解析结果
+    // Feed a page manually to avoid depending on the mock's before resolution
     mockListMessages.mockClear()
     mockListMessages.mockResolvedValueOnce({
       items: Array.from({ length: 50 }, (_, i) => makeMessage(`e${i + 1}`, i)),
@@ -187,8 +194,9 @@ describe('rooms store — loadEarlierMessages (before cursor contract)', () => {
   })
 
   it('chains: after a has_more=true page, the next request anchors on the new oldest id', async () => {
-    // 160 条:首屏 [m61..m160];第一次更早页 = [m11..m60](has_more=true)
-    // → 第二次 before 必须锚定新的最旧一条 m11,返回 [m1..m10]。
+    // 160 messages: first screen [m61..m160]; first earlier page = [m11..m60]
+    // (has_more=true) → the second request's before must anchor on the new
+    // oldest message m11, returning [m1..m10].
     const { store } = await selectRoomWith(fixture(160))
     expect(store.messages).toHaveLength(100)
 
@@ -210,14 +218,14 @@ describe('rooms store — loadEarlierMessages (before cursor contract)', () => {
     mockGetRoom.mockResolvedValue(makeRoom() as never)
     mockListRoomMembers.mockResolvedValue({ members: [] } as never)
     mockListMessages.mockResolvedValueOnce({
-      // 首页:m3..m5
+      // First page: m3..m5
       items: [makeMessage('m3', 3), makeMessage('m4', 4), makeMessage('m5', 5)],
       has_more: true,
       next_cursor: 'm3',
     } as never)
     await store.selectRoom('r1')
 
-    // 更早一页:m1/m2 是新消息,m3 与已加载重叠(防御性)→ 去重
+    // Earlier page: m1/m2 are new; m3 overlaps with the loaded set (defensive) → deduped
     mockListMessages.mockResolvedValueOnce({
       items: [makeMessage('m1', 1), makeMessage('m2', 2), makeMessage('m3', 3)],
       has_more: false,
@@ -239,7 +247,7 @@ describe('rooms store — loadEarlierMessages (before cursor contract)', () => {
     await store.selectRoom('r1')
     expect(store.hasMoreMessages).toBe(true)
 
-    // 更早页 has_more=true → 按钮保留
+    // Earlier page has_more=true → button stays
     mockListMessages.mockResolvedValueOnce({
       items: Array.from({ length: 50 }, (_, i) => makeMessage(`e${i + 1}`, i - 1000)),
       has_more: true,
@@ -248,7 +256,7 @@ describe('rooms store — loadEarlierMessages (before cursor contract)', () => {
     await store.loadEarlierMessages('r1')
     expect(store.hasMoreMessages).toBe(true)
 
-    // has_more=false → 按钮消失
+    // has_more=false → button disappears
     mockListMessages.mockResolvedValueOnce({
       items: Array.from({ length: 7 }, (_, i) => makeMessage(`d${i + 1}`, i - 2000)),
       has_more: false,
@@ -269,7 +277,7 @@ describe('rooms store — loadEarlierMessages (before cursor contract)', () => {
     const first = store.loadEarlierMessages('r1')
     expect(store.loadingEarlier).toBe(true)
 
-    await store.loadEarlierMessages('r1') // 并发守卫:不应再发请求
+    await store.loadEarlierMessages('r1') // concurrency guard: no extra request should fire
     expect(mockListMessages).toHaveBeenCalledTimes(1)
 
     resolveFetch({ items: [], has_more: false })
@@ -278,13 +286,13 @@ describe('rooms store — loadEarlierMessages (before cursor contract)', () => {
   })
 
   it('swallows fetch errors, resets loadingEarlier and keeps hasMoreMessages for retry', async () => {
-    const { store } = await selectRoomWith(fixture(150)) // 满页 → hasMore=true
+    const { store } = await selectRoomWith(fixture(150)) // full page → hasMore=true
     expect(store.hasMoreMessages).toBe(true)
 
     mockListMessages.mockRejectedValueOnce(new Error('network down') as never)
     await expect(store.loadEarlierMessages('r1')).resolves.toBeUndefined()
     expect(store.loadingEarlier).toBe(false)
-    // 瞬时错误不清 hasMoreMessages —— 按钮保留可重试
+    // Transient errors don't clear hasMoreMessages — the button stays for retry
     expect(store.hasMoreMessages).toBe(true)
   })
 
@@ -295,7 +303,7 @@ describe('rooms store — loadEarlierMessages (before cursor contract)', () => {
     mockListMessages.mockResolvedValue({ items: [], has_more: false } as never)
     await store.selectRoom('r1')
     await store.loadEarlierMessages('r1')
-    expect(mockListMessages).toHaveBeenCalledTimes(1) // 只有 selectRoom 那一次
+    expect(mockListMessages).toHaveBeenCalledTimes(1) // only the selectRoom call
   })
 
   it('no-ops when the requested room is not the current room', async () => {

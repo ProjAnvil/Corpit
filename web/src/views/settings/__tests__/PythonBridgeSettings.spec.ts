@@ -145,7 +145,7 @@ describe('PythonBridgeSettings — DSN_32 uv Python bridge management UI', () =>
     const wrapper = mountComponent()
     await flushPromises()
 
-    // Find the "检测系统 uv" button
+    // Find the "Detect system uv" button
     const detectBtn = wrapper.find('button.btn-outline')
     await detectBtn.trigger('click')
     await flushPromises()

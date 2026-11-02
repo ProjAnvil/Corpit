@@ -57,9 +57,10 @@ async function handleDecision(decision: ApprovalDecision) {
     await resolveToolApproval(props.approval.id, decision)
     emit('resolved', props.approval.id, decision)
   } catch {
-    // 决议提交失败:明示用户(P0)。卡片保持 pending,submitting 在
-    // finally 复位后按钮可再次点击重试;若后端实际已受理,随后的
-    // tool.approval_resolved SSE 事件仍会把卡片标记为已决。
+    // Resolution submit failed: surface it to the user (P0). The card stays
+    // pending; after submitting is reset in finally, the buttons can be clicked
+    // again to retry. If the backend actually accepted the request, the
+    // subsequent tool.approval_resolved SSE event still marks the card resolved.
     toastStore.push('审批提交失败，请重试', 'error')
   } finally {
     submitting.value = false

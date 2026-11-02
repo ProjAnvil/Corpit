@@ -748,7 +748,7 @@ type createRoomReq struct {
 	Name                string   `json:"name"`
 	Purpose             string   `json:"purpose"`
 	AgentIDs            []string `json:"agent_ids"`
-	SchedulerType       string   `json:"scheduler_type"`       // "event_driven" (default) or "auto" — freeform 内部细分
+	SchedulerType       string   `json:"scheduler_type"`       // "event_driven" (default) or "auto" — freeform internal subdivision
 	OrchestrationMode   string   `json:"orchestration_mode"`   // DSN_27: default "freeform"
 	OrchestrationConfig any      `json:"orchestration_config"` // DSN_27: optional JSON
 }

@@ -10,7 +10,7 @@ function badgeClass() {
   return 'badge-ghost'
 }
 
-/** DSN_44: engine badge for decision-engine records — systemone 0.97 / 引擎错误. */
+/** DSN_44: engine badge for decision-engine records — systemone 0.97 / engine error. */
 const engineBadge = computed(() => {
   const rec = props.record
   if (!rec.engine) return null

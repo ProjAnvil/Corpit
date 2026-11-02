@@ -105,7 +105,7 @@ func TestPromptBuilder_Rule9PointsToPermissionTier(t *testing.T) {
 // tool) to manage room membership. The previous rule text said "do NOT
 // proactively invite" but did not name Bash, so Claude's agent — which has
 // Bash as a default built-in — would attempt member management via Bash and
-// fail. The fix preserves the "禁止主动 invite" semantics while adding the
+// fail. The fix preserves the "no proactive invites" semantics while adding the
 // explicit tool-selection guard.
 func TestPromptBuilder_InviteRuleForbidsBash(t *testing.T) {
 	prompt := agent.NewPromptBuilder(sampleProfile()).
@@ -124,7 +124,7 @@ func TestPromptBuilder_InviteRuleForbidsBash(t *testing.T) {
 }
 
 // TestPromptBuilder_InviteRule_PreservesNoProactiveInviteSemantics verifies the
-// P0-C strengthening did not erode the original "禁止主动 invite" semantics:
+// P0-C strengthening did not erode the original "no proactive invites" semantics:
 // the rule still says "Do NOT proactively invite" and still gates the invite
 // tool on explicit user request.
 func TestPromptBuilder_InviteRule_PreservesNoProactiveInviteSemantics(t *testing.T) {

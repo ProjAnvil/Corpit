@@ -184,7 +184,7 @@ describe('MentionDropdown', () => {
       makeAgent({ id: 'a2', name: 'Alice', role: 'engineer' }),
     ]
 
-    it('filters by full pinyin (sheji → 设计师小王)', () => {
+    it('filters by full pinyin (sheji matches the designer agent)', () => {
       const wrapper = mount(MentionDropdown, {
         props: { agents: pinyinAgents, query: 'sheji', visible: true },
       })
@@ -192,7 +192,7 @@ describe('MentionDropdown', () => {
       expect(wrapper.text()).not.toContain('Alice')
     })
 
-    it('filters by initials (jsxw → 设计师小王)', () => {
+    it('filters by initials (jsxw matches the designer agent)', () => {
       const wrapper = mount(MentionDropdown, {
         props: { agents: pinyinAgents, query: 'jsxw', visible: true },
       })
@@ -200,7 +200,7 @@ describe('MentionDropdown', () => {
       expect(wrapper.text()).not.toContain('Alice')
     })
 
-    it('still matches the raw name (小王)', () => {
+    it('still matches a raw Chinese name substring', () => {
       const wrapper = mount(MentionDropdown, {
         props: { agents: pinyinAgents, query: '小王', visible: true },
       })

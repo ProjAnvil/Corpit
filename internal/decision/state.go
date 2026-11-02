@@ -21,14 +21,14 @@ const (
 // Request is the curated input the engine judges. All fields are
 // best-effort; the scheduler populates what it has at hand.
 type Request struct {
-	AgentName    string
-	AgentRole    string
-	Persona      string
-	SenderName   string
-	SenderRole   string
-	Message      string   // the triggering message content
-	TopicSummary string   // current room topic, if a tracker exists
-	GraphScore   float64  // social-graph relation score sender→agent
+	AgentName     string
+	AgentRole     string
+	Persona       string
+	SenderName    string
+	SenderRole    string
+	Message       string   // the triggering message content
+	TopicSummary  string   // current room topic, if a tracker exists
+	GraphScore    float64  // social-graph relation score sender→agent
 	RecentContext []string // latest room messages, oldest first
 }
 

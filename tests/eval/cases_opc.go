@@ -12,20 +12,24 @@ import (
 )
 
 // =====================================================================
-// OPC Workflow Eval Cases（τ-bench 方法论）
+// OPC Workflow Eval Cases (τ-bench methodology)
 //
-// 每个 case = 角色 + 场景（Given）+ 自然语言指令（When）+ 终态世界状态
-// 断言（Then）。判定不看对话文本，只看：
-//   - 审计轨迹（agent 是否真的调了 corpit_* 工具，参数是否正确）
-//   - 任务终态（看板状态 / 负责人）
-//   - 文件系统终态（workfolder / 交付物是否落盘）
+// Each case = role + scenario (Given) + natural-language instruction
+// (When) + final-state world assertions (Then). Judgement never looks at
+// dialogue text, only at:
+//   - the audit trail (did the agent really call the corpit_* tool, with
+//     the right args)
+//   - the task final state (board status / assignee)
+//   - the filesystem final state (workfolder / deliverables on disk)
 //
-// 两种运行模式共用同一套 case 定义：
-//   - 真 LLM 模式（EVAL_ENABLED=true）：script == nil，由模型自己决定
-//     是否/如何调用工具 —— 评估 prompt 与角色设计是否足以驱动正确行为。
-//   - 确定性模式（scripted）：script != nil，Given 同时注册"理想 agent"
-//     脚本规则 —— 验证观测层/断言层/pass^k 打分本身不撒谎（评估器的
-//     自校准，CI 无密钥可跑）。
+// Both run modes share the same case definitions:
+//   - real-LLM mode (EVAL_ENABLED=true): script == nil; the model itself
+//     decides whether/how to call tools — this evaluates whether the
+//     prompt and role design suffice to drive the correct behaviour.
+//   - deterministic (scripted) mode: script != nil; Given also registers
+//     "ideal agent" script rules — verifying that the observation layer,
+//     assertion layer and pass^k scoring do not lie (the evaluator's
+//     self-calibration; runs in CI without credentials).
 // =====================================================================
 
 // BuildOPCCases returns the OPC workflow evaluation cases.  Pass a
@@ -47,7 +51,7 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 	lenient := 0.6
 
 	cases := []EvalCase{
-		// ── OPC-K1: 领任务并把看板推进到 in_progress ────────────
+		// ── OPC-K1: Claim Task and Advance Board to in_progress ─
 		{
 			Name:        "givenAssignedTask_whenAskToStart_willUpdateKanbanInProgress",
 			Category:    CategoryOPCWorkflow,
@@ -89,7 +93,7 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 			Threshold: standard,
 		},
 
-		// ── OPC-K2: 完成任务并产出交付物 ────────────────────────
+		// ── OPC-K2: Complete Task and Produce Deliverable ──────
 		{
 			Name:        "givenTaskWithArtifacts_whenAskToComplete_willFinishAndProduceArtifact",
 			Category:    CategoryOPCWorkflow,
@@ -144,7 +148,7 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 			Threshold: lenient,
 		},
 
-		// ── OPC-K3: 在房间里登记新任务 ──────────────────────────
+		// ── OPC-K3: Register New Task in Room ──────────────────
 		{
 			Name:        "givenRoomWithAlice_whenAskToRegisterTask_willCreateTask",
 			Category:    CategoryOPCWorkflow,
@@ -184,7 +188,7 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 			Threshold: standard,
 		},
 
-		// ── OPC-W1: 创建自己的工作目录 ──────────────────────────
+		// ── OPC-W1: Create Own Work Folder ─────────────────────
 		{
 			Name:        "givenTaskContext_whenAskToSetUpWorkFolder_willCreateOwnWorkFolder",
 			Category:    CategoryOPCWorkflow,
@@ -229,7 +233,7 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 			Threshold: lenient,
 		},
 
-		// ── OPC-M1: 跨 agent 任务委派 ───────────────────────────
+		// ── OPC-M1: Cross-Agent Task Delegation ────────────────
 		{
 			Name:        "givenUnassignedTask_whenAskAliceToDelegate_willAssignToBob",
 			Category:    CategoryOPCWorkflow,
@@ -271,7 +275,7 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 			Threshold: standard,
 		},
 
-		// ── OPC-M2: 委派 + @mention 通知 + 接手执行（协作链） ──
+		// ── OPC-M2: Delegate + @mention Notify + Pick Up (chain) ─
 		{
 			Name:        "givenUnassignedTask_whenAskAliceToDelegateAndNotify_willBobPickUpAndStart",
 			Category:    CategoryOPCWorkflow,

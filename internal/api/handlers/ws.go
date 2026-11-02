@@ -24,8 +24,8 @@ type WSEvent struct {
 
 // sseForwardedEventTypes is the allowlist of engine events the SSE handler
 // subscribes to and forwards to connected clients. It is package-level so
-// tests can assert specific events (DSN_30 §10.2: "SSE 白名单单测断言
-// agent.retry/failed 被转发") without standing up a full SSE round-trip.
+// tests can assert specific events (DSN_30 §10.2: "SSE allowlist unit tests
+// assert agent.retry/failed are forwarded") without standing up a full SSE round-trip.
 //
 // Editing this slice is the single point of change when adding a new
 // SSE-forwarded event — failing to add an event here is a silent protocol

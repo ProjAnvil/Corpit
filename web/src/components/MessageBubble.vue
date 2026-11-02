@@ -12,16 +12,17 @@ import {
 import MarkdownRender from 'markstream-vue'
 
 /**
- * P2 需求3 — prevMessage 由 ChatPanel 逐条传入(列表中的上一条),用于:
- *  - 跨天判定:与 prev 不在同一天 → 顶部居中日期条;
- *  - 发送者分组:同 sender 且 5 分钟内 → 隐藏头像与名字行。
+ * P2 req 3 — prevMessage is passed in per bubble by ChatPanel (the previous
+ * entry in the list); it is used for:
+ *  - Cross-day detection: prev on a different day → centered date bar on top;
+ *  - Sender grouping: same sender within 5 minutes → hide the avatar/name row.
  */
 const { message, prevMessage } = defineProps<{
   message: Message
   prevMessage?: Message
 }>()
 
-/** 同 sender 连续消息归为一组的最大时间间隔。 */
+/** Maximum time gap for grouping consecutive messages from the same sender. */
 const GROUP_WINDOW_MS = 5 * 60_000
 
 const corpStore = useCorpStore()
@@ -35,10 +36,10 @@ const isArtifact = message.type === 'artifact'
 const isTyped = isTask || isDecision || isArtifact
 const showThinking = ref(false)
 
-/** P2 需求3 — 日期条标签(空串表示无效时间,不渲染日期条)。 */
+/** P2 req 3 — date bar label (empty string means invalid time; no date bar rendered). */
 const dateLabel = computed(() => calendarDayLabel(message.created_at))
 
-/** P2 需求3 — 与 prev 跨天(或为首条)→ 显示日期分隔条;系统消息不显示。 */
+/** P2 req 3 — day boundary vs prev (or first message) → show the date separator; system messages never do. */
 const showDateDivider = computed(() => {
   if (isSystem || !dateLabel.value) return false
   if (!prevMessage) return true
@@ -46,8 +47,8 @@ const showDateDivider = computed(() => {
 })
 
 /**
- * P2 需求3 — 与 prev 同 sender、5 分钟内、且双方都是普通消息
- * (系统/typed 不分组)→ 隐藏头像与名字行。
+ * P2 req 3 — Same sender as prev, within 5 minutes, and both are plain
+ * messages (system/typed messages never group) → hide the avatar/name row.
  */
 const groupedWithPrev = computed(() => {
   if (isSystem || isTyped || !prevMessage) return false
@@ -144,9 +145,9 @@ async function copyRawContent(): Promise<void> {
     </div>
   </div>
 
-  <!-- User / agent message (with optional date separator, P2 需求3) -->
+  <!-- User / agent message (with optional date separator, P2 req 3) -->
   <div v-else class="w-full">
-    <!-- 日期分隔条:与 prev 跨天或首条时出现 -->
+    <!-- Date separator: shown on a day boundary vs prev or for the first message -->
     <div v-if="showDateDivider" data-testid="date-divider" class="flex justify-center py-2">
       <span class="text-[11px] text-base-content/40 bg-base-200/70 rounded-full px-3 py-0.5 select-none">
         {{ dateLabel }}
@@ -166,7 +167,7 @@ async function copyRawContent(): Promise<void> {
           {{ message.content }}
         </div>
       </div>
-      <!-- 分组时隐形占位,保持气泡右缘对齐(P2 需求3) -->
+      <!-- Invisible placeholder when grouped, keeps the bubble's right edge aligned (P2 req 3) -->
       <div v-if="groupedWithPrev" class="w-8 shrink-0 self-center" aria-hidden="true"></div>
       <div v-else class="avatar placeholder flex-shrink-0 self-center">
         <div class="w-8 rounded-full flex items-center justify-center" :class="agentColor(message.sender_id)">
@@ -177,7 +178,7 @@ async function copyRawContent(): Promise<void> {
 
     <!-- Agent message (left aligned) -->
     <div v-else class="flex gap-2 group">
-      <!-- 分组时隐形占位,保持气泡左缘对齐(P2 需求3) -->
+      <!-- Invisible placeholder when grouped, keeps the bubble's left edge aligned (P2 req 3) -->
       <div v-if="groupedWithPrev" class="w-8 shrink-0" aria-hidden="true"></div>
       <div v-else class="avatar placeholder flex-shrink-0 self-center">
         <div class="w-8 rounded-full flex items-center justify-center" :class="agentColor(message.sender_id)">

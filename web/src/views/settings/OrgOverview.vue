@@ -16,8 +16,8 @@ const showCreateCorp = ref(false)
  * shows the new org instead of the previous one.
  *
  * The corp is already persisted by the time we get here, so a failed switch
- * must say "created but not switched" — otherwise the user clicks 新建公司
- * again and, since the backend has no unique name check, gets a second corp.
+ * must say "created but not switched" — otherwise the user clicks
+ * "new company" again and, since the backend has no unique name check, gets a second corp.
  */
 async function onCorpCreated(corpId: string, corpName: string) {
   try {

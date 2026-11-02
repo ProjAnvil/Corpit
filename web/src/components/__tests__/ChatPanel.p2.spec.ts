@@ -1,11 +1,11 @@
 /**
- * P2 打磨批次 — ChatPanel 增量测试:
- *  R1  加载更早按钮(hasMoreMessages / loadingEarlier)
- *  R2  消息锚点 id="msg-{id}" + jumpTarget 跳转滚动与短暂高亮
- *  R4  textarea 自适应高度 + emoji 光标处插入
- *  R5  aria:role="log" + aria-live 状态区(绝不被 stream.delta 刷)
- *  R8  群聊插话提示 toast
- *  R9  审批卡过滤(有 room_id 按房,无则按成员兜底)
+ * P2 polish batch — incremental ChatPanel tests:
+ *  R1  load-earlier button (hasMoreMessages / loadingEarlier)
+ *  R2  message anchor id="msg-{id}" + jumpTarget scroll jump with brief highlight
+ *  R4  textarea auto-resize + emoji insertion at the caret
+ *  R5  aria: role="log" + aria-live status region (never fed by stream.delta)
+ *  R8  group-chat interjection notice toast
+ *  R9  approval card filtering (by room when room_id exists, member fallback otherwise)
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -117,10 +117,10 @@ afterEach(() => {
 })
 
 // ---------------------------------------------------------------------------
-// R1 — 加载更早按钮
+// R1 — load-earlier button
 // ---------------------------------------------------------------------------
 
-describe('ChatPanel — 加载更早按钮 (P2 R1)', () => {
+describe('ChatPanel — load-earlier button (P2 R1)', () => {
   it('renders the button only when hasMoreMessages is true', async () => {
     const roomsStore = useRoomsStore()
     roomsStore.messages = [makeMessage()]
@@ -159,10 +159,10 @@ describe('ChatPanel — 加载更早按钮 (P2 R1)', () => {
 })
 
 // ---------------------------------------------------------------------------
-// R2 — 消息锚点 + jumpTarget 跳转与高亮
+// R2 — message anchors + jumpTarget jump and highlight
 // ---------------------------------------------------------------------------
 
-describe('ChatPanel — 消息锚点与跳转高亮 (P2 R2)', () => {
+describe('ChatPanel — message anchors and jump highlight (P2 R2)', () => {
   // test-setup.ts polyfills scrollIntoView as a no-op; replace it with a spy
   // for these tests and RESTORE the polyfill afterwards (deleting it would
   // break every later mount in this file — useChatScroll calls it on mount).
@@ -219,10 +219,10 @@ describe('ChatPanel — 消息锚点与跳转高亮 (P2 R2)', () => {
 })
 
 // ---------------------------------------------------------------------------
-// R4 — textarea 自适应高度 + emoji 光标插入
+// R4 — textarea auto-resize + emoji insertion at the caret
 // ---------------------------------------------------------------------------
 
-describe('ChatPanel — textarea 自适应高度 (P2 R4)', () => {
+describe('ChatPanel — textarea auto-resize (P2 R4)', () => {
   function mockScrollHeight(el: HTMLTextAreaElement, value: number) {
     Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => value })
   }
@@ -260,7 +260,7 @@ describe('ChatPanel — textarea 自适应高度 (P2 R4)', () => {
   })
 })
 
-describe('ChatPanel — emoji 光标处插入 (P2 R4)', () => {
+describe('ChatPanel — emoji insertion at the caret (P2 R4)', () => {
   it('inserts the emoji at the caret and restores the caret after the emoji', async () => {
     const wrapper = mountPanel()
     const textarea = wrapper.find('textarea')
@@ -269,7 +269,7 @@ describe('ChatPanel — emoji 光标处插入 (P2 R4)', () => {
     await textarea.setValue('ab')
     el.setSelectionRange(1, 1)
 
-    // open the picker and pick the first emoji of the default category (常用 → 👍)
+    // open the picker and pick the first emoji of the default "frequently used" category (→ 👍)
     await wrapper.find('button[title="表情"]').trigger('click')
     await wrapper.find('.absolute.bottom-10 .grid button').trigger('click')
     await nextTick()
@@ -284,7 +284,7 @@ describe('ChatPanel — emoji 光标处插入 (P2 R4)', () => {
 // R5 — aria
 // ---------------------------------------------------------------------------
 
-describe('ChatPanel — aria 可访问性 (P2 R5)', () => {
+describe('ChatPanel — aria accessibility (P2 R5)', () => {
   it('marks the messages area as role="log" and renders a polite aria-live status region', () => {
     const wrapper = mountPanel()
     const container = wrapper.find('[data-testid="messages-container"]')
@@ -294,7 +294,7 @@ describe('ChatPanel — aria 可访问性 (P2 R5)', () => {
     expect(live.classes()).toContain('sr-only')
   })
 
-  it('announces a whole agent message as "{agent} 回复了"', async () => {
+  it('announces a whole agent message with the "{agent} replied" status', async () => {
     const roomsStore = useRoomsStore()
     roomsStore.messages = [makeMessage()]
     const wrapper = mountPanel()
@@ -331,7 +331,7 @@ describe('ChatPanel — aria 可访问性 (P2 R5)', () => {
     expect(wrapper.find('[aria-live="polite"]').text()).toBe(before)
   })
 
-  it('announces "回复完成" when a streaming entry ends', async () => {
+  it('announces "reply complete" when a streaming entry ends', async () => {
     const roomsStore = useRoomsStore()
     roomsStore.messages = [makeMessage()]
     const wrapper = mountPanel()
@@ -347,10 +347,10 @@ describe('ChatPanel — aria 可访问性 (P2 R5)', () => {
 })
 
 // ---------------------------------------------------------------------------
-// R8 — 插话提示
+// R8 — interjection notice
 // ---------------------------------------------------------------------------
 
-describe('ChatPanel — 插话提示 (P2 R8)', () => {
+describe('ChatPanel — interjection notice (P2 R8)', () => {
   async function sendFromPanel(wrapper: ReturnType<typeof mountPanel>) {
     const textarea = wrapper.find('textarea')
     await textarea.setValue('插一句')
@@ -360,7 +360,7 @@ describe('ChatPanel — 插话提示 (P2 R8)', () => {
     await flushPromises()
   }
 
-  it('group chat + agent thinking → info toast 消息已发送，已插入当前讨论', async () => {
+  it('group chat + agent thinking → info toast about the interjection', async () => {
     const roomsStore = useRoomsStore()
     roomsStore.thinkingByRoom.set('r1', new Set(['a1']))
     const { useToastStore } = await import('@/stores/toast')
@@ -412,10 +412,10 @@ describe('ChatPanel — 插话提示 (P2 R8)', () => {
 })
 
 // ---------------------------------------------------------------------------
-// R9 — 审批卡过滤
+// R9 — approval card filtering
 // ---------------------------------------------------------------------------
 
-describe('ChatPanel — 审批卡过滤增强 (P2 R9)', () => {
+describe('ChatPanel — approval card filtering enhancements (P2 R9)', () => {
   function makeApproval(overrides: Partial<ToolApproval> = {}): ToolApproval {
     return {
       id: 'ap1',

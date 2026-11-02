@@ -1,7 +1,9 @@
 /**
- * P2 需求3 — 日期分隔 + 发送者分组(ChatPanel 传入 prevMessage):
- *  - 与 prev 跨天 → 顶部居中日期条(今天/昨天/本年 M月D日/跨年含年);
- *  - 同 sender 且 5 分钟内 → 隐藏头像与名字行(系统/typed 消息不分组)。
+ * P2 req 3 — date separators + sender grouping (ChatPanel passes prevMessage):
+ *  - Day boundary vs prev → centered date bar on top (today/yesterday/M-D this
+ *    year/year included when spanning years);
+ *  - Same sender within 5 minutes → hide the avatar/name row (system/typed
+ *    messages never group).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
@@ -22,21 +24,22 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
   }
 }
 
-/** 相对当前时间生成 created_at(分钟偏移,可为负)。 */
+/** Generate a created_at relative to now (offset in minutes, may be negative). */
 function minutesAgo(mins: number): string {
   return new Date(Date.now() - mins * 60_000).toISOString()
 }
 
 /**
- * 固定"现在"(本地 2026-03-15 12:00),使 相对时间 → 日历日 的换算在
- * 任何真实时刻(含午夜边界)下都确定:26h 前 = 昨天,50h 前 = 前天。
+ * Pin "now" (local 2026-03-15 12:00) so the relative-time → calendar-day
+ * conversion is deterministic at any real moment (incl. midnight boundaries):
+ * 26h ago = yesterday, 50h ago = the day before.
  */
 function fixNow() {
   vi.useFakeTimers()
   vi.setSystemTime(new Date(2026, 2, 15, 12, 0, 0))
 }
 
-describe('MessageBubble — 日期分隔条 (P2 R3)', () => {
+describe('MessageBubble — date divider (P2 R3)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     fixNow()
@@ -59,7 +62,8 @@ describe('MessageBubble — 日期分隔条 (P2 R3)', () => {
   })
 
   it('shows a divider when prevMessage is on a previous day', () => {
-    // 当前消息在昨天(26h 前),prev 在前天(50h 前)→ 日期条 = 当前消息所在日
+    // Current message is yesterday (26h ago), prev is the day before (50h ago)
+    // → the divider shows the current message's day
     const wrapper = mount(MessageBubble, {
       props: {
         message: makeMessage({ created_at: minutesAgo(60 * 26) }),
@@ -90,7 +94,7 @@ describe('MessageBubble — 日期分隔条 (P2 R3)', () => {
   })
 })
 
-describe('MessageBubble — 发送者分组 (P2 R3)', () => {
+describe('MessageBubble — sender grouping (P2 R3)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     fixNow()
@@ -118,7 +122,7 @@ describe('MessageBubble — 发送者分组 (P2 R3)', () => {
     const wrapper = mountPair({ sender_id: 'agent-1' }, { sender_id: 'agent-1', content: '紧跟着的第二条' })
     expect(wrapper.text()).not.toContain('Alice')
     expect(wrapper.text()).toContain('紧跟着的第二条')
-    // 头像占位仍保留(隐形),布局不塌
+    // The invisible avatar placeholder is kept, so the layout does not collapse
     expect(wrapper.find('.avatar').exists()).toBe(false)
   })
 

@@ -7,25 +7,29 @@ import (
 
 // ChatOrchestrationMode selects how speakers are chosen in a group chat room.
 //
-// 注意：禁用 "OrchestrationStage" 命名——后者已被 task_orchestrator.go 占用
-// 表示任务编排状态机，与本类型完全正交。
+// Note: do NOT name this "OrchestrationStage" — that name is already taken by
+// task_orchestrator.go for the task orchestration state machine, which is
+// completely orthogonal to this type.
 type ChatOrchestrationMode string
 
 const (
-	// ModeFreeform: 现有自由涌现式（AutoChatScheduler + 感知层 + [PASS]）。
-	// 默认值，零行为变化。
+	// ModeFreeform: the existing emergent/freeform behaviour (AutoChatScheduler
+	// + perception layer + [PASS]). The default; zero behaviour change.
 	ModeFreeform ChatOrchestrationMode = "freeform"
 
-	// ModeSequential: 严格按预设顺序链式触发（A→B→C→...）。
+	// ModeSequential: strictly chained turns in a preset order (A→B→C→...).
 	ModeSequential ChatOrchestrationMode = "sequential"
 
-	// ModeConcurrent: 并发扇出，所有 agent 同时被触发后聚合进入下一轮。
+	// ModeConcurrent: parallel fan-out; all agents are triggered at once, then
+	// results aggregate into the next round.
 	ModeConcurrent ChatOrchestrationMode = "concurrent"
 
-	// ModeHandoff: @mention 强化语义，被 @ 者获得下一轮独占发言权。
+	// ModeHandoff: @mention with strengthened semantics — the mentioned agent
+	// gains exclusive speaking rights for the next turn.
 	ModeHandoff ChatOrchestrationMode = "handoff"
 
-	// ModeGroupChat: 编排器主导的 selection_func 策略（round-robin / 感知 / 可插拔）。
+	// ModeGroupChat: orchestrator-driven selection_func strategy (round-robin /
+	// perception / pluggable).
 	ModeGroupChat ChatOrchestrationMode = "groupchat"
 )
 
@@ -39,7 +43,7 @@ var validModes = map[ChatOrchestrationMode]bool{
 }
 
 // ParseMode validates s and returns the corresponding ChatOrchestrationMode.
-// 未识别值返回错误，避免 DB 脏数据导致沉默错误。
+// Unrecognized values return an error so dirty DB data cannot fail silently.
 func ParseMode(s string) (ChatOrchestrationMode, error) {
 	m := ChatOrchestrationMode(s)
 	if !validModes[m] {
@@ -53,7 +57,7 @@ func (m ChatOrchestrationMode) String() string { return string(m) }
 
 // NeedsOrchestrationScheduler reports whether m requires the OrchestrationScheduler
 // rather than the legacy AutoChatScheduler.
-// freeform → false（走 AutoChat）；其余 → true。
+// freeform → false (AutoChat path); everything else → true.
 func (m ChatOrchestrationMode) NeedsOrchestrationScheduler() bool {
 	return m != ModeFreeform
 }
@@ -65,20 +69,26 @@ func (m ChatOrchestrationMode) IsCentralLoop() bool {
 }
 
 // ChatOrchestrationConfig is the deserialized form of the orchestration_config JSON column.
-// 不同 mode 用不同字段，未用字段保持零值。
+// Different modes use different fields; unused fields stay zero-valued.
 //
-// 注意命名：本类型专门服务于 ChatOrchestrationMode；task_orchestrator.go 内的
-// OrchestrationConfig 是任务编排配置，与本类型完全正交，勿混用。
+// Naming note: this type serves ChatOrchestrationMode only; the
+// OrchestrationConfig in task_orchestrator.go is the task orchestration
+// config, completely orthogonal to this type — do not mix them up.
 type ChatOrchestrationConfig struct {
-	// Sequential: agent 顺序，按数组下标循环。空则按成员加入顺序 + 层级排序。
+	// Sequential: agent order, cycled by array index. Empty falls back to
+	// join order + hierarchy rank.
 	AgentOrder []string `json:"agent_order,omitempty"`
-	// Sequential: 循环几轮后停止（0 = 仅一轮，K = K+1 轮）。
+	// Sequential: how many cycles to run before stopping (0 = a single round,
+	// K = K+1 rounds).
 	Rounds int `json:"rounds,omitempty"`
-	// GroupChat: selection 策略名。"perception"(默认) | "round_robin" | 自定义注册名。
+	// GroupChat: selection strategy name. "perception" (default) |
+	// "round_robin" | a custom registered name.
 	SelectionFunc string `json:"selection_func,omitempty"`
-	// GroupChat: round-robin 模式下每轮选 N 个（默认 1）。
+	// GroupChat: how many speakers to select per turn in round-robin mode
+	// (default 1).
 	SelectPerTurn int `json:"select_per_turn,omitempty"`
-	// Handoff: 连续多少轮无 @ 目标后停止（默认 2）。
+	// Handoff: stop after this many consecutive turns without an @ target
+	// (default 2).
 	HandoffIdleLimit int `json:"handoff_idle_limit,omitempty"`
 }
 

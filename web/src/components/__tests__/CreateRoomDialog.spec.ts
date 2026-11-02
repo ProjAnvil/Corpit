@@ -139,13 +139,13 @@ describe('CreateRoomDialog', () => {
     expect((freeformRadio.element as HTMLInputElement).checked).toBe(true)
   })
 
-  it('shows freeform细分 radio only when freeform is selected', async () => {
+  it('shows the freeform sub-mode radio only when freeform is selected', async () => {
     const wrapper = mount(CreateRoomDialog)
-    // freeform selected by default → 细分 should show
+    // freeform selected by default → the sub-mode radio should show
     expect(wrapper.text()).toContain('事件驱动')
     expect(wrapper.text()).toContain('自动群聊')
 
-    // Switch to concurrent → 细分 should hide
+    // Switch to concurrent → the sub-mode radio should hide
     await wrapper.find('input[type="radio"][value="concurrent"]').setValue()
     expect(wrapper.text()).not.toContain('事件驱动')
   })

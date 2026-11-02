@@ -74,7 +74,7 @@ func BuildBudget(total int, ratio BudgetRatio) TokenBudget {
 	// If the caller-supplied ratio exceeds 1.0, normalise it so the
 	// allocations stay within total. Below 1.0 we intentionally leave the
 	// slack unused — the assembler can grow the history window into it
-	// later (see §4.3.3 "分配逻辑").
+	// later (see §4.3.3 "allocation logic").
 	if sum > 1.0 {
 		ratio.History /= sum
 		ratio.Memory /= sum

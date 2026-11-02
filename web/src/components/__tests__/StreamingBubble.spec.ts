@@ -41,7 +41,7 @@ describe('StreamingBubble — DSN_30 §5.4 4-state render', () => {
     ]
   })
 
-  it('streaming state renders the "生成中" indicator and the live content bubble', () => {
+  it('streaming state renders the generating indicator and the live content bubble', () => {
     const wrapper = mountBubble(makeEntry({ content: 'hello', status: 'streaming' }))
     expect(wrapper.text()).toContain('生成中')
     expect(wrapper.text()).toContain('hello')
@@ -53,7 +53,7 @@ describe('StreamingBubble — DSN_30 §5.4 4-state render', () => {
     expect(wrapper.find('.loading-dots').exists()).toBe(true)
   })
 
-  it('retrying state renders "重试中 (N/M)" with the warning class', () => {
+  it('retrying state renders the retrying (N/M) label with the warning class', () => {
     const wrapper = mountBubble(
       makeEntry({
         status: 'retrying',
@@ -101,7 +101,7 @@ describe('StreamingBubble — DSN_30 §5.4 4-state render', () => {
     expect(btn.attributes('disabled')).toBeDefined()
   })
 
-  it('failed state with prior content renders the "查看已生成内容" details summary', () => {
+  it('failed state with prior content renders the view-generated-content details summary', () => {
     const wrapper = mountBubble(
       makeEntry({
         status: 'failed',

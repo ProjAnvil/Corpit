@@ -9,7 +9,7 @@ import (
 )
 
 // TestEstimator_EmptyString verifies that empty input returns 0 tokens for
-// every TokenEstimator implementation. AC: "空串返回 0".
+// every TokenEstimator implementation. AC: "empty string returns 0".
 func TestEstimator_EmptyString(t *testing.T) {
 	estimators := []struct {
 		name string
@@ -84,7 +84,7 @@ func TestTiktokenEstimator_KnownText(t *testing.T) {
 
 		// Estimate() applies the calibration coefficient, so the
 		// returned value is raw * DefaultCalibration. We accept ±20%
-		// per AC2 ("估算误差 < 20%").
+		// per AC2 ("estimation error < 20%").
 		got := tik.Estimate(tc.text)
 		expectedCalibrated := float64(raw) * DefaultCalibration
 		lo := int(expectedCalibrated * 0.8)
@@ -124,7 +124,7 @@ func TestTiktokenEstimator_CalibrationEffect(t *testing.T) {
 }
 
 // TestEstimator_LongTextNoPanic ensures estimating a very long input never
-// panics, regardless of implementation. AC: "超长文本不 panic".
+// panics, regardless of implementation. AC: "very long text must not panic".
 func TestEstimator_LongTextNoPanic(t *testing.T) {
 	long := strings.Repeat("The quick brown fox. ", 20_000) // ~440 KB
 

@@ -44,18 +44,19 @@ import {
 } from '@/api/client'
 
 /**
- * 瞬态状态 per-room 化(重构)—— 需求 1 + 2 的行为规格。
+ * Per-room transient state (refactor) — behavioral spec for requirements 1 + 2.
  *
- * 背景:thinkingAgents / passedAgents / waitingForReply 原先只活在"当前房"
- * 作用域(SSE 处理器用 roomId === currentRoom.id 门控写入),导致后台房间的
- * 瞬态状态全部丢失。本规格钉住新语义:
+ * Background: thinkingAgents / passedAgents / waitingForReply used to live
+ * only in "current room" scope (SSE handlers gated writes by
+ * roomId === currentRoom.id), so background rooms lost all their transient
+ * state. This spec pins down the new semantics:
  *
- *   1. SSE 处理器一律按事件里的 roomId 写入 per-room 结构;
- *   2. 旧导出名(thinkingAgents 等)退化为"当前房间视图"的 computed shim;
- *   3. streaming / retry / failed 状态同样去门控,selectRoom 不再删条目;
- *   4. room.cancelled / cancelRoom 按房清理,不再 clear 全部。
+ *   1. SSE handlers always write to per-room structures keyed by the event's roomId;
+ *   2. Old export names (thinkingAgents etc.) degrade to a computed shim of the "current room view";
+ *   3. streaming / retry / failed states are also ungated; selectRoom no longer deletes entries;
+ *   4. room.cancelled / cancelRoom clean up per room instead of clearing everything.
  */
-describe('rooms store — per-room transient state (需求1+2)', () => {
+describe('rooms store — per-room transient state (req 1+2)', () => {
   let onEventCb: ((evt: SSEEvent) => void) | null = null
   let onReconnectCb: (() => void) | null = null
 
@@ -95,14 +96,14 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
   }
 
   // ------------------------------------------------------------------
-  // 需求 1:per-room 化 thinking / passed / waiting
+  // Requirement 1: per-room thinking / passed / waiting
   // ------------------------------------------------------------------
 
-  it('agent.thinking 写入后台房间的 per-room 集合(不再被 currentRoom 门控)', async () => {
+  it('agent.thinking writes to a background room per-room set (no longer gated by currentRoom)', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
-    // 后台房间 r2 的 thinking 事件 —— 旧实现直接丢弃
+    // thinking event for background room r2 — the old implementation dropped it outright
     dispatch({
       type: 'agent.thinking',
       room_id: 'r2',
@@ -111,11 +112,11 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     } as SSEEvent)
 
     expect(store.thinkingInRoom('r2').has('a2')).toBe(true)
-    // 旧 API shim 是"当前房间视图":r1 的视图不含 r2 的 agent
+    // The old API shim is a "current room view": r1's view doesn't include r2's agent
     expect(store.thinkingAgents.has('a2')).toBe(false)
   })
 
-  it('thinkingAgents shim 反映当前房间,切房不丢任何房的 thinking 状态', async () => {
+  it('thinkingAgents shim reflects the current room; switching rooms loses no room\'s thinking state', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
@@ -127,13 +128,13 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     } as SSEEvent)
     expect(store.thinkingAgents.has('a1')).toBe(true)
 
-    // 切到 r2:r1 的 thinking 必须保留(后台),shim 切到 r2 视图
+    // Switch to r2: r1's thinking must be kept (background); the shim switches to the r2 view
     await store.selectRoom('r2')
     expect(store.thinkingAgents.has('a1')).toBe(false)
     expect(store.thinkingInRoom('r1').has('a1')).toBe(true)
   })
 
-  it('agent.thinking 硬超时兜底为 10 分钟', async () => {
+  it('agent.thinking hard-timeout safety net is 10 minutes', async () => {
     vi.useFakeTimers()
     try {
       const store = useRoomsStore()
@@ -149,14 +150,14 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
       vi.advanceTimersByTime(9 * 60_000)
       expect(store.thinkingInRoom('r1').has('a1')).toBe(true)
 
-      vi.advanceTimersByTime(60_000) // 累计 10 分钟
+      vi.advanceTimersByTime(60_000) // 10 minutes total
       expect(store.thinkingInRoom('r1').has('a1')).toBe(false)
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('agent.passed 写入后台房间的 per-room Map,shim 只看当前房', async () => {
+  it('agent.passed writes to a background room per-room Map; the shim only sees the current room', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
@@ -171,7 +172,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     expect(store.passedAgents.has('a2')).toBe(false)
   })
 
-  it('send 标记 per-room waiting;stream.delta 只清该房的 waiting', async () => {
+  it('send marks per-room waiting; stream.delta only clears that room\'s waiting', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
     vi.mocked(sendMessageMock).mockResolvedValue({
@@ -187,7 +188,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     expect(store.waitingIn('r1')).toBe(true)
     expect(store.waitingForReply).toBe(true)
 
-    // 后台房 r2 的 stream.delta 不应清掉 r1 的 waiting
+    // A background room r2's stream.delta must not clear r1's waiting
     dispatch({
       type: 'stream.delta',
       room_id: 'r2',
@@ -196,7 +197,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     } as SSEEvent)
     expect(store.waitingIn('r1')).toBe(true)
 
-    // 当前房 r1 的 stream.delta 清 r1 的 waiting
+    // A current-room r1 stream.delta clears r1's waiting
     dispatch({
       type: 'stream.delta',
       room_id: 'r1',
@@ -206,7 +207,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     expect(store.waitingIn('r1')).toBe(false)
   })
 
-  it('agent.status_change idle 从所有房的 thinking 集合中移除该 agent', async () => {
+  it('agent.status_change idle removes the agent from every room\'s thinking set', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
@@ -230,7 +231,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     expect(store.thinkingInRoom('r2').has('a1')).toBe(false)
   })
 
-  it('room.message 按房清理发送者的 thinking 状态', async () => {
+  it('room.message clears the sender\'s thinking state per room', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
@@ -241,7 +242,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
       data: { agent_id: 'a2', room_id: 'r2' },
     } as SSEEvent)
 
-    // r2 的消息到达(后台房)—— 事件驱动清理必须覆盖后台房
+    // A message arrives for r2 (background room) — event-driven cleanup must cover background rooms too
     dispatch({
       type: 'room.message',
       room_id: 'r2',
@@ -260,10 +261,10 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
   })
 
   // ------------------------------------------------------------------
-  // 需求 2:streaming / retry / failed 去门控
+  // Requirement 2: ungated streaming / retry / failed
   // ------------------------------------------------------------------
 
-  it('stream.delta 写入后台房间的 streaming 条目', async () => {
+  it('stream.delta writes a streaming entry for a background room', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
@@ -281,7 +282,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     expect(entry?.status).toBe('streaming')
   })
 
-  it('agent.retry 为后台房间创建 retrying 条目', async () => {
+  it('agent.retry creates a retrying entry for a background room', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
@@ -303,7 +304,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     expect(entry?.roomId).toBe('r2')
   })
 
-  it('agent.failed 为后台房间标记 failed 条目', async () => {
+  it('agent.failed marks the failed entry for a background room', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
@@ -326,7 +327,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     expect(entry?.content).toBe('partial')
   })
 
-  it('selectRoom 不再删除任何房间的 streaming 条目', async () => {
+  it('selectRoom no longer deletes any room\'s streaming entries', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
@@ -349,7 +350,7 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
     expect(store.streamingMessages.has('m2')).toBe(true)
   })
 
-  it('room.cancelled 只清对应房的 streaming/thinking/waiting,不影响其他房', async () => {
+  it('room.cancelled only clears that room\'s streaming/thinking/waiting; other rooms unaffected', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
 
@@ -380,16 +381,16 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
 
     dispatch({ type: 'room.cancelled', room_id: 'r2' } as SSEEvent)
 
-    // r2 被清
+    // r2 is cleared
     expect(store.streamingMessages.has('m2')).toBe(false)
     expect(store.thinkingInRoom('r2').size).toBe(0)
     expect(store.waitingIn('r2')).toBe(false)
-    // r1 完好
+    // r1 is intact
     expect(store.streamingMessages.has('m1')).toBe(true)
     expect(store.thinkingInRoom('r1').has('a1')).toBe(true)
   })
 
-  it('cancelRoom 本地清理只清目标房条目', async () => {
+  it('cancelRoom local cleanup only clears the target room\'s entries', async () => {
     vi.mocked(apiCancelRoom).mockResolvedValue({ ok: true })
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
@@ -422,13 +423,15 @@ describe('rooms store — per-room transient state (需求1+2)', () => {
 })
 
 /**
- * 需求 3:viewport 门控 markRead。
+ * Requirement 3: viewport-gated markRead.
  *
- * SSE room.message 到达当前房时,只有"视口正停在底部且页面可见且 viewport
- * 追踪的就是当前房"才调 apiMarkRoomRead;否则与后台房同路,该房
- * unread_count+1。send() 自己发出的消息不算未读。
+ * When an SSE room.message arrives for the current room, apiMarkRoomRead is
+ * called only if "the viewport is pinned to the bottom AND the page is
+ * visible AND the viewport is tracking the current room"; otherwise take the
+ * same path as background rooms and increment that room's unread_count.
+ * Messages sent by send() don't count as unread.
  */
-describe('rooms store — viewport-gated markRead (需求3)', () => {
+describe('rooms store — viewport-gated markRead (req 3)', () => {
   let onEventCb: ((evt: SSEEvent) => void) | null = null
 
   beforeEach(() => {
@@ -484,7 +487,7 @@ describe('rooms store — viewport-gated markRead (需求3)', () => {
     store.startSSE()
   }
 
-  it('viewport 初始 atBottom/visible 为 true,setViewport 支持部分更新', async () => {
+  it('viewport starts with atBottom/visible true; setViewport supports partial updates', async () => {
     const store = useRoomsStore()
     expect(store.viewport.atBottom).toBe(true)
     expect(store.viewport.visible).toBe(true)
@@ -494,10 +497,10 @@ describe('rooms store — viewport-gated markRead (需求3)', () => {
     expect(store.viewport).toEqual({ roomId: 'r1', atBottom: false, visible: true })
   })
 
-  it('视口在底部且可见时,当前房消息触发 markRoomRead 且不加未读', async () => {
+  it('viewport at bottom and visible: current-room message triggers markRoomRead without adding unread', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
-    store.setViewport({ roomId: 'r1' }) // atBottom/visible 默认 true
+    store.setViewport({ roomId: 'r1' }) // atBottom/visible default to true
 
     dispatch(agentMessage('r1'))
 
@@ -505,22 +508,22 @@ describe('rooms store — viewport-gated markRead (需求3)', () => {
     expect((store.rooms.find((r) => r.id === 'r1') as any).unread_count).toBe(0)
   })
 
-  it('视口不在底部时,当前房消息不 markRead,该房 unread+1', async () => {
+  it('viewport not at bottom: current-room message skips markRead and increments that room\'s unread', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
     store.setViewport({ roomId: 'r1', atBottom: false })
-    // enterRoom 的 selectRoom 已做过一次"进入房间 markRead",之后不应再有
+    // enterRoom's selectRoom already did the "mark read on room entry"; no more calls should happen
     const callsAfterEnter = vi.mocked(markRoomRead).mock.calls.length
 
     dispatch(agentMessage('r1'))
 
     expect(vi.mocked(markRoomRead).mock.calls.length).toBe(callsAfterEnter)
     expect((store.rooms.find((r) => r.id === 'r1') as any).unread_count).toBe(1)
-    // 消息本身仍要进当前房消息列表(只有已读回执被门控)
+    // The message itself still goes into the current room's list (only the read receipt is gated)
     expect(store.messages.some((m) => m.id === 'm-agent')).toBe(true)
   })
 
-  it('页面不可见时,当前房消息不 markRead,该房 unread+1', async () => {
+  it('page not visible: current-room message skips markRead and increments that room\'s unread', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
     store.setViewport({ roomId: 'r1', visible: false })
@@ -532,10 +535,10 @@ describe('rooms store — viewport-gated markRead (需求3)', () => {
     expect((store.rooms.find((r) => r.id === 'r1') as any).unread_count).toBe(1)
   })
 
-  it('viewport 追踪的还是旧房时,新当前房消息不加已读、unread+1', async () => {
+  it('viewport still tracking the old room: new current room\'s message adds no read, unread+1', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
-    // viewport.roomId 仍是切换前的 r2(消费端尚未更新 viewport)
+    // viewport.roomId is still r2 from before the switch (the consumer hasn't updated the viewport yet)
     store.setViewport({ roomId: 'r2' })
     const callsAfterEnter = vi.mocked(markRoomRead).mock.calls.length
 
@@ -545,7 +548,7 @@ describe('rooms store — viewport-gated markRead (需求3)', () => {
     expect((store.rooms.find((r) => r.id === 'r1') as any).unread_count).toBe(1)
   })
 
-  it('后台房消息 unread+1(原有路径)', async () => {
+  it('background room message does unread+1 (existing path)', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
     const callsAfterEnter = vi.mocked(markRoomRead).mock.calls.length
@@ -556,13 +559,13 @@ describe('rooms store — viewport-gated markRead (需求3)', () => {
     expect((store.rooms.find((r) => r.id === 'other') as any).unread_count).toBe(1)
   })
 
-  it('自己发的消息在当前房但视口不在底部时,不计未读', async () => {
+  it('own message in the current room with viewport not at bottom counts as no unread', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')
     store.setViewport({ roomId: 'r1', atBottom: false })
     const callsAfterEnter = vi.mocked(markRoomRead).mock.calls.length
 
-    // SSE 回显用户自己刚 send 的消息
+    // SSE echo of the message the user just sent
     dispatch({
       type: 'room.message',
       room_id: 'r1',
@@ -580,7 +583,7 @@ describe('rooms store — viewport-gated markRead (需求3)', () => {
     expect((store.rooms.find((r) => r.id === 'r1') as any).unread_count).toBe(0)
   })
 
-  it('selectRoom 进入房间时仍然 markRead(不受 viewport 门控)', async () => {
+  it('selectRoom still marks read when entering a room (not gated by viewport)', async () => {
     const store = useRoomsStore()
     store.rooms = [{ id: 'r1', unread_count: 7 } as any]
     store.setViewport({ roomId: 'other', atBottom: false, visible: false })
@@ -593,11 +596,13 @@ describe('rooms store — viewport-gated markRead (需求3)', () => {
 })
 
 /**
- * 需求 4:审批 room_id。tool.approval_needed 的 SSE 信封带 room_id 时
- * (与 stream.delta 同一字段),写入 ToolApproval.room_id 后再入 Map,
- * 消费端(审批中心)可按房归属;缺省时不写该字段,消费端有兜底。
+ * Requirement 4: approval room_id. When the tool.approval_needed SSE envelope
+ * carries room_id (the same field as stream.delta), write it into
+ * ToolApproval.room_id before putting it into the Map so consumers (the
+ * approval center) can attribute per room; when absent, leave the field
+ * unset — consumers have a fallback.
  */
-describe('rooms store — approval room_id (需求4)', () => {
+describe('rooms store — approval room_id (req 4)', () => {
   let onEventCb: ((evt: SSEEvent) => void) | null = null
 
   beforeEach(() => {
@@ -631,7 +636,7 @@ describe('rooms store — approval room_id (需求4)', () => {
     } as SSEEvent
   }
 
-  it('SSE 信封带 room_id 时,入 Map 的审批带 room_id', () => {
+  it('SSE envelope with room_id: the approval entering the Map carries room_id', () => {
     const store = useRoomsStore()
     store.startSSE()
 
@@ -642,7 +647,7 @@ describe('rooms store — approval room_id (需求4)', () => {
     expect(approval?.room_id).toBe('r9')
   })
 
-  it('SSE 信封缺 room_id 时,审批照常入 Map 且 room_id 为空', () => {
+  it('SSE envelope missing room_id: approval still enters the Map with room_id empty', () => {
     const store = useRoomsStore()
     store.startSSE()
 
@@ -655,12 +660,13 @@ describe('rooms store — approval room_id (需求4)', () => {
 })
 
 /**
- * 需求 5:重连对账 onReconnect。断线重连后本地瞬态状态可能已经失真
- * (期间事件丢失),全部作废重置,并:
- *   - 调 listPendingApprovals(GET /tool-approvals)重建 pendingApprovals;
- *   - 保留既有的 fetchRooms + 当前房消息重拉。
+ * Requirement 5: reconnect reconciliation onReconnect. Local transient state
+ * may have drifted after a reconnect (events lost during the gap), so
+ * invalidate and reset everything, and:
+ *   - call listPendingApprovals (GET /tool-approvals) to rebuild pendingApprovals;
+ *   - keep the existing fetchRooms + current-room message re-fetch.
  */
-describe('rooms store — onReconnect reconciliation (需求5)', () => {
+describe('rooms store — onReconnect reconciliation (req 5)', () => {
   let onEventCb: ((evt: SSEEvent) => void) | null = null
   let onReconnectCb: (() => void) | null = null
 
@@ -696,7 +702,7 @@ describe('rooms store — onReconnect reconciliation (需求5)', () => {
     onEventCb(evt)
   }
 
-  it('清空瞬态状态并经 listPendingApprovals 重建 pendingApprovals', async () => {
+  it('clears transient state and rebuilds pendingApprovals via listPendingApprovals', async () => {
     vi.mocked(listPendingApprovalsMock).mockResolvedValue({
       approvals: [
         {
@@ -714,7 +720,7 @@ describe('rooms store — onReconnect reconciliation (需求5)', () => {
     await store.selectRoom('r1')
     store.startSSE()
 
-    // 塞入重连前的陈旧状态
+    // Seed stale pre-reconnect state
     dispatch({
       type: 'stream.delta',
       room_id: 'r1',
@@ -731,7 +737,7 @@ describe('rooms store — onReconnect reconciliation (需求5)', () => {
     })
 
     onReconnectCb!()
-    // onReconnect 内部是 fire-and-forget 的 async,flush 微任务
+    // onReconnect is fire-and-forget async internally; flush microtasks
     await Promise.resolve()
     await Promise.resolve()
 
@@ -740,12 +746,12 @@ describe('rooms store — onReconnect reconciliation (需求5)', () => {
     expect(store.thinkingByRoom.size).toBe(0)
     expect(store.passedByRoom.size).toBe(0)
     expect(store.waitingRooms.size).toBe(0)
-    // 陈旧 pending 被服务器权威列表替换
+    // Stale pending entries are replaced by the server's authoritative list
     expect(store.pendingApprovals.has('ap-stale')).toBe(false)
     expect(store.pendingApprovals.get('ap-new')?.tool_name).toBe('Write')
   })
 
-  it('重连时保留 fetchRooms + 当前房消息重拉', async () => {
+  it('reconnect keeps fetchRooms + current-room message re-fetch', async () => {
     const store = useRoomsStore()
     await store.selectRoom('r1')
     store.startSSE()
@@ -761,11 +767,12 @@ describe('rooms store — onReconnect reconciliation (需求5)', () => {
 })
 
 /**
- * 需求 6:resolvedApprovals TTL + 上限。已决审批只用于短暂的 UI 反馈
- * (打勾/驳回动画),写入即启动 60s 定时删除;Map 超过 20 条时按插入
- * 序淘汰最旧,防止长会话内存无限增长。
+ * Requirement 6: resolvedApprovals TTL + cap. Resolved approvals only serve
+ * brief UI feedback (approved/denied animation); writing one starts a 60s
+ * deletion timer; when the Map exceeds 20 entries, evict the oldest by
+ * insertion order to prevent unbounded memory growth over long sessions.
  */
-describe('rooms store — resolvedApprovals TTL + cap (需求6)', () => {
+describe('rooms store — resolvedApprovals TTL + cap (req 6)', () => {
   let onEventCb: ((evt: SSEEvent) => void) | null = null
 
   beforeEach(() => {
@@ -801,7 +808,7 @@ describe('rooms store — resolvedApprovals TTL + cap (需求6)', () => {
     } as SSEEvent
   }
 
-  it('已决审批 60 秒后自动删除(TTL)', async () => {
+  it('resolved approval auto-deletes after 60 seconds (TTL)', async () => {
     vi.useFakeTimers()
     try {
       const store = useRoomsStore()
@@ -814,14 +821,14 @@ describe('rooms store — resolvedApprovals TTL + cap (需求6)', () => {
       vi.advanceTimersByTime(59_000)
       expect(store.resolvedApprovals.has('ap-1')).toBe(true)
 
-      vi.advanceTimersByTime(1_000) // 满 60s
+      vi.advanceTimersByTime(1_000) // full 60s
       expect(store.resolvedApprovals.has('ap-1')).toBe(false)
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('超过 20 条时按插入序淘汰最旧(上限)', async () => {
+  it('evicts the oldest by insertion order past 20 entries (cap)', async () => {
     const store = useRoomsStore()
     store.startSSE()
 
@@ -832,7 +839,7 @@ describe('rooms store — resolvedApprovals TTL + cap (需求6)', () => {
     }
 
     expect(store.resolvedApprovals.size).toBe(20)
-    // 最旧的 ap-1 被淘汰,ap-2..ap-21 保留
+    // Oldest ap-1 evicted; ap-2..ap-21 kept
     expect(store.resolvedApprovals.has('ap-1')).toBe(false)
     expect(store.resolvedApprovals.has('ap-2')).toBe(true)
     expect(store.resolvedApprovals.has('ap-21')).toBe(true)
@@ -840,11 +847,12 @@ describe('rooms store — resolvedApprovals TTL + cap (需求6)', () => {
 })
 
 /**
- * 需求 7:sortedRooms 按活跃度排序。排序键优先取该房最后一条消息的
- * created_at(lastMessages),无预览时回退 room.created_at —— 新消息
- * 应把"创建得早"的房间顶到列表前面。
+ * Requirement 7: sortedRooms ordered by activity. The sort key prefers the
+ * created_at of the room's last message (lastMessages), falling back to
+ * room.created_at when there's no preview — new messages should push
+ * "earlier-created" rooms toward the top of the list.
  */
-describe('rooms store — sortedRooms by activity (需求7)', () => {
+describe('rooms store — sortedRooms by activity (req 7)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -864,9 +872,9 @@ describe('rooms store — sortedRooms by activity (需求7)', () => {
     } as any
   }
 
-  it('最后消息时间新的房排前,即使它创建得更早', () => {
+  it('room with a newer last message sorts first, even if created earlier', () => {
     const store = useRoomsStore()
-    // old 房创建得早,但有最新消息;new 房创建得晚,但没有消息
+    // "old" was created earlier but has the newest message; "new" was created later but has no messages
     store.rooms = [
       room('old-but-active', '2024-01-01T00:00:00Z'),
       room('new-but-quiet', '2024-06-01T00:00:00Z'),
@@ -880,7 +888,7 @@ describe('rooms store — sortedRooms by activity (需求7)', () => {
     expect(store.sortedRooms.map((r) => r.id)).toEqual(['old-but-active', 'new-but-quiet'])
   })
 
-  it('两房都有最后消息时,消息较新的排前', () => {
+  it('when both rooms have last messages, the newer message sorts first', () => {
     const store = useRoomsStore()
     store.rooms = [room('a', '2024-01-01T00:00:00Z'), room('b', '2024-02-01T00:00:00Z')]
     store.lastMessages.set('a', { content: 'x', sender_id: 'a1', created_at: '2024-03-01T00:00:00Z' })
@@ -889,7 +897,7 @@ describe('rooms store — sortedRooms by activity (需求7)', () => {
     expect(store.sortedRooms.map((r) => r.id)).toEqual(['b', 'a'])
   })
 
-  it('无最后消息的房回退 created_at 降序', () => {
+  it('rooms without a last message fall back to created_at descending', () => {
     const store = useRoomsStore()
     store.rooms = [
       room('r1', '2024-01-01T00:00:00Z'),

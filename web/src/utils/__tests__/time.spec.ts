@@ -55,7 +55,7 @@ describe('timeAgo', () => {
   })
 })
 
-describe('calendarDayLabel (P2 需求3 — 聊天日期分隔条)', () => {
+describe('calendarDayLabel (P2 requirement 3 — chat date separator)', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 2, 15, 10, 0, 0)) // 2026-03-15 10:00 local
@@ -89,7 +89,7 @@ describe('calendarDayLabel (P2 需求3 — 聊天日期分隔条)', () => {
   it('honors an injected "now" (deterministic without fake timers)', () => {
     const now = new Date(2026, 2, 15, 10, 0, 0)
     expect(calendarDayLabel(new Date(2026, 2, 15, 0, 5).toISOString(), now)).toBe('今天')
-    // 前天(差 2 天)落入"今年"分支
+    // Two days ago (diff of 2 days) falls into the same-year branch
     expect(calendarDayLabel(new Date(2026, 2, 13, 23, 0).toISOString(), now)).toBe('3月13日')
   })
 })

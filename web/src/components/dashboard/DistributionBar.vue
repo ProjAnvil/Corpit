@@ -55,7 +55,7 @@ function rowColor(index: number): string {
   <div class="bg-base-200 rounded-xl p-5 border border-base-300 flex flex-col gap-4">
     <div class="flex items-center justify-between gap-2 flex-wrap">
       <h3 class="text-sm font-semibold text-base-content/70">组织分布</h3>
-      <!-- Segmented toggle: 部门 ↔ 级别 -->
+      <!-- Segmented toggle: department ↔ level -->
       <div class="join" role="group" aria-label="分布维度切换">
         <button
           class="btn btn-xs join-item"

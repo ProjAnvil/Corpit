@@ -160,7 +160,7 @@ describe('DashboardHero', () => {
         lastMessages: new Map(),
       },
     })
-    // The pulse row should show "最近活跃" (last active) not a today-message number.
+    // The pulse row should show the last-active label, not a today-message number.
     expect(wrapper.text()).toContain('最近活跃')
     expect(wrapper.text()).not.toMatch(/今日.*条/)
   })

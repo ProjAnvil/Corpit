@@ -154,7 +154,7 @@ var initCmd = &cobra.Command{
 		}
 
 		fmt.Printf("\n✅ Corp '%s' initialized successfully!\n", initName)
-		fmt.Printf("   模板：%s · %d 个部门 · %d 名初始员工\n",
+		fmt.Printf("   Template: %s · %d departments · %d initial employees\n",
 			tmpl.Name, len(tmpl.Departments), len(tmpl.Team))
 		fmt.Printf("   Run 'corpit start' to start the web server.\n")
 		return nil
@@ -855,7 +855,7 @@ var templatesCmd = &cobra.Command{
 		}
 
 		fmt.Println()
-		fmt.Println("可用公司模板：")
+		fmt.Println("Available corp templates:")
 		for _, t := range all {
 			marker := "  "
 			if t.ID == templates.DefaultID {
@@ -863,11 +863,11 @@ var templatesCmd = &cobra.Command{
 			}
 			fmt.Printf("%s%-15s %s\n", marker, t.ID, t.Name)
 			fmt.Printf("     %s\n", t.Summary)
-			fmt.Printf("     %d 个部门 · %d 个岗位 · 预置 %d 人\n\n",
+			fmt.Printf("     %d departments · %d roles · %d team members pre-seeded\n\n",
 				len(t.Departments), len(t.Roles), len(t.Team))
 		}
-		fmt.Println("用法：corpit init --name \"我的公司\" --template game-studio")
-		fmt.Println("（* 为默认模板）")
+		fmt.Println("Usage: corpit init --name \"My Company\" --template game-studio")
+		fmt.Println("(* marks the default template)")
 		return nil
 	},
 }

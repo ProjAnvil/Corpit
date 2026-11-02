@@ -14,18 +14,21 @@ import (
 )
 
 // =====================================================================
-// Scripted OPC Harness Self-Test（确定性，无 LLM、无 API key）
+// Scripted OPC Harness Self-Test (deterministic, no LLM, no API key)
 //
-// τ-bench 方法论要求先验证评估器本身，再信它对模型的裁决。本测试用
-// ScriptedProvider（"理想 agent"）跑完整的 OPC case 集：
+// The τ-bench methodology requires verifying the evaluator itself before
+// trusting its verdicts on the model. This test is a deterministic eval
+// self-check: it runs the full OPC case set with the ScriptedProvider
+// (the "ideal agent"):
 //
-//   prompt → MCP 工具调用（真实 handler）→ 审计/事件 → 世界状态终态
-//   → Metric 判定 → pass^k 打分
+//   prompt → MCP tool calls (real handlers) → audit/events → final-state
+//   world state → Metric evaluation → pass^k scoring
 //
-// 全部 case 必须 PASS —— 任何 FAIL 都说明观测层/断言层/脚本绑定有 bug
-// （而不是模型行为差距）。这是唯一一个失败即 t.Fatalf 的 eval 测试。
+// Every case must PASS — any FAIL means the observation layer, assertion
+// layer, or script binding has a bug (not a model behaviour gap). This is
+// the only eval test where failure is a hard t.Fatalf.
 //
-// 运行：make test-eval-harness（CI 无密钥执行）
+// Run: make test-eval-harness (runs in CI without credentials)
 // =====================================================================
 
 // seededAgentNames mirrors tests/share seedData (bootstrap.go).  They must

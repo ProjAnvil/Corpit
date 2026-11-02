@@ -14,13 +14,18 @@ import (
 // =====================================================================
 // OPC Workflow Metrics (τ-bench style: deterministic, world-state based)
 //
-// 方法论映射（τ-bench / ToolFailBench 失败分类）：
-//   - ToolInvokedMetric        → tool-skip 检测（该调的工具没调）
-//   - TaskWithTitleStatusMetric → 终态世界状态断言（不看对话文本）
-//   - TaskAssignedToMetric     → 跨 agent 委派的终态断言
-//   - ArtifactExistsMetric     → workfolder / 交付物落盘终态断言
-// 全部为确定性代码判定，无 LLM-as-judge（规避 2026 有效性审计指出的
-// rubric drift / hallucinated completion）。
+// Methodology mapping (τ-bench / ToolFailBench failure taxonomy):
+//   - ToolInvokedMetric        → tool-skip detection (a tool that should
+//     have been called was not)
+//   - TaskWithTitleStatusMetric → final-state world-state assertion
+//     (dialogue text is ignored)
+//   - TaskAssignedToMetric     → final-state assertion for cross-agent
+//     delegation
+//   - ArtifactExistsMetric     → final-state assertion for workfolder /
+//     deliverables written to disk
+// All are deterministic code checks with no LLM-as-judge (avoiding the
+// rubric drift / hallucinated completion issues flagged by the 2026
+// validity audit).
 // =====================================================================
 
 // toolInvokedMetric asserts that the named MCP tool was invoked (optionally

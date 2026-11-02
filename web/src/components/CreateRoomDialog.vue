@@ -20,40 +20,44 @@ const selectedAgents = ref<string[]>([])
 const creating = ref(false)
 const error = ref('')
 
-// --- 编排模式 (DSN_27 §4.9.1) ---
-// freeform 内部还细分 event_driven / auto（沿用旧调度模式 radio）。
+// --- Orchestration mode (DSN_27 §4.9.1) ---
+// freeform is further split into event_driven / auto (reusing the legacy
+// scheduler-mode radio).
 const orchestrationMode = ref<ChatOrchestrationMode>('freeform')
 const schedulerType = ref<'event_driven' | 'auto'>('event_driven')
 
-// --- Sequential 配置 ---
-// ref<number | undefined>：input 清空时 v-model.number 会写入 undefined。
+// --- Sequential config ---
+// ref<number | undefined>: v-model.number writes undefined when the input is cleared.
 const seqAgentOrder = ref<string[]>([])
 const seqRounds = ref<number | undefined>(1)
 
-// --- Handoff 配置 ---
+// --- Handoff config ---
 const handoffIdleLimit = ref<number | undefined>(2)
 
-// --- GroupChat 配置 ---
+// --- GroupChat config ---
 const gcSelectionFunc = ref<'perception' | 'round_robin'>('perception')
 const gcSelectPerTurn = ref<number | undefined>(1)
 
 /**
- * Agent level → 排序权重由 @/utils/agentLevel 统一维护（DSN_29 §8.4 抽离）。
- * levelRank 从该模块导入；LEVEL_RANK / DEFAULT_LEVEL_RANK 见 util 定义。
+ * Agent level → sort weight is maintained centrally in @/utils/agentLevel
+ * (extracted in DSN_29 §8.4). levelRank is imported from that module; see the
+ * util for LEVEL_RANK / DEFAULT_LEVEL_RANK.
  */
 
 /**
- * 当 selectedAgents 变化时，重新生成 sequential 默认顺序（按 level 排序）。
- * 用户手动拖拽/调整后顺序保留；新增/移除 agent 才重排。
+ * When selectedAgents changes, regenerate the default sequential order
+ * (sorted by level). Manually dragged/adjusted order is preserved; re-sorting
+ * happens only when agents are added or removed.
  *
- * 实现策略：把当前 seqAgentOrder 中已不在 selectedAgents 的项剔除，
- * 再把新加入的 agent 按 level 升序追加到末尾。这样既保持用户排序，
- * 又保证新选 agent 自动落到合理位置。
+ * Strategy: drop entries from the current seqAgentOrder that are no longer in
+ * selectedAgents, then append newly added agents (ascending by level) at the
+ * end. This preserves the user's ordering while placing newly selected agents
+ * in a sensible position automatically.
  */
 watch(
   selectedAgents,
   (newVal, oldVal) => {
-    // 仅在集合变化时调整（避免每次拖拽都触发）
+    // Only adjust when the set changed (avoid firing on every drag)
     const oldSet = new Set(oldVal ?? [])
     const newSet = new Set(newVal)
     const changed =
@@ -62,7 +66,7 @@ watch(
 
     if (!changed) return
 
-    // 保留仍选中者，追加新加入者（按 level 排序）
+    // Keep still-selected entries, append newly added ones (sorted by level)
     const survivors = seqAgentOrder.value.filter((id) => newSet.has(id))
     const survivorsSet = new Set(survivors)
     const additions = newVal
@@ -71,7 +75,7 @@ watch(
         const ra = levelRank(corpStore.getAgent(a)?.level ?? '')
         const rb = levelRank(corpStore.getAgent(b)?.level ?? '')
         if (ra !== rb) return ra - rb
-        // 同 level 按 name 稳定排序
+        // Stable order by name within the same level
         return (corpStore.getAgent(a)?.name ?? '').localeCompare(corpStore.getAgent(b)?.name ?? '')
       })
     seqAgentOrder.value = [...survivors, ...additions]
@@ -79,7 +83,7 @@ watch(
   { deep: true },
 )
 
-// 切换到 sequential 模式时若顺序为空，按 selectedAgents 重建
+// When switching to sequential mode with an empty order, rebuild it from selectedAgents
 watch(orchestrationMode, (mode) => {
   if (mode === 'sequential' && seqAgentOrder.value.length === 0 && selectedAgents.value.length > 0) {
     seqAgentOrder.value = [...selectedAgents.value].sort((a, b) => {
@@ -100,14 +104,14 @@ function toggleAgent(id: string) {
   }
 }
 
-// --- Sequential 顺序编辑（原生 HTML5 drag-and-drop，无重依赖） ---
+// --- Sequential order editing (native HTML5 drag-and-drop, no heavy deps) ---
 const dragIndex = ref<number | null>(null)
 
 function onDragStart(index: number, e: DragEvent) {
   dragIndex.value = index
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move'
-    // Firefox 需要 setData 才能触发 dragover
+    // Firefox requires setData before dragover fires
     e.dataTransfer.setData('text/plain', String(index))
   }
 }
@@ -123,7 +127,7 @@ function onDrop(target: number, e: DragEvent) {
   dragIndex.value = null
   if (from === null || from === target) return
   const arr = [...seqAgentOrder.value]
-  // splice 返回数组，TS 严格模式下解构得到 string | undefined
+  // splice returns an array; destructuring yields string | undefined in strict TS
   const removed = arr.splice(from, 1)
   if (removed.length > 0) {
     arr.splice(target, 0, removed[0]!)
@@ -145,13 +149,13 @@ function agentName(id: string): string {
   return corpStore.getAgent(id)?.name ?? id.slice(0, 8)
 }
 
-// --- 提交逻辑 (DSN §4.9.1) ---
-// 按 mode 只填该 mode 用到的字段，其余省略。
+// --- Submit logic (DSN §4.9.1) ---
+// Fill only the fields the selected mode uses; omit the rest.
 function buildOrchestrationConfig(): OrchestrationConfig | undefined {
   switch (orchestrationMode.value) {
     case 'freeform':
     case 'concurrent':
-      // 无额外配置
+      // no extra config
       return undefined
     case 'sequential':
       return {
@@ -207,7 +211,7 @@ async function handleCreate() {
   }
 }
 
-// --- UI 元数据 ---
+// --- UI metadata ---
 interface ModeOption {
   value: ChatOrchestrationMode
   label: string
@@ -286,7 +290,7 @@ const MODE_OPTIONS: ModeOption[] = [
           </div>
         </div>
 
-        <!-- A. 编排模式 radio group (DSN_27 §4.9.1) -->
+        <!-- A. Orchestration mode radio group (DSN_27 §4.9.1) -->
         <div class="form-control">
           <label class="label">
             <span class="label-text text-xs font-semibold uppercase tracking-wider">编排模式</span>
@@ -312,7 +316,7 @@ const MODE_OPTIONS: ModeOption[] = [
           </div>
         </div>
 
-        <!-- B. freeform 细分：沿用旧的 event_driven / auto 二选一 -->
+        <!-- B. freeform sub-mode: reuse the legacy event_driven / auto radio pair -->
         <div v-if="orchestrationMode === 'freeform'" class="form-control pl-1">
           <label class="label">
             <span class="label-text text-xs font-semibold uppercase tracking-wider">freeform 细分</span>
@@ -345,7 +349,7 @@ const MODE_OPTIONS: ModeOption[] = [
           </div>
         </div>
 
-        <!-- B. Sequential 配置：顺序编辑 + 循环轮数 -->
+        <!-- B. Sequential config: order editing + loop rounds -->
         <div v-if="orchestrationMode === 'sequential'" class="form-control pl-1">
           <label class="label">
             <span class="label-text text-xs font-semibold uppercase tracking-wider">发言顺序（拖拽或用箭头调整）</span>
@@ -396,14 +400,14 @@ const MODE_OPTIONS: ModeOption[] = [
           </div>
         </div>
 
-        <!-- B. Concurrent：仅说明 -->
+        <!-- B. Concurrent: description only -->
         <div v-if="orchestrationMode === 'concurrent'" class="form-control pl-1">
           <p class="text-xs text-base-content/50 px-3 py-2 bg-base-200 rounded-lg">
             全员并发发言一轮：所有 agent 同时被触发，各自给出独立视角后聚合。
           </p>
         </div>
 
-        <!-- B. Handoff：连续无 @ 多少轮后停止 -->
+        <!-- B. Handoff: stop after N consecutive rounds without an @ -->
         <div v-if="orchestrationMode === 'handoff'" class="form-control pl-1">
           <div class="flex items-center gap-2">
             <label class="text-sm">连续无 @ 多少轮后停止</label>
@@ -419,7 +423,7 @@ const MODE_OPTIONS: ModeOption[] = [
           </p>
         </div>
 
-        <!-- B. GroupChat：selection 策略 + round_robin 选 N -->
+        <!-- B. GroupChat: selection strategy + round_robin select N -->
         <div v-if="orchestrationMode === 'groupchat'" class="form-control pl-1">
           <div class="flex items-center gap-2">
             <label class="text-sm">选人策略</label>

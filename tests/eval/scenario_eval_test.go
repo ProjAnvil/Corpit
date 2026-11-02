@@ -11,16 +11,20 @@ import (
 )
 
 // =====================================================================
-// Scripted Scenario Harness（TC-S1，确定性，无 LLM、无 API key、无网络）
+// Scripted Scenario Harness (TC-S1; deterministic, no LLM, no API key,
+// no network)
 //
-// 与 TestScriptedOPCHarness 的区别：OPC harness 复用 share.SetupEngineEnv
-// 的 TestCorp（手工种子 4 agent）；本 harness 走生产入职路径 ——
-// SeedCorpFromWizard 建 IT 公司（3 部门 + 17 role template）→ case Given
-// 里 HireAndBoot 新 agent（provider 覆盖为 scripted）→ 授技能 → 设权限
-// → 建房 → 触发 → agent 经真实 MCP 工具链调 corpit_run_python_script
-// （FakeUv + 系统 python3 执行真实 hello_world.py）→ 终态断言。
+// Difference from TestScriptedOPCHarness: the OPC harness reuses
+// share.SetupEngineEnv's TestCorp (hand-seeded 4 agents); this harness
+// walks the production onboarding path —
+// SeedCorpFromWizard creates the IT company (3 departments + 17 role
+// templates) → the case's Given runs HireAndBoot for a new agent
+// (provider overridden to scripted) → grant skill → set permission
+// → create room → trigger → the agent calls corpit_run_python_script
+// through the real MCP tool chain (FakeUv + system python3 executes the
+// real hello_world.py) → final-state assertions.
 //
-// 运行：make test-eval-harness（CI 无密钥执行）
+// Run: make test-eval-harness (runs in CI without credentials)
 // =====================================================================
 
 // TestScriptedScenarioHarness runs the TC-S1 end-to-end case in deterministic

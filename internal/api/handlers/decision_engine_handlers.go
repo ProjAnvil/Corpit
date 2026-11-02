@@ -40,18 +40,18 @@ type systemOneReq struct {
 // decisionEngineReq is the request body for PATCH and test. A stale "mode"
 // key (pre-shadow-removal clients) is simply ignored by the binder.
 type decisionEngineReq struct {
-	Type      string         `json:"type"`
-	Threshold float64        `json:"threshold"`
-	SystemOne *systemOneReq  `json:"systemone,omitempty"`
+	Type      string        `json:"type"`
+	Threshold float64       `json:"threshold"`
+	SystemOne *systemOneReq `json:"systemone,omitempty"`
 }
 
 // systemOneDTO is the read shape (api_key_configured instead of the key).
 type systemOneDTO struct {
-	Backend           string `json:"backend"`
-	BaseURL           string `json:"base_url,omitempty"`
-	Model             string `json:"model,omitempty"`
-	TimeoutSec        int    `json:"timeout_sec,omitempty"`
-	APIKeyConfigured  bool   `json:"api_key_configured"`
+	Backend          string `json:"backend"`
+	BaseURL          string `json:"base_url,omitempty"`
+	Model            string `json:"model,omitempty"`
+	TimeoutSec       int    `json:"timeout_sec,omitempty"`
+	APIKeyConfigured bool   `json:"api_key_configured"`
 }
 
 type decisionEngineDTO struct {
@@ -260,9 +260,9 @@ func (h *Handler) TestCorpDecisionEngine(c fiber.Ctx) error {
 	})
 	if res.Err != nil {
 		return c.JSON(fiber.Map{
-			"ok":    false,
+			"ok":     false,
 			"engine": decision.TypeSystemOne,
-			"error": res.Err.Error(),
+			"error":  res.Err.Error(),
 		})
 	}
 	return c.JSON(fiber.Map{

@@ -1,24 +1,26 @@
 import type { ToolApproval, StreamingEntry } from '@/types'
 
 /**
- * 审批可见性 / 房间 attention 的纯函数核心(需求:审批可见性 + 侧边栏
- * attention 指示)。组件层只负责把 rooms store 的状态投影成
- * RoomAttentionContext,归属与聚合逻辑全部在这里 —— 无副作用、可单测。
+ * Pure-function core of approval visibility / room attention (requirements:
+ * approval visibility + sidebar attention indicators). The component layer is
+ * only responsible for projecting the rooms store state into a
+ * RoomAttentionContext; attribution and aggregation logic all live here —
+ * side-effect free and unit-testable.
  */
 export interface RoomAttentionContext {
-  /** 待决审批:approval_id → ToolApproval */
+  /** Pending approvals: approval_id → ToolApproval */
   pendingApprovals: Map<string, ToolApproval>
-  /** 各房正在 thinking 的 agent:roomId → agentId 集合(rooms store 同名结构)。 */
+  /** Agents currently thinking, per room: roomId → agentId set (same structure as the rooms store). */
   thinkingByRoom: Map<string, Set<string>>
-  /** 各房正在流式输出的 agent:roomId → agentId 集合(由 streamingMessages 派生)。 */
+  /** Agents currently streaming, per room: roomId → agentId set (derived from streamingMessages). */
   streamingByRoom: Map<string, Set<string>>
-  /** 房间成员兜底归属:roomId → agentId 列表。 */
+  /** Fallback attribution via room membership: roomId → agentId list. */
   membersByRoom: Map<string, string[]>
-  /** 流式条目:message_id → StreamingEntry(failures / active 信号源)。 */
+  /** Streaming entries: message_id → StreamingEntry (source of failures / active signals). */
   streamingMessages: Map<string, StreamingEntry>
 }
 
-/** 单个房间的 attention 汇总。 */
+/** Attention summary for a single room. */
 export interface RoomAttention {
   pendingApprovals: number
   failures: number
@@ -26,20 +28,22 @@ export interface RoomAttention {
 }
 
 /**
- * 计算一条审批归属到哪些房间。优先级(高 → 低):
- *   1. approval.room_id 非空 → 只归属该房(SSE 信封透传,最权威);
- *   2. 该 agent 当前 thinking / streaming 的房间(后端事件缺 room_id 时的
- *      精确推断 —— 审批必然产生于 agent 正在工作的房);
- *   3. 该 agent 是成员的所有房间(最坏情况,可能多归属)。
+ * Computes which rooms an approval is attributed to. Priority (high → low):
+ *   1. approval.room_id non-empty → attributed to that room only (SSE
+ *      envelope passthrough, most authoritative);
+ *   2. rooms where the agent is currently thinking / streaming (precise
+ *      inference when the backend event lacks room_id — an approval always
+ *      originates in a room where the agent is working);
+ *   3. every room the agent is a member of (worst case, may attribute to multiple rooms).
  */
 export function attributedRooms(
   approval: ToolApproval,
   ctx: RoomAttentionContext,
 ): string[] {
-  // 1. 显式 room_id 最优先。
+  // 1. Explicit room_id wins first.
   if (approval.room_id) return [approval.room_id]
 
-  // 2. thinking / streaming 的房,去重合并。
+  // 2. Rooms where thinking / streaming, merged and deduplicated.
   const live = new Set<string>()
   for (const [roomId, agents] of ctx.thinkingByRoom) {
     if (agents.has(approval.agent_id)) live.add(roomId)
@@ -49,7 +53,7 @@ export function attributedRooms(
   }
   if (live.size > 0) return [...live]
 
-  // 3. 成员房兜底。
+  // 3. Member rooms as fallback.
   const memberRooms: string[] = []
   for (const [roomId, agentIds] of ctx.membersByRoom) {
     if (agentIds.includes(approval.agent_id)) memberRooms.push(roomId)
@@ -58,10 +62,10 @@ export function attributedRooms(
 }
 
 /**
- * 汇总单个房间的 attention 信号:
- *   - pendingApprovals:归属到该房的待决审批数;
- *   - failures:该房 status==='failed' 的流式条目数;
- *   - active:该房有 thinking agent,或有 streaming / retrying 条目。
+ * Aggregates the attention signals for a single room:
+ *   - pendingApprovals: number of pending approvals attributed to the room;
+ *   - failures: number of the room's streaming entries with status==='failed';
+ *   - active: the room has a thinking agent, or has streaming / retrying entries.
  */
 export function roomAttention(roomId: string, ctx: RoomAttentionContext): RoomAttention {
   let pendingApprovals = 0

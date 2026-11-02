@@ -92,10 +92,10 @@ func TestDecisionEngine_PatchRejectsInvalidConfig(t *testing.T) {
 
 	cases := []string{
 		`{"type":"magic"}`,
-		`{"type":"systemone"}`,                                                       // missing section
-		`{"type":"systemone","systemone":{"backend":"unknown"}}`,                     // bad backend
-		`{"type":"systemone","systemone":{"backend":"typesafe"}}`,                    // typesafe needs base_url
-		`{"type":"builtin","threshold":0.99}`,                                        // out of range
+		`{"type":"systemone"}`, // missing section
+		`{"type":"systemone","systemone":{"backend":"unknown"}}`,                       // bad backend
+		`{"type":"systemone","systemone":{"backend":"typesafe"}}`,                      // typesafe needs base_url
+		`{"type":"builtin","threshold":0.99}`,                                          // out of range
 		`{"type":"systemone","systemone":{"backend":"ollama","base_url":"not a url"}}`, // bad URL
 	}
 	for _, payload := range cases {

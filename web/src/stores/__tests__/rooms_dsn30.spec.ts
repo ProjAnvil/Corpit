@@ -208,9 +208,10 @@ describe('rooms store — DSN_30 retry / failed UX', () => {
     expect(entry?.category).toBe('max_turns')
   })
 
-  // 重构(per-room 化):后台房的 retry / failed 不再被忽略,而是按事件
-  // 的 room_id 写入,条目自带 roomId 供渲染层过滤 —— 这样切回后台房时
-  // 状态仍在。
+  // Refactor (per-room state): retry / failed for background rooms are no
+  // longer ignored — they're written keyed by the event's room_id, and the
+  // entries carry their own roomId for the render layer to filter on — so the
+  // state is still there when switching back to the background room.
   it('agent.retry / agent.failed events from background rooms are recorded with their roomId', async () => {
     const store = useRoomsStore()
     await selectRoom(store)
@@ -275,7 +276,7 @@ describe('rooms store — DSN_30 retry / failed UX', () => {
     const store = useRoomsStore()
     await selectRoom(store)
 
-    // per-room 化后 thinkingAgents 是只读 shim,经 SSE 事件种下状态
+    // After the per-room refactor thinkingAgents is a read-only shim; seed state via SSE events
     dispatch({
       type: 'agent.thinking',
       room_id: 'r1',

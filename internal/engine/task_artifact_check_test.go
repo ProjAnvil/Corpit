@@ -13,8 +13,8 @@ import (
 )
 
 // TaskArtifactCheck is the per-task artifact gate the WorkCycleScheduler uses
-// before writing "completed": the same 不信自述，信文件系统 rule as the
-// Stop-hook validator, scoped to a single task.
+// before writing "completed": the same trust-the-filesystem-not-self-reports
+// rule as the Stop-hook validator, scoped to a single task.
 
 func TestTaskArtifactCheck_EmptyWhenAllPresent(t *testing.T) {
 	scope := t.TempDir()

@@ -88,7 +88,7 @@ describe('ToolApprovalCard — DSN_26 four-button layout', () => {
     expect(text).toContain('Always deny')
   })
 
-  it('clicking "允许本次" calls resolveToolApproval with decision=allow', async () => {
+  it('clicking allow-once calls resolveToolApproval with decision=allow', async () => {
     mockResolve.mockResolvedValue({ ok: true })
     const wrapper = mountCard(makeApproval())
     await flushPromises()
@@ -98,7 +98,7 @@ describe('ToolApprovalCard — DSN_26 four-button layout', () => {
     expect(mockResolve).toHaveBeenCalledWith('appr-1', 'allow')
   })
 
-  it('clicking "允许并记住" calls resolveToolApproval with decision=always_allow', async () => {
+  it('clicking allow-and-remember calls resolveToolApproval with decision=always_allow', async () => {
     mockResolve.mockResolvedValue({ ok: true })
     const wrapper = mountCard(makeApproval())
     await flushPromises()
@@ -108,7 +108,7 @@ describe('ToolApprovalCard — DSN_26 four-button layout', () => {
     expect(mockResolve).toHaveBeenCalledWith('appr-1', 'always_allow')
   })
 
-  it('clicking "拒绝本次" calls resolveToolApproval with decision=deny', async () => {
+  it('clicking deny-once calls resolveToolApproval with decision=deny', async () => {
     mockResolve.mockResolvedValue({ ok: true })
     const wrapper = mountCard(makeApproval())
     await flushPromises()
@@ -118,7 +118,7 @@ describe('ToolApprovalCard — DSN_26 four-button layout', () => {
     expect(mockResolve).toHaveBeenCalledWith('appr-1', 'deny')
   })
 
-  it('clicking "始终拒绝" calls resolveToolApproval with decision=always_deny', async () => {
+  it('clicking always-deny calls resolveToolApproval with decision=always_deny', async () => {
     mockResolve.mockResolvedValue({ ok: true })
     const wrapper = mountCard(makeApproval())
     await flushPromises()
@@ -161,7 +161,7 @@ describe('ToolApprovalCard — DSN_26 four-button layout', () => {
     expect(buttons.filter((b) => b.text().includes('允许本次'))).toHaveLength(0)
   })
 
-  it('marks "允许并记住" as the primary button (recommended action)', async () => {
+  it('marks allow-and-remember as the primary button (recommended action)', async () => {
     const wrapper = mountCard(makeApproval())
     await flushPromises()
     const primaryBtn = wrapper.find('button.btn-primary')
@@ -170,7 +170,7 @@ describe('ToolApprovalCard — DSN_26 four-button layout', () => {
   })
 })
 
-describe('ToolApprovalCard — 决议提交失败提示 (P0)', () => {
+describe('ToolApprovalCard — resolution submit failure toast (P0)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     const corpStore = useCorpStore()
@@ -202,11 +202,11 @@ describe('ToolApprovalCard — 决议提交失败提示 (P0)', () => {
     expect(toast.toasts[0]!.type).toBe('error')
     expect(toast.toasts[0]!.message).toBe('审批提交失败，请重试')
 
-    // 卡片保持 pending:不 emit resolved,按钮恢复可点
+    // The card stays pending: no resolved emit, buttons become clickable again
     expect(wrapper.emitted('resolved')).toBeUndefined()
     expect(btn.attributes('disabled')).toBeUndefined()
 
-    // 重试成功路径:再次点击 → 再次调 API 并 emit resolved
+    // Retry-success path: click again → call the API again and emit resolved
     mockResolve.mockResolvedValueOnce({ ok: true })
     await btn.trigger('click')
     await flushPromises()

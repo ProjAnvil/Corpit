@@ -86,7 +86,7 @@ beforeEach(() => {
 })
 
 describe('McpBench', () => {
-  it('三栏渲染：成员（无 MCP 引擎行带 Lock；langchain 已解锁）、allow_all 开关条、服务卡 transport badge', async () => {
+  it('renders three columns: members (no-MCP-engine rows get a Lock; langchain unlocked), the allow_all toggle bar, and service cards with transport badges', async () => {
     const w = await mountBench()
 
     expect(w.find('[data-agent-item="Diana Zhang"]').exists()).toBe(true)
@@ -100,11 +100,11 @@ describe('McpBench', () => {
     expect(w.find('[data-mcp-card="github"]').exists()).toBe(true)
     expect(w.find('[data-mcp-card="hub"]').text()).toContain('HTTP')
     expect(w.find('[data-mcp-card="legacy"]').text()).toContain('SSE')
-    // whitelist 里的 github 显示在已装区
+    // github from the whitelist shows in the assembled section
     expect(assign.find('[data-mcp-detach="github"]').exists()).toBe(true)
   })
 
-  it('allow_all=true：右栏装配入口禁用（Lock）、中栏白名单置灰且卸下按钮禁用', async () => {
+  it('allow_all=true: right-column assembly entry disabled (Lock), middle-column whitelist grayed out and detach buttons disabled', async () => {
     getSettingsMock.mockResolvedValue({
       personality: { persona: '', temperament: 'balanced' },
       allowed_tools: [], max_turns: 10, provider: 'langchain', model: 'm',
@@ -120,7 +120,7 @@ describe('McpBench', () => {
     expect(assign.text()).toContain('个别装配已停用')
   })
 
-  it('点击服务卡装配：乐观追加 + settings PUT', async () => {
+  it('clicking a service card assembles it: optimistic append + settings PUT', async () => {
     const w = await mountBench()
     await w.find('[data-mcp-card="hub"]').trigger('click')
     await flushPromises()
@@ -132,7 +132,7 @@ describe('McpBench', () => {
     expect(w.find('[data-testid="mcp-assign-panel"]').find('[data-mcp-detach="hub"]').exists()).toBe(true)
   })
 
-  it('卸下服务：PUT 去除该服务', async () => {
+  it('detaching a service: the PUT removes it', async () => {
     const w = await mountBench()
     await w.find('[data-testid="mcp-assign-panel"]').find('[data-mcp-detach="github"]').trigger('click')
     await flushPromises()
@@ -142,14 +142,14 @@ describe('McpBench', () => {
     }))
   })
 
-  it('切换 allow_all：PUT allow_all_mcp', async () => {
+  it('toggling allow_all: PUTs allow_all_mcp', async () => {
     const w = await mountBench()
     await w.find('[data-testid="mcp-allow-all-toggle"]').trigger('change')
     await flushPromises()
     expect(updateSettingsMock).toHaveBeenCalledWith('a1', expect.objectContaining({ allow_all_mcp: true }))
   })
 
-  it('无 MCP 引擎 agent（openai）：banner + 开关禁用 + 装配入口禁用', async () => {
+  it('agent without an MCP engine (openai): banner + disabled toggle + disabled assembly entry', async () => {
     const w = await mountBench()
     await w.find('[data-agent-item="Frank OpenAI"]').trigger('click')
     await flushPromises()
@@ -160,7 +160,7 @@ describe('McpBench', () => {
     expect(w.find('[data-mcp-card="hub"]').find('.text-base-content\\/25').exists()).toBe(true)
   })
 
-  it('新建服务：modal 提交 → createMcpService + 列表刷新', async () => {
+  it('creating a service: modal submit → createMcpService + list refresh', async () => {
     createMock.mockResolvedValue({ ...services[0]!, id: 's9', name: 'new-svc' })
     const w = await mountBench()
 
@@ -176,7 +176,7 @@ describe('McpBench', () => {
     expect(listMcpMock).toHaveBeenCalledTimes(2)
   })
 
-  it('连接测试：test 按钮调用端点并渲染结果', async () => {
+  it('connection test: the test button calls the endpoint and renders the result', async () => {
     testMock.mockResolvedValue({ ok: true, message: '连接正常（fake 1.0）' })
     const w = await mountBench()
     await w.find('[data-mcp-test="github"]').trigger('click')
@@ -185,7 +185,7 @@ describe('McpBench', () => {
     expect(w.find('[data-mcp-card="github"]').text()).toContain('连接正常')
   })
 
-  it('编辑服务：modal 预填 + PATCH 端点替换 + 密钥留空保持', async () => {
+  it('editing a service: modal prefilled + PATCH endpoint replaced + secret kept when left blank', async () => {
     updateMock.mockResolvedValue(services[0]!)
     const w = await mountBench()
     await w.find('[data-mcp-edit="github"]').trigger('click')
@@ -197,7 +197,7 @@ describe('McpBench', () => {
     expect(updateMock).toHaveBeenCalledWith('s1', expect.objectContaining({ command: 'uvx' }))
   })
 
-  it('删除服务：确认弹窗 → deleteMcpService', async () => {
+  it('deleting a service: confirm dialog → deleteMcpService', async () => {
     vi.mocked(deleteMcpService).mockResolvedValue({ ok: true })
     const w = await mountBench()
     await w.find('[data-mcp-delete="hub"]').trigger('click')
@@ -207,7 +207,7 @@ describe('McpBench', () => {
     expect(vi.mocked(deleteMcpService)).toHaveBeenCalledWith('s2')
   })
 
-  it('未启用服务：装配入口禁用', async () => {
+  it('disabled service: assembly entry disabled', async () => {
     const w = await mountBench()
     const card = w.find('[data-mcp-card="legacy"]')
     expect(card.text()).toContain('未启用')

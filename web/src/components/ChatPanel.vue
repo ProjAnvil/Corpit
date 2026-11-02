@@ -14,8 +14,9 @@ import { SendHorizontal, Smile, StopCircle, ArrowDown, ChevronUp } from 'lucide-
 import type { ApprovalDecision, ToolApproval } from '@/types'
 
 /**
- * P2 需求2 — 搜索结果跳转目标。ChatView 点击搜索结果后传入;seq 递增使
- * 重复点击同一条消息也能重新触发(watch 按 id+seq 比较)。
+ * P2 req 2 — Jump target from search results. Passed in when ChatView handles a
+ * search-result click; the increasing seq lets repeated clicks of the same
+ * message re-trigger (the watch compares id + seq).
  */
 interface JumpTarget {
   id: string
@@ -32,7 +33,7 @@ const corpStore = useCorpStore()
 const toastStore = useToastStore()
 const input = ref('')
 
-// --- per-room draft isolation (需求6) ---
+// --- per-room draft isolation (req 6) ---
 // In-session drafts live in this Map; localStorage (`corpit:draft:{roomId}`)
 // makes them survive reloads. Writes to localStorage happen on room switch,
 // unmount and after a send (not per keystroke).
@@ -60,13 +61,13 @@ function persistDraft(id: string) {
 }
 
 // Keep the in-memory draft of the current room fresh on every edit, and keep
-// the textarea height fitted to its content (P2 需求4, 自适应高度).
+// the textarea height fitted to its content (P2 req 4, auto-resize height).
 watch(input, (text) => {
   drafts.set(roomId, text)
   autoResizeTextarea()
 })
 
-/** P2 需求4 — textarea 高度自适应:先重置 auto 再按 scrollHeight 撑开,封顶 140px。 */
+/** P2 req 4 — Textarea auto-resize: reset height to auto, then expand to scrollHeight, capped at 140px. */
 const TEXTAREA_MAX_HEIGHT = 140
 
 function autoResizeTextarea() {
@@ -144,8 +145,9 @@ const isAgentWorking = computed(() =>
 const approvalCards = computed(() => {
   const memberIds = new Set(roomsStore.members.map((m) => m.agent_id))
   /**
-   * P2 需求9 — 审批归属判定:SSE 信封带 room_id 时按房精确匹配(即使
-   * agent 不在本房成员列表里也显示);无 room_id 的旧事件回退按成员判定。
+   * P2 req 9 — Approval ownership: when the SSE envelope carries a room_id,
+   * match by room exactly (show it even if the agent is not in this room's
+   * member list); legacy events without room_id fall back to member matching.
    */
   const belongsToRoom = (approval: ToolApproval): boolean =>
     approval.room_id ? approval.room_id === roomId : memberIds.has(approval.agent_id)
@@ -187,8 +189,9 @@ async function handleSend() {
   input.value = ''
   try {
     await roomsStore.send(roomId, text)
-    // P2 需求8 — 插话提示:群聊里、恰有 agent 在思考/流式输出时发送,
-    // 说明这条消息插进了正在进行的讨论 → 用 info toast 明示。
+    // P2 req 8 — Interjection notice: sending in a group chat while an agent is
+    // thinking/streaming means this message cuts into an ongoing discussion →
+    // make that explicit with an info toast.
     if (roomsStore.isGroupChat && isAgentWorking.value) {
       toastStore.push('消息已发送，已插入当前讨论', 'info')
     }
@@ -277,8 +280,9 @@ function handleInput() {
   while (i >= 0 && text[i] !== '@' && text[i] !== ' ' && text[i] !== '\n') {
     i--
   }
-  // '@' 前必须是行首或空白才算提及锚点;noUncheckedIndexedAccess 下索引
-  // 可能是 undefined,取局部变量 + 守卫后再 test。
+  // The '@' only anchors a mention when preceded by start-of-line or whitespace;
+  // under noUncheckedIndexedAccess an index may be undefined, so read it into a
+  // local variable + guard before calling test.
   const charBeforeAt = i > 0 ? text[i - 1] : undefined
   if (i >= 0 && text[i] === '@' && (i === 0 || (charBeforeAt !== undefined && /\s/.test(charBeforeAt)))) {
     mentionStartPos.value = i + 1
@@ -310,8 +314,9 @@ function closeMention() {
 }
 
 /**
- * P2 需求4 — emoji 在光标处插入(selectionStart 切片拼接),并把光标恢复
- * 到插入内容之后,而不是追加到末尾。
+ * P2 req 4 — Insert the emoji at the cursor (slice and rejoin around
+ * selectionStart) and restore the caret right after the inserted content,
+ * instead of appending to the end.
  */
 function insertEmoji(emoji: string) {
   const el = textareaRef.value
@@ -355,11 +360,13 @@ const { atBottom, newCount, scrollToBottom } = useChatScroll({
 })
 
 // ---------------------------------------------------------------------------
-// P2 需求1 — 加载更早:点击按钮调用 store.loadEarlierMessages,并做两件
-// 视口补偿(不绕过 useChatScroll):
-//   1. 前插会把原视口内容向下推 → scrollTop 加上高度差,视觉位置不动;
-//   2. useChatScroll 的 messageCount watcher 会把前插计成"底部未见的新
-//      消息"(newCount += delta)→ 减回去,避免误导性的"N 条新消息"药丸。
+// P2 req 1 — Load earlier: the button calls store.loadEarlierMessages plus two
+// viewport compensations (without bypassing useChatScroll):
+//   1. Prepending pushes the previous viewport content down → add the height
+//      delta to scrollTop so the visual position stays put;
+//   2. useChatScroll's messageCount watcher counts prepended messages as
+//      "new messages unseen at the bottom" (newCount += delta) → subtract them
+//      back to avoid a misleading "N new messages" pill.
 // ---------------------------------------------------------------------------
 async function handleLoadEarlier() {
   const container = messagesContainer.value
@@ -372,7 +379,7 @@ async function handleLoadEarlier() {
   await nextTick()
 
   const gained = roomsStore.messages.length - prevCount
-  if (gained <= 0 || wasAtBottom) return // 已钉在底部时由 useChatScroll 跟随
+  if (gained <= 0 || wasAtBottom) return // pinned to bottom: useChatScroll follows
   if (container) {
     const delta = container.scrollHeight - prevHeight
     if (delta > 0) container.scrollTop = prevTop + delta
@@ -381,8 +388,9 @@ async function handleLoadEarlier() {
 }
 
 // ---------------------------------------------------------------------------
-// P2 需求2 — 搜索跳转与高亮:消息容器带 id="msg-{id}" 锚点;jumpTarget 变
-// 化时滚到目标(auto/center)并加 ~2s 的 ring 高亮。
+// P2 req 2 — Search jump and highlight: message containers carry an
+// id="msg-{id}" anchor; when jumpTarget changes, scroll to the target
+// (auto/center) and flash a ~2s ring highlight.
 // ---------------------------------------------------------------------------
 const highlightId = ref('')
 const HIGHLIGHT_DURATION_MS = 2000
@@ -392,8 +400,10 @@ watch(
   () => jumpTarget,
   async (target) => {
     if (!target) return
-    // 目标消息可能刚由 loadEarlierMessages 前插进来 — 等一拍再找锚点。
-    // 在消息容器内查找(组件可能未挂到 document,getElementById 不可靠)。
+    // The target message may have just been prepended by loadEarlierMessages —
+    // wait a tick before locating the anchor. Search inside the message
+    // container (the component may not be attached to document, so
+    // getElementById is unreliable).
     await nextTick()
     const el = messagesContainer.value?.querySelector(`[id="msg-${target.id}"]`)
     if (!el) return
@@ -407,23 +417,24 @@ watch(
 )
 
 // ---------------------------------------------------------------------------
-// P2 需求5 — aria 状态区:role="log" 的消息区 + sr-only aria-live="polite"
-// 状态。只在「整条新消息」或「流结束」时更新简述 —— 绝不在 stream.delta
-// 更新,避免屏幕阅读器被 token 流轰炸。
+// P2 req 5 — aria status region: the role="log" message area plus an sr-only
+// aria-live="polite" status. Update the brief text only on "a whole new
+// message" or "stream end" — never on stream.delta, so screen readers are not
+// flooded by the token stream.
 // ---------------------------------------------------------------------------
 const srStatus = ref('')
 
 watch(
   () => [roomsStore.messages.length, roomId] as const,
   ([count, room], [prevCount, prevRoom]) => {
-    if (room !== prevRoom) return // 切房首屏载入不算"新消息"
+    if (room !== prevRoom) return // first page load on room switch is not a "new message"
     if (count <= prevCount) return
     const last = roomsStore.messages[count - 1]
     if (!last) return
     if (last.sender_id === 'user' || last.sender_id === 'human') {
       srStatus.value = '消息已发送'
     } else if (last.sender_id === 'system' || last.type === 'system') {
-      return // 系统消息不播报
+      return // system messages are not announced
     } else {
       srStatus.value = `${corpStore.agentName(last.sender_id)} 回复了`
     }
@@ -440,7 +451,7 @@ watch(
 )
 
 // ---------------------------------------------------------------------------
-// Viewport linkage (需求3): report to the rooms store which room is rendered,
+// Viewport linkage (req 3): report to the rooms store which room is rendered,
 // whether it is pinned to the bottom and whether the page is visible. The
 // store gates per-room markRead on this state — without this linkage
 // viewport.roomId stays '' and current-room markRead never fires.
@@ -470,7 +481,7 @@ watch(
 
 onBeforeUnmount(() => {
   persistDraft(roomId)
-  // P2 需求4 — 还原 textarea 高度(供复用/测试断言);P2 需求2 — 清理高亮计时器。
+  // P2 req 4 — restore textarea height (for reuse/test assertions); P2 req 2 — clear the highlight timer.
   if (textareaRef.value) textareaRef.value.style.height = ''
   if (highlightTimer) clearTimeout(highlightTimer)
 })
@@ -513,7 +524,7 @@ async function handleStreamingRetry(agentId: string) {
       class="flex-1 overflow-y-auto px-6 py-4"
     >
       <div class="flex flex-col gap-3">
-        <!-- P2 需求1 — 加载更早按钮(仅还有更早消息时显示) -->
+        <!-- P2 req 1 — load-earlier button (shown only when earlier messages exist) -->
         <button
           v-if="roomsStore.hasMoreMessages"
           data-testid="load-earlier"
@@ -619,8 +630,9 @@ async function handleStreamingRetry(agentId: string) {
       </div>
     </div>
 
-    <!-- P2 需求5 — 屏幕阅读器状态简报:仅在整条新消息 / 流结束时更新,
-         绝不跟随 stream.delta(防 token 流轰炸)。 -->
+    <!-- P2 req 5 — screen-reader status brief: updated only on a whole new
+         message / stream end, never on stream.delta (avoids flooding by the
+         token stream). -->
     <div class="sr-only" aria-live="polite">{{ srStatus }}</div>
 
     <!-- Input area -->
@@ -694,7 +706,7 @@ async function handleStreamingRetry(agentId: string) {
 </template>
 
 <style scoped>
-/* P2 需求2 — 搜索跳转高亮:~2s 的 ring 呈现 + 渐隐(由 highlightId 驱动) */
+/* P2 req 2 — search-jump highlight: ~2s ring presentation + fade-out (driven by highlightId) */
 .msg-highlight {
   animation: msg-highlight-ring 2s ease-out;
 }

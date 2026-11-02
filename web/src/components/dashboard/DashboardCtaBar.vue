@@ -5,9 +5,9 @@ import { Plus, Users, ListTodo, ArrowRight } from 'lucide-vue-next'
  * DashboardCtaBar — primary action strip (DSN_29 §4.4).
  *
  * Three CTAs with explicit visual hierarchy:
- *   - 创建群聊 (btn-primary): opens CreateRoomDialog (managed by parent).
- *   - 查看团队 (btn-outline): → /agents
- *   - 查看任务 (btn-ghost):   → /tasks
+ *   - Create group chat (btn-primary): opens CreateRoomDialog (managed by parent).
+ *   - View team (btn-outline): → /agents
+ *   - View tasks (btn-ghost):   → /tasks
  *
  * The "create" action emits an event rather than owning the dialog, so the
  * parent DashboardView can mount <CreateRoomDialog/> once and reuse the

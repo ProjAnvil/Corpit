@@ -77,7 +77,8 @@ func (e *Engine) auditGateFailure(ctx context.Context, agentID, taskID, stage st
 
 // TaskArtifactCheck returns the missing deliverables among
 // expectedArtifacts relative to scopeDir — the per-task form of the
-// Stop-hook acceptance rule (不信自述，信文件系统). Escaping paths
+// Stop-hook acceptance rule (trust the filesystem, not self-reports).
+// Escaping paths
 // (absolute outside scope or ".." traversal) count as missing: a
 // deliverable a colleague cannot see is not delivered. Empty return
 // accepts.
@@ -100,7 +101,8 @@ func TaskArtifactCheck(scopeDir string, expectedArtifacts []string) []string {
 // every open task of the agent that declares expected_artifacts and
 // returns a non-empty block reason (fed back to the agent, forcing it to
 // continue) when deliverables are missing from disk. An empty return
-// accepts the stop. The principle: 不信自述，信文件系统 — an agent claiming
+// accepts the stop. The principle: trust the filesystem, not self-reports —
+// an agent claiming
 // completion is only believed when the files actually exist.
 //
 // Tasks whose artifacts live outside the working scope are reported as

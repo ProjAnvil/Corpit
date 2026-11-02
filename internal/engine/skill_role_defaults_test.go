@@ -52,18 +52,18 @@ func TestRoleDefaultSkillsPinnedAfterStart(t *testing.T) {
 	eng := startSeededEngine(t)
 	ctx := context.Background()
 
-	diana := agentByName(t, eng, "Diana Zhang")  // 产品经理
-	charlie := agentByName(t, eng, "Charlie Li") // 后端工程师
+	diana := agentByName(t, eng, "Diana Zhang")  // product manager
+	charlie := agentByName(t, eng, "Charlie Li") // backend engineer
 	alice := agentByName(t, eng, "Alice Chen")   // CEO
-	bob := agentByName(t, eng, "Bob Wu")         // 首席架构师
+	bob := agentByName(t, eng, "Bob Wu")         // chief architect
 
 	// Diana: divergent-thinking, pinned, builtin — and NOT five-whys.
 	dt := attachmentByName(t, eng, diana.ID, "divergent-thinking")
-	require.NotNil(t, dt, "产品经理 must receive divergent-thinking by default")
+	require.NotNil(t, dt, "the product manager must receive divergent-thinking by default")
 	assert.True(t, dt.Pinned, "role default must be pinned (non-detachable)")
 	assert.Equal(t, "builtin", dt.GrantedBy)
 	assert.Nil(t, attachmentByName(t, eng, diana.ID, "five-whys"),
-		"角色默认必须差异化：产品经理不应带工程师的 five-whys")
+		"role defaults must be differentiated: the product manager should not carry the engineers' five-whys")
 
 	// Charlie: five-whys pinned; no divergent-thinking.
 	fw := attachmentByName(t, eng, charlie.ID, "five-whys")

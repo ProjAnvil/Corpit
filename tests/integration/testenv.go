@@ -143,7 +143,7 @@ func seedTestData(t *testing.T, env *TestEnv) {
 	// 1. Create Corp
 	corp := &repository.Corp{
 		Name:    env.CorpName,
-		Mission: "验证 Corpit 系统集成能力的测试公司",
+		Mission: "Test corp for validating Corpit system integration",
 		Config:  "{}",
 	}
 	if err := env.Engine.CorpManager.CreateCorpRecord(ctx, corp); err != nil {
@@ -158,7 +158,7 @@ func seedTestData(t *testing.T, env *TestEnv) {
 	dept := &repository.Department{
 		CorpID:      corp.ID,
 		Name:        "Engineering",
-		Description: "工程部",
+		Description: "Engineering department",
 	}
 	deptRepo := repository.NewDeptRepo(env.CorpDB.DB)
 	if err := deptRepo.Create(ctx, dept); err != nil {

@@ -9,11 +9,13 @@ import (
 )
 
 // SpeakerSelector decides which agents should speak for a given trigger message.
-// 用于 OrchestrationScheduler 的"事件扇出路径"（concurrent / groupchat）。
-// sequential / handoff 走中心化 loop，不经过此接口。
+// Used by the OrchestrationScheduler's "event fan-out path" (concurrent /
+// groupchat). sequential / handoff take the central loop and never touch
+// this interface.
 type SpeakerSelector interface {
-	// SelectNext 返回本轮应发言的 agent 列表（可多于 1 个用于 concurrent）。
-	// candidates 已排除 sender 和不在场成员。
+	// SelectNext returns the agents that should speak this turn (more than
+	// one is allowed for concurrent). candidates already exclude the sender
+	// and absent members.
 	SelectNext(ctx context.Context, room *repository.ChatRoom,
 		trigger *repository.Message, candidates []*repository.RoomMember,
 	) []SelectionResult
@@ -25,15 +27,16 @@ type SpeakerSelector interface {
 // SelectionResult is a single entry returned by SelectNext.
 type SelectionResult struct {
 	AgentID string
-	Score   float64 // 用于 SpeakingCoordinator 排序，concurrent 全员同分即可
-	Reason  string  // 写入 DecisionRecord.Reason，便于审计
+	Score   float64 // used by SpeakingCoordinator for ordering; concurrent gives all speakers an equal score
+	Reason  string  // written to DecisionRecord.Reason for auditability
 }
 
-// --- 内置实现 ---
+// --- Built-in implementations ---
 
 // PerceptionSelector reuses the AutoChat perception layer
 // (graph + semantic + topic + mentioned).
-// GroupChat 默认策略，语义等同 freeform 但绕过 [PASS]/inner monologue（在 OrchestrationScheduler 内）。
+// Default GroupChat strategy; semantically equal to freeform but bypasses
+// [PASS]/inner monologue (inside OrchestrationScheduler).
 type PerceptionSelector struct {
 	socialGraph  *SocialGraph
 	topicTracker *TopicTracker
@@ -85,7 +88,7 @@ func (p *PerceptionSelector) scoreCandidate(_ context.Context, _ *repository.Cha
 // RoundRobinSelector rotates through candidates, remembering the last index per room.
 type RoundRobinSelector struct {
 	mu      sync.Mutex
-	lastIdx map[string]int // roomID → 下标
+	lastIdx map[string]int // roomID → last index
 }
 
 // NewRoundRobinSelector builds a RoundRobinSelector.
@@ -140,7 +143,7 @@ func (c *ConcurrentSelector) SelectNext(_ context.Context, _ *repository.ChatRoo
 	return results
 }
 
-// selectorRegistry supports custom selection_func registration (二期扩展点).
+// selectorRegistry supports custom selection_func registration (phase-2 extension point).
 type selectorRegistry struct {
 	mu    sync.RWMutex
 	funcs map[string]SpeakerSelector

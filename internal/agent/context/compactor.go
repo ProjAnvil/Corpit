@@ -247,7 +247,7 @@ func (c *summaryBufferCompactor) Compact(ctx context.Context, msgs []*repository
 		recentMsgs = recentMsgs[1:]
 	}
 
-	// Hardened (DSN_36 batch 2 块 B, QA-tracked): if the LLM-produced
+	// Hardened (DSN_36 batch 2 block B, QA-tracked): if the LLM-produced
 	// summary ITSELF exceeds the budget — even with an empty recent
 	// window — we cannot use it. Previously the loop above would drain
 	// recentMsgs to zero and still report Compacted=true, leaking an

@@ -15,17 +15,19 @@ import (
 )
 
 // =====================================================================
-// ScriptedProvider — 确定性（无 LLM）评估模式
+// ScriptedProvider — deterministic (LLM-free) evaluation mode
 //
-// 目的：τ-bench 方法论要求"先验证评估器本身，再信它对模型的裁决"。
-// ScriptedProvider 扮演"理想 agent"：按预注册的规则，在收到匹配的
-// prompt 时依序调用 MCP 工具（经真实 handler 改引擎状态）、落盘工作
-// 文件，然后返回固定回复。整条链路（prompt → 工具调用 → 审计 → 世界
-// 状态 → Metric 判定 → pass^k 打分）与真 LLM 模式完全相同，因此
-// scripted 自测全绿 = 观测层/断言层本身不撒谎。
+// Purpose: the τ-bench methodology requires "verify the evaluator itself
+// before trusting its verdicts on the model". ScriptedProvider plays the
+// "ideal agent": per pre-registered rules, when a matching prompt arrives
+// it invokes MCP tools in order (through the real handlers, mutating engine
+// state), writes work files to disk, then returns a fixed reply. The whole
+// chain (prompt → tool calls → audit → world state → Metric evaluation →
+// pass^k scoring) is identical to the real-LLM mode, so a fully green
+// scripted self-check = the observation and assertion layers do not lie.
 //
-// 注册为 provider 名 "scripted"（Registry.Register），无 API key 需求，
-// 可在 CI 无密钥运行。
+// Registered under the provider name "scripted" (Registry.Register); needs
+// no API key and runs in CI without credentials.
 // =====================================================================
 
 // ScriptedFileWrite is a file the scripted agent writes before replying —

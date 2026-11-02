@@ -103,8 +103,8 @@ func TestWriteReports_LandsAtCorrectPathAndContainsAgentMessages(t *testing.T) {
 								Reason: "no room created — tool likely not called",
 								Score:  0,
 								AgentMessages: []string{
-									"我来帮你创建一个新房间。",
-									"让我先看看现有的房间情况。",
+									"I'll help you create a new room.",
+									"Let me first check the existing rooms.",
 								},
 							},
 						},
@@ -159,8 +159,8 @@ func TestWriteReports_LandsAtCorrectPathAndContainsAgentMessages(t *testing.T) {
 	if len(run.AgentMessages) != 2 {
 		t.Fatalf("expected 2 agent messages, got %d", len(run.AgentMessages))
 	}
-	if run.AgentMessages[0] != "我来帮你创建一个新房间。" {
-		t.Errorf("agent message[0] = %q, want %q", run.AgentMessages[0], "我来帮你创建一个新房间。")
+	if run.AgentMessages[0] != "I'll help you create a new room." {
+		t.Errorf("agent message[0] = %q, want %q", run.AgentMessages[0], "I'll help you create a new room.")
 	}
 
 	// ── Assert Markdown file exists and contains agent messages ──
@@ -173,7 +173,7 @@ func TestWriteReports_LandsAtCorrectPathAndContainsAgentMessages(t *testing.T) {
 	if !contains(mdContent, "Agent messages") {
 		t.Errorf("Markdown report should contain an 'Agent messages' section")
 	}
-	if !contains(mdContent, "我来帮你创建一个新房间。") {
+	if !contains(mdContent, "I'll help you create a new room.") {
 		t.Errorf("Markdown report should contain the agent reply text")
 	}
 }

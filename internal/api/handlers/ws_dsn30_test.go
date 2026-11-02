@@ -11,7 +11,7 @@ import (
 // EventAgentRetry and EventAgentFailed MUST appear in the SSE forwarded
 // allowlist, or the engine can publish them but the frontend never receives
 // them. This was the single highest-risk integration point called out in
-// DSN_30 §8 R9 ("SSE 白名单遗漏").
+// DSN_30 §8 R9 ("SSE allowlist omission").
 func TestSSEWhitelist_IncludesRetryAndFailed(t *testing.T) {
 	if !slices.Contains(sseForwardedEventTypes, engine.EventAgentRetry) {
 		t.Errorf("SSE whitelist must forward %q — frontend would never receive retry events (DSN_30 R9)",

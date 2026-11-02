@@ -55,7 +55,7 @@ type HireRequest struct {
 	// in the agent's config JSON under the "partner" key so bootAgent can select
 	// the matching partner config. Pointer so nil (unset) is distinguishable
 	// from an empty string.
-	Partner              *string
+	Partner *string
 	// ProviderProfile (DSN_47 §9.2) is stored in the agent's config JSON
 	// under "provider_profile" so bootAgent resolves credentials by exact
 	// provider-config name. Pointer so nil (unset) is distinguishable from
@@ -107,11 +107,11 @@ func (m *OrgManager) HireAgent(ctx context.Context, req HireRequest) (*repositor
 	if req.Partner != nil {
 		partner := strings.TrimSpace(*req.Partner)
 		if partner != "" {
-		switch partner {
-		case "anthropic", "openai", "ollama", "gemini":
-		default:
-			return nil, fmt.Errorf("create agent: partner must be one of: anthropic, openai, ollama, gemini")
-		}
+			switch partner {
+			case "anthropic", "openai", "ollama", "gemini":
+			default:
+				return nil, fmt.Errorf("create agent: partner must be one of: anthropic, openai, ollama, gemini")
+			}
 		}
 		var raw map[string]any
 		if json.Unmarshal(cfgJSON, &raw) == nil {

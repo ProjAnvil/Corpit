@@ -673,8 +673,9 @@ func (s *AutoChatScheduler) runDecisionEngine(ctx context.Context, rt *agent.Run
 		return true
 	}
 
-	// Low confidence: pass — visible in the chat page as "pass · 低置信",
-	// never escalated to the main model (user decision, DSN_44 §1.3).
+	// Low confidence: pass — visible in the chat page as "pass · 低置信"
+	// ("pass · low confidence"), never escalated to the main model
+	// (user decision, DSN_44 §1.3).
 	record.MonologueAction = "SILENCE"
 	record.FinalAction = "SILENCE"
 	record.Reasoning = fmt.Sprintf("decision engine low confidence (p=%.2f < threshold %.2f)",
@@ -974,9 +975,11 @@ func (s *AutoChatScheduler) handleDirectReplyWithMsgID(ctx context.Context, rt *
 	s.postReplyMemoryUpdate(ctx, agentID, msg, reply)
 }
 
-// incEpisodicCounter 在 s.mu 保护下递增 agent 的 episodic 计数器，
-// 达到 20 则重置并返回 true（调用方据此在锁外触发 distillation）。
-// map 并发写会 fatal error，必须持锁——见 docs/todos/20260705-autochat-episodiccounters-map-race.md。
+// incEpisodicCounter increments the agent's episodic counter under s.mu and
+// returns true (resetting the counter to zero) once it reaches 20; the caller
+// then triggers distillation outside the lock. Concurrent map writes are a
+// fatal error, so the lock is mandatory — see
+// docs/todos/20260705-autochat-episodiccounters-map-race.md.
 func (s *AutoChatScheduler) incEpisodicCounter(agentID string) (shouldDistill bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

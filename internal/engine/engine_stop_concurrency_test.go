@@ -26,20 +26,25 @@ func newReadyRoomScheduler(roomID string) *RoomScheduler {
 	return s
 }
 
-// TestEngine_StopMapSnapshotRaceFree 验证 Engine.Stop 的 4-map snapshot+clear
-// （现由 SchedulerRegistry.StopAll 执行）在写锁保护下与并发的 RegisterRoom
-// 不再触发 `fatal error: concurrent map iteration and map write`（隐患 1 回归）。
+// TestEngine_StopMapSnapshotRaceFree verifies that Engine.Stop's 4-map
+// snapshot+clear (now performed by SchedulerRegistry.StopAll) under the
+// write lock no longer triggers
+// `fatal error: concurrent map iteration and map write` when racing with
+// concurrent RegisterRoom calls (hazard-1 regression).
 //
-// 设计取舍：不通过真实的 StartConversation 触发并发，因为 StartConversation
-// 会调用 RoomScheduler.Start（scheduler.go:131 写 s.cancel，无锁），与
-// Stop 路径的 s.cancel 读构成同一 scheduler 实例的 Start/Stop race——
-// 这是 RoomScheduler 自身的独立隐患，不在本批次 memo 范围内。
-// 改为白盒手工构造"已就绪"的 RoomScheduler 直接注册，聚焦验证
-// SchedulerRegistry 层 map snapshot 持锁修复，且无 loop goroutine 泄漏。
-// 其余 3 个 map（ed/ac/orch）采用相同 snapshot 持锁模式，race 逻辑等价，
-// 不重复构造。
+// Design trade-off: concurrency is not triggered through a real
+// StartConversation, because StartConversation calls RoomScheduler.Start
+// (scheduler.go:131 writes s.cancel without a lock), which would form a
+// Start/Stop race on the same scheduler instance with the Stop path's
+// s.cancel read — an independent RoomScheduler hazard outside this batch's
+// memo. Instead we white-box construct "ready" RoomSchedulers and register
+// them directly, focusing on the SchedulerRegistry-level locked map
+// snapshot fix, with no loop goroutine leak. The other 3 maps
+// (ed/ac/orch) use the same locked snapshot pattern, so the race logic is
+// equivalent and not duplicated.
 //
-// 配合 `go test -race -count=3` 验证零 WARNING 且无 map fatal。
+// Run with `go test -race -count=3` to verify zero WARNINGs and no map
+// fatal.
 func TestEngine_StopMapSnapshotRaceFree(t *testing.T) {
 	db, err := storage.OpenMemory()
 	require.NoError(t, err)
@@ -50,17 +55,19 @@ func TestEngine_StopMapSnapshotRaceFree(t *testing.T) {
 	cfg := &config.Config{}
 	eng := NewEngine(cfg, db.DB, db.DB)
 
-	// seed: 20 个"已就绪"的 RoomScheduler 建立 map 内容
+	// seed: 20 "ready" RoomSchedulers populate the map
 	for i := range 20 {
 		eng.schedReg.RegisterRoom(fmt.Sprintf("seed-%d", i), newReadyRoomScheduler(fmt.Sprintf("seed-%d", i)))
 	}
 
-	// 并发窗口：barrier 同步放行，最大化 Stop 与 map write 的竞争概率
+	// Concurrency window: the barrier releases in sync to maximize Stop vs
+	// map-write contention.
 	barrier := make(chan struct{})
 	var wg sync.WaitGroup
 
-	// writer: 往 room map 写入新 entry（模拟 StartConversation 的
-	// map write 路径，但不调 sched.Start，避免 RoomScheduler.Start/Stop race）
+	// writer: writes new entries to the room map (mimicking
+	// StartConversation's map-write path, but without calling sched.Start,
+	// avoiding the RoomScheduler.Start/Stop race)
 	const writes = 50
 	wg.Add(1)
 	go func() {
@@ -72,7 +79,8 @@ func TestEngine_StopMapSnapshotRaceFree(t *testing.T) {
 		}
 	}()
 
-	// stopper: 调真实的 Engine.Stop()——内部 schedReg.StopAll 持写锁 snapshot + clear
+	// stopper: calls the real Engine.Stop() — schedReg.StopAll inside takes
+	// a write-locked snapshot + clear
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -83,7 +91,8 @@ func TestEngine_StopMapSnapshotRaceFree(t *testing.T) {
 	close(barrier)
 	wg.Wait()
 
-	// 兜底：第二次 Stop 清理 writer 在 Stop 之后创建的残留 scheduler。
-	// Stop 对空 map range 幂等；RoomScheduler.done 已 close，Stop 立即返回。
+	// Backstop: a second Stop cleans up leftover schedulers the writer
+	// registered after Stop ran. Stop is idempotent when ranging an empty
+	// map; RoomScheduler.done is already closed so Stop returns instantly.
 	require.NoError(t, eng.Stop())
 }

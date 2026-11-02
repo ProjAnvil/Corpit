@@ -1,9 +1,12 @@
 /**
  * P2 — ChatView:
- *  R2  搜索结果点击跳转(已加载 → 跳;未加载 → 循环 loadEarlierMessages
- *      最多 5 页;仍无 → info toast「消息较早，未能定位」)+ 匹配片段 <mark>
- *  R6  群聊头部成员数旁显示编排模式徽章(字段缺失不显示)
- *  R7  切房保留内容 + 顶部 2px 进度条(首次进入仍全屏 spinner)
+ *  R2  search result click jump (already loaded → jump; not loaded → loop
+ *      loadEarlierMessages up to 5 pages; still missing → info toast) +
+ *      <mark> highlight of matched snippets
+ *  R6  orchestration mode badge next to the member count in the group header
+ *      (hidden when the field is missing)
+ *  R7  room switch keeps content + 2px top progress bar (first entry still
+ *      shows the full-screen spinner)
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
@@ -99,7 +102,7 @@ async function mountView(room: Room = makeRoom()) {
   return { wrapper, roomsStore }
 }
 
-/** 打开搜索、输入查询并回车,得到结果列表。 */
+/** Open search, type the query and press Enter, yielding the result list. */
 async function runSearch(wrapper: VueWrapper, query: string) {
   await wrapper.find('button[title="搜索消息"]').trigger('click')
   const input = wrapper.find('input[placeholder="搜索消息内容..."]')
@@ -118,10 +121,10 @@ afterEach(() => {
 })
 
 // ---------------------------------------------------------------------------
-// R2 — 搜索点击跳转 + 高亮
+// R2 — search click jump + highlight
 // ---------------------------------------------------------------------------
 
-describe('ChatView — 搜索点击跳转 (P2 R2)', () => {
+describe('ChatView — search click jump (P2 R2)', () => {
   const originalScrollIntoView = Element.prototype.scrollIntoView
   beforeEach(() => {
     Element.prototype.scrollIntoView = vi.fn()
@@ -179,7 +182,7 @@ describe('ChatView — 搜索点击跳转 (P2 R2)', () => {
     vi.mocked(api.listMessages)
       .mockResolvedValueOnce({ items: [makeMessage({ id: 'm1' })], has_more: true } as never) // selectRoom
       .mockResolvedValueOnce({ items: [early(1)], has_more: true } as never) // earlier page 1
-      .mockResolvedValueOnce({ items: [early(2), makeMessage({ id: 'm0', created_at: new Date(Date.now() - 200 * 60_000).toISOString() })], has_more: false } as never) // earlier page 2 含目标
+      .mockResolvedValueOnce({ items: [early(2), makeMessage({ id: 'm0', created_at: new Date(Date.now() - 200 * 60_000).toISOString() })], has_more: false } as never) // earlier page 2 contains the target
     vi.mocked(api.searchMessages).mockResolvedValue({
       messages: [makeMessage({ id: 'm0', created_at: new Date(Date.now() - 200 * 60_000).toISOString() })],
     } as never)
@@ -189,10 +192,10 @@ describe('ChatView — 搜索点击跳转 (P2 R2)', () => {
     await wrapper.find('[data-testid="search-result"]').trigger('click')
     await flushPromises()
 
-    // 目标已被前插进列表
+    // The target has been prepended into the list
     expect(roomsStore.messages.some((m) => m.id === 'm0')).toBe(true)
     expect(wrapper.getComponent(ChatPanel).props('jumpTarget')).toEqual({ id: 'm0', seq: 1 })
-    // 没有"未能定位"toast
+    // No "could not locate" toast
     const { useToastStore } = await import('@/stores/toast')
     expect(useToastStore().toasts).toHaveLength(0)
   })
@@ -200,8 +203,9 @@ describe('ChatView — 搜索点击跳转 (P2 R2)', () => {
   it('gives up after 5 earlier pages and shows an info toast', async () => {
     const { useToastStore } = await import('@/stores/toast')
     vi.mocked(api.listMessages).mockImplementation(async (_r: string, _cursor?: string, _limit?: number, before?: string) => {
-      // selectRoom(无 before)返回当前页;带 before 的"更早"页每次给一页
-      // 全新的更早消息(有进展)但永不包含目标 m9。
+      // selectRoom (no before) returns the current page; each "earlier" call
+      // with before returns a page of brand-new earlier messages (progress) but
+      // never includes the target m9.
       if (!before) return { items: [makeMessage({ id: 'm1' })], has_more: true } as never
       const i = Number(before.replace('e', '')) || 0
       return {
@@ -218,7 +222,7 @@ describe('ChatView — 搜索点击跳转 (P2 R2)', () => {
     await wrapper.find('[data-testid="search-result"]').trigger('click')
     await flushPromises()
 
-    // 上限 5 页
+    // Capped at 5 pages
     const beforeCalls = vi.mocked(api.listMessages).mock.calls.filter((c) => c[3])
     expect(beforeCalls.length).toBeLessThanOrEqual(5)
     const toastStore = useToastStore()
@@ -233,7 +237,7 @@ describe('ChatView — 搜索点击跳转 (P2 R2)', () => {
     vi.mocked(api.listMessages).mockImplementation(async (_r: string, _cursor?: string, _limit?: number, before?: string) => {
       if (!before) return { items: [makeMessage({ id: 'm1' })], has_more: true } as never
       beforeCalls++
-      // before 契约:更早一页为空且 has_more=false → 已无更早消息
+      // before contract: an empty earlier page with has_more=false → no earlier messages remain
       return { items: [], has_more: false } as never
     })
     vi.mocked(api.searchMessages).mockResolvedValue({
@@ -245,7 +249,7 @@ describe('ChatView — 搜索点击跳转 (P2 R2)', () => {
     await wrapper.find('[data-testid="search-result"]').trigger('click')
     await flushPromises()
 
-    expect(beforeCalls).toBe(1) // 无进展即止,不空转 5 次
+    expect(beforeCalls).toBe(1) // stops on no progress instead of spinning 5 times
     const toastStore = useToastStore()
     expect(toastStore.toasts[0]!.message).toBe('消息较早，未能定位')
   })
@@ -268,10 +272,10 @@ describe('ChatView — 搜索点击跳转 (P2 R2)', () => {
 })
 
 // ---------------------------------------------------------------------------
-// R6 — 编排模式徽章
+// R6 — orchestration mode badge
 // ---------------------------------------------------------------------------
 
-describe('ChatView — 群聊头部编排模式徽章 (P2 R6)', () => {
+describe('ChatView — orchestration mode badge in the group header (P2 R6)', () => {
   it('shows the orchestration mode badge next to the member count in group chats', async () => {
     vi.mocked(api.listMessages).mockResolvedValue({ items: [], has_more: false } as never)
     const { wrapper } = await mountView(makeRoom({ orchestration_mode: 'sequential' }))
@@ -284,7 +288,8 @@ describe('ChatView — 群聊头部编排模式徽章 (P2 R6)', () => {
 
   it('hides the badge when the room has no orchestration_mode (legacy payload)', async () => {
     vi.mocked(api.listMessages).mockResolvedValue({ items: [], has_more: false } as never)
-    // 旧后端负载可能缺 orchestration_mode — 用 rest 解构在运行时真正去掉该键
+    // A legacy backend payload may lack orchestration_mode — rest destructuring
+    // actually removes the key at runtime
     const { orchestration_mode: _omitted, ...legacyRoom } = makeRoom()
     const { wrapper } = await mountView(legacyRoom as unknown as Room)
 
@@ -304,22 +309,22 @@ describe('ChatView — 群聊头部编排模式徽章 (P2 R6)', () => {
 })
 
 // ---------------------------------------------------------------------------
-// R7 — 切房不闪白:保留内容 + 顶部进度条
+// R7 — room switch without white flash: keep content + top progress bar
 // ---------------------------------------------------------------------------
 
-describe('ChatView — 切房保留内容 + 顶部进度条 (P2 R7)', () => {
+describe('ChatView — room switch keeps content + top progress bar (P2 R7)', () => {
   it('keeps the rendered room and shows a 2px top progress bar while switching', async () => {
     vi.mocked(api.listMessages).mockResolvedValue({ items: [], has_more: false } as never)
     const { wrapper, roomsStore } = await mountView()
     expect(wrapper.text()).toContain('产品讨论群')
 
-    // 切房开始:loading=true 但 currentRoom 仍在 → 内容保留 + 进度条
+    // Room switch starts: loading=true but currentRoom is still set → content kept + progress bar
     roomsStore.loading = true
     await nextTick()
 
-    expect(wrapper.text()).toContain('产品讨论群') // 内容未被卸载
+    expect(wrapper.text()).toContain('产品讨论群') // content not unmounted
     expect(wrapper.find('[data-testid="room-loading-bar"]').exists()).toBe(true)
-    // 不再出现全屏 spinner
+    // The full-screen spinner no longer appears
     expect(wrapper.find('.loading-spinner.loading-lg').exists()).toBe(false)
 
     roomsStore.loading = false
@@ -331,7 +336,7 @@ describe('ChatView — 切房保留内容 + 顶部进度条 (P2 R7)', () => {
     const roomsStore = useRoomsStore()
     const corpStore = useCorpStore()
     corpStore.agents = []
-    // getRoom 永不 resolve → loading 停留 true,currentRoom 为 null
+    // getRoom never resolves → loading stays true, currentRoom stays null
     vi.mocked(api.getRoom).mockImplementation(() => new Promise(() => {}) as never)
     const i18n = createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': {} } })
     const wrapper = mount(ChatView, { global: { plugins: [i18n] } })

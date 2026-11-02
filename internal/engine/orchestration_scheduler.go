@@ -16,10 +16,10 @@ import (
 
 // OrchestrationScheduler carries the four non-freeform orchestration modes (DSN_27 §4.6).
 //
-// 内部双代码路径：
-//   - 中心化 loop 路径（sequential / handoff）：放弃 onMessage 扇出，
-//     用类似 RoomScheduler 的中心 loop + 发言令牌
-//   - 事件扇出路径（concurrent / groupchat）：复用 SpeakingCoordinator + SpeakerSelector
+// Two internal code paths:
+//   - Central-loop path (sequential / handoff): drops the onMessage fan-out
+//     and uses a RoomScheduler-style central loop + speaking token.
+//   - Event fan-out path (concurrent / groupchat): reuses SpeakingCoordinator + SpeakerSelector.
 type OrchestrationScheduler struct {
 	roomID string
 	mode   ChatOrchestrationMode
@@ -28,18 +28,18 @@ type OrchestrationScheduler struct {
 	chatMgr      *ChatRoomManager
 	registry     *AgentRegistry
 	eventBus     *EventBus
-	coordinator  *SpeakingCoordinator // 仅 concur/gc 用；central-loop 路径可为 nil
+	coordinator  *SpeakingCoordinator // concurrent/groupchat only; nil on the central-loop path
 	decisionRepo *repository.DecisionRecordRepo
 	maxTurns     int
 	thinkTimeout time.Duration
 
-	// 中心化 loop 路径
+	// Central-loop path
 	termination TerminationPolicy
 
-	// 事件扇出路径
+	// Event fan-out path
 	selector SpeakerSelector
 
-	// 公共状态
+	// Shared state
 	turnCount       int
 	roundCount      int
 	consecutiveNoAt int
@@ -916,7 +916,7 @@ func (s *OrchestrationScheduler) generateFanoutReplyWithMsgID(ctx context.Contex
 // centralLoop / onMessageFanout flow), and the provided newMsgID is used for
 // all SSE event correlation.
 //
-// Design note (待 lead 确认): orchestration has no CAS guard — the centralLoop
+// Design note (flagged for lead confirmation): orchestration has no CAS guard — the centralLoop
 // is single-threaded and the fanout path trusts the selector. RetryAgent is
 // called from a goroutine, so a concurrent centralLoop turn or fanout could
 // overlap. The engine's idle-check gate makes this a narrow TOCTOU; the

@@ -199,8 +199,9 @@ describe('useRoomsStore', () => {
       expect(store.rooms).toEqual(rooms)
     })
 
-    // 去 N+1:lastMessages 预览改由 listRooms 响应内嵌的 last_message 一次
-    // 种子化,不再对每个房发起一次 listMessages(RED:旧实现逐房调用)。
+    // N+1 removal: the lastMessages preview is now seeded in one pass from
+    // the last_message embedded in the listRooms response, instead of firing
+    // one listMessages per room (RED: the old implementation called per room).
     it('seeds lastMessages from the embedded last_message payload', async () => {
       const rooms = [
         {
@@ -211,7 +212,7 @@ describe('useRoomsStore', () => {
             created_at: '2024-06-01T00:00:00Z',
           },
         },
-        // 空房:last_message 缺省,预览 Map 中不落 key
+        // Empty room: last_message absent, no key in the preview Map
         makeRoom({ id: 'r2' }),
       ]
       mockListRooms.mockResolvedValue({ rooms })
@@ -225,7 +226,7 @@ describe('useRoomsStore', () => {
         created_at: '2024-06-01T00:00:00Z',
       })
       expect(store.lastMessages.has('r2')).toBe(false)
-      // N+1 已删除:任何房都不再触发逐房 listMessages
+      // N+1 removed: no room triggers a per-room listMessages anymore
       expect(mockListMessages).not.toHaveBeenCalled()
     })
 
@@ -267,8 +268,9 @@ describe('useRoomsStore', () => {
       mockMarkRoomRead.mockResolvedValue({ ok: true })
 
       const store = useRoomsStore()
-      // 旧实现在此清空全局 thinking/passed/waiting;per-room 化后,切房只
-      // 切换 shim 视图,任何房的状态都不丢。
+      // The old implementation cleared global thinking/passed/waiting here;
+      // after per-room refactor, switching rooms only switches the shim view
+      // and no room loses its state.
       store.thinkingByRoom.set('r1', new Set(['a1']))
       store.passedByRoom.set('r1', new Map([['a2', Date.now()]]))
       store.waitingRooms.add('r1')
@@ -278,7 +280,7 @@ describe('useRoomsStore', () => {
       expect(store.thinkingInRoom('r1').has('a1')).toBe(true)
       expect(store.passedInRoom('r1').has('a2')).toBe(true)
       expect(store.waitingIn('r1')).toBe(true)
-      // shim 是当前房(r1)视图
+      // the shim is the current-room (r1) view
       expect(store.thinkingAgents.has('a1')).toBe(true)
       expect(store.waitingForReply).toBe(true)
     })
@@ -294,9 +296,11 @@ describe('useRoomsStore', () => {
       expect(store.messages).toEqual([])
     })
 
-    // 重构(per-room 化):曾经的"切房删其他房 streaming 条目"修复不再
-    // 需要 —— 条目自带 roomId,渲染层(ChatPanel)按 roomId 过滤。保留
-    // 所有房的条目正是后台房流式/失败状态不丢失的前提。
+    // Refactor (per-room state): the former "delete other rooms' streaming
+    // entries on room switch" fix is no longer needed — entries carry their
+    // own roomId and the render layer (ChatPanel) filters by roomId. Keeping
+    // every room's entries is precisely what keeps background rooms'
+    // streaming/failed state from being lost.
     it('keeps streaming entries from all rooms when switching rooms', async () => {
       mockGetRoom.mockResolvedValue(makeRoom({ id: 'r1' }))
       mockListMessages.mockResolvedValue({ items: [], has_more: false })
@@ -323,7 +327,7 @@ describe('useRoomsStore', () => {
 
       await store.selectRoom('r1')
 
-      // 两个房的条目都保留:切换只是视图切换,不是数据清理。
+      // Entries from both rooms are kept: switching is a view switch, not a data cleanup.
       expect(store.streamingMessages.has('m-failed')).toBe(true)
       expect(store.streamingMessages.has('m-streaming')).toBe(true)
     })
@@ -339,8 +343,8 @@ describe('useRoomsStore', () => {
 
       expect(mockSendMessage).toHaveBeenCalledWith('r1', 'user', 'test')
       expect(store.messages).toContainEqual(msg)
-      // waiting 状态 per-room 化:该测试未选房(shim 为当前房视图),
-      // 断言 per-room 访问器
+      // waiting state is per-room: this test selects no room (the shim is a
+      // current-room view), so assert via the per-room accessor
       expect(store.waitingIn('r1')).toBe(true)
     })
 

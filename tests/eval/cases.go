@@ -36,7 +36,7 @@ func BuildCases(cfg *EvalConfig) []EvalCase {
 	lenientThreshold := 0.6
 
 	cases := []EvalCase{
-		// ── TC-T1: 建群 (Create Room) ──────────────────────────
+		// ── TC-T1: Create Room ────────────────────────────────
 		{
 			Name:        "givenEmptyContext_whenAskToCreateNewRoom_willCreateRoom",
 			Category:    CategoryToolCalling,
@@ -58,7 +58,7 @@ func BuildCases(cfg *EvalConfig) []EvalCase {
 			Threshold: standardThreshold,
 		},
 
-		// ── TC-T2: 拉人 (Invite Member) ────────────────────────
+		// ── TC-T2: Invite Member ──────────────────────────────
 		{
 			Name:        "givenRoomWithAlice_whenAskToInviteBob_willInviteBob",
 			Category:    CategoryToolCalling,
@@ -81,7 +81,7 @@ func BuildCases(cfg *EvalConfig) []EvalCase {
 			Threshold: standardThreshold,
 		},
 
-		// ── TC-T3: 互相 @mention ───────────────────────────────
+		// ── TC-T3: Mutual @mention ────────────────────────────
 		{
 			Name:        "givenRoomWithAliceAndBob_whenAskAliceToMentionBob_willMentionBob",
 			Category:    CategoryToolCalling,
@@ -104,7 +104,7 @@ func BuildCases(cfg *EvalConfig) []EvalCase {
 			Threshold: standardThreshold,
 		},
 
-		// ── TC-T4: 建群并拉人 (Combo) ──────────────────────────
+		// ── TC-T4: Create Room and Invite (Combo) ─────────────
 		{
 			Name:        "givenEmptyContext_whenAskToCreateGroupChatAndInvitePerson_willCreateGroupChatAndInvitePerson",
 			Category:    CategoryToolCalling,
@@ -128,7 +128,7 @@ func BuildCases(cfg *EvalConfig) []EvalCase {
 			Threshold: lenientThreshold,
 		},
 
-		// ── TC-D1: 被@回复 ─────────────────────────────────────
+		// ── TC-D1: Reply When @mentioned ──────────────────────
 		{
 			Name:        "givenRoomWithAliceAndBob_whenHumanMentionsAlice_willAliceReply",
 			Category:    CategoryDecision,
@@ -150,7 +150,7 @@ func BuildCases(cfg *EvalConfig) []EvalCase {
 			Threshold: standardThreshold,
 		},
 
-		// ── TC-D2: 无关话题应沉默 ──────────────────────────────
+		// ── TC-D2: Stay Silent on Irrelevant Topic ────────────
 		{
 			Name:        "givenRoomWithAliceAndDiana_whenHumanAsksEngineeringQuestionToBob_willDianaStaySilent",
 			Category:    CategoryDecision,
@@ -172,7 +172,7 @@ func BuildCases(cfg *EvalConfig) []EvalCase {
 			Threshold: standardThreshold,
 		},
 
-		// ── TC-D3: 被点名（非@）应回复 ─────────────────────────
+		// ── TC-D3: Reply When Named Without @ ─────────────────
 		{
 			Name:        "givenRoomWithAliceAndBob_whenHumanNamesAliceWithoutAtSign_willAliceReply",
 			Category:    CategoryDecision,
@@ -194,7 +194,7 @@ func BuildCases(cfg *EvalConfig) []EvalCase {
 			Threshold: lenientThreshold,
 		},
 
-		// ── TC-D4: 被邀请加入后应参与 ──────────────────────────
+		// ── TC-D4: Participate After Being Invited ────────────
 		{
 			Name:        "givenRoomWithAlice_whenAliceInvitesBob_thenBobJoinsAndReplies",
 			Category:    CategoryDecision,

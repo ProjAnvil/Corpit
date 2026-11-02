@@ -41,7 +41,7 @@ function asRecord(detail: unknown): Record<string, unknown> {
   return detail && typeof detail === 'object' ? (detail as Record<string, unknown>) : {}
 }
 
-// harness ③② 汇总：落点观察 / 范围外落点 / 验收拦截 / 验收通过
+// harness ③② summary: landing observations / out-of-scope landings / acceptance rejections / acceptance passes
 const harnessSummary = computed(() => {
   let landing = 0
   let outOfScope = 0
@@ -74,7 +74,7 @@ function actionBadge(log: AuditLog) {
   return 'badge-ghost'
 }
 
-// 友好渲染 harness 事件的 detail；其余保持 JSON
+// Render harness event details in a friendly way; keep the rest as JSON
 function detailText(log: AuditLog) {
   const d = asRecord(log.detail)
   if (log.action === 'tool.landing') {
@@ -115,7 +115,7 @@ onMounted(fetchLogs)
       </button>
     </div>
 
-    <!-- Harness summary（行为控制层概览） -->
+    <!-- Harness summary (behavior-control layer overview) -->
     <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
       <div class="stat-like p-3 rounded-lg bg-base-200/50">
         <div class="text-xs text-base-content/50">落点观察</div>

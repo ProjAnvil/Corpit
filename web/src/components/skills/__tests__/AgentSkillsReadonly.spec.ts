@@ -42,7 +42,7 @@ beforeEach(() => {
 })
 
 describe('AgentSkillsReadonly', () => {
-  it('渲染已装配列表：pinned 带锁与默认徽标，普通技能无锁', async () => {
+  it('renders the assembled list: pinned entries with lock and default badge, ordinary skills without a lock', async () => {
     const w = mount(AgentSkillsReadonly, {
       props: { agentId: 'a1' },
       global: { plugins: [makeRouter(), i18n] },
@@ -54,7 +54,7 @@ describe('AgentSkillsReadonly', () => {
     expect(w.find('[data-testid="agent-skills-readonly"]').text()).toContain('默认')
   })
 
-  it('渲染前往装配台链接（带 agent query 预选）', async () => {
+  it('renders the go-to-assembly-bench link (with the agent query preselected)', async () => {
     const w = mount(AgentSkillsReadonly, {
       props: { agentId: 'a1' },
       global: { plugins: [makeRouter(), i18n] },
@@ -66,7 +66,7 @@ describe('AgentSkillsReadonly', () => {
     expect(link.attributes('href')).toContain('/settings/skills?agent=a1')
   })
 
-  it('空列表显示空态', async () => {
+  it('shows the empty state for an empty list', async () => {
     listMock.mockResolvedValue({ skills: [] })
     const w = mount(AgentSkillsReadonly, {
       props: { agentId: 'a1' },
@@ -76,7 +76,7 @@ describe('AgentSkillsReadonly', () => {
     expect(w.text()).toContain('尚未装配任何技能')
   })
 
-  it('加载失败显示错误与重试', async () => {
+  it('shows the error and retry on load failure', async () => {
     listMock.mockRejectedValue(new Error('boom'))
     const w = mount(AgentSkillsReadonly, {
       props: { agentId: 'a1' },

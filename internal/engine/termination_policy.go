@@ -5,7 +5,7 @@ import (
 )
 
 // TerminationPolicy decides whether the orchestration loop should stop.
-// 中心化 loop 路径专用（sequential / handoff）。
+// Exclusive to the central-loop path (sequential / handoff).
 type TerminationPolicy interface {
 	// ShouldStop returns stop=true if the loop must terminate. reason is a human-readable
 	// explanation written to DecisionRecord.Reason / audit log.
@@ -18,16 +18,16 @@ type LoopState struct {
 	Mode            ChatOrchestrationMode
 	TurnCount       int
 	MaxTurns        int
-	RoundCount      int // sequential 已完成的完整轮数
-	ConsecutiveNoAt int // handoff 连续无 @ 的轮数
+	RoundCount      int // sequential: completed full rounds
+	ConsecutiveNoAt int // handoff: consecutive turns without an @ target
 	LastSpeakers    []string
 	Members         []*repository.RoomMember
 }
 
-// --- 内置实现 ---
+// --- Built-in implementations ---
 
 // SequentialRoundPolicy stops after TargetRounds complete rounds.
-// TargetRounds corresponds to config.Rounds+1 (0 → 一轮).
+// TargetRounds corresponds to config.Rounds+1 (0 → a single round).
 type SequentialRoundPolicy struct {
 	TargetRounds int
 }
@@ -41,7 +41,7 @@ func (p SequentialRoundPolicy) ShouldStop(state LoopState) (bool, string) {
 }
 
 // MaxIterationsPolicy stops when TurnCount reaches MaxTurns.
-// 通常作为组合策略与其他 policy AND 组合。
+// Usually combined with other policies via AND.
 type MaxIterationsPolicy struct {
 	MaxTurns int
 }
@@ -55,7 +55,7 @@ func (p MaxIterationsPolicy) ShouldStop(state LoopState) (bool, string) {
 }
 
 // AllPassedPolicy stops after PassThreshold consecutive PASS decisions.
-// 仅适用于允许 [PASS] 的模式（groupchat）。
+// Only applies to modes that allow [PASS] (groupchat).
 type AllPassedPolicy struct {
 	PassThreshold int
 }

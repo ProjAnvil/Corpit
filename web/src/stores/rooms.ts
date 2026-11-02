@@ -25,19 +25,19 @@ export interface MessagePreview {
   created_at: string
 }
 
-/** selectRoom 首屏取的消息条数(GET /rooms/:id/messages limit 上限 100)。 */
+/** Number of messages fetched on selectRoom first load (GET /rooms/:id/messages limit cap is 100). */
 const SELECT_PAGE_SIZE = 100
 
 /**
- * P2 需求1 — "加载更早"每页条数。
+ * P2 requirement 1 — page size for "load earlier" requests.
  *
- * 后端分页契约(真 before 游标):
+ * Backend pagination contract (true before-cursor):
  *  GET /rooms/:id/messages?before=<msg_id>&limit=N → PaginatedResponse<Message>
- *   - items = 严格早于 before 的紧邻 N 条,时间升序;
- *   - has_more = 是否还有更早;
- *   - next_cursor = items[0].id(下一页请求的 before 值)。
- * "加载更早"以当前已加载最旧一条的 ID 作 before 请求,响应去重后前插
- * (见 loadEarlierMessages)。
+ *   - items = the N messages immediately preceding `before`, in ascending time order;
+ *   - has_more = whether older messages exist;
+ *   - next_cursor = items[0].id (the `before` value for the next page request).
+ * "Load earlier" requests with the ID of the currently oldest loaded message as
+ * `before`, then prepends the deduplicated response (see loadEarlierMessages).
  */
 const EARLIER_PAGE_SIZE = 50
 
@@ -49,15 +49,16 @@ export const useRoomsStore = defineStore('rooms', () => {
   const loading = ref(false)
   const sseSource = ref<EventSource | null>(null)
 
-  /** P2 需求1:"加载更早"请求进行中(按钮转圈、防并发)。 */
+  /** P2 requirement 1: a "load earlier" request is in flight (button spinner, guards against concurrency). */
   const loadingEarlier = ref(false)
-  /** P2 需求1:当前房是否还有未加载的更早消息(selectRoom 按满页推断)。 */
+  /** P2 requirement 1: whether the current room has older unloaded messages (inferred from a full page in selectRoom). */
   const hasMoreMessages = ref(false)
 
   /**
-   * 瞬态状态 per-room 化(重构):thinking / passed / waiting 不再只活在
-   * "当前房"作用域 —— SSE 处理器一律按事件里的 roomId 写入,后台房间的
-   * 状态在切房后依然保留。
+   * Per-room transient state (refactor): thinking / passed / waiting no longer
+   * live only in "current room" scope — SSE handlers always write keyed by the
+   * roomId from the event, so background rooms keep their state after
+   * switching rooms.
    */
 
   /** Agents currently in "thinking" state, per room (roomId → agent ids). */
@@ -76,11 +77,14 @@ export const useRoomsStore = defineStore('rooms', () => {
   const sseConnected = ref(true)
 
   /**
-   * 消息列表视口状态(需求3):由渲染层(ChatPanel,下一个 agent 迁移)
-   * 上报 —— 追踪哪个房、是否停在底部、页面是否可见。SSE room.message
-   * 到达当前房时,只有"视口正停在当前房底部且页面可见"才算用户已看到,
-   * 才调 apiMarkRoomRead;否则该房 unread_count+1(与后台房同路)。
-   * 初始 atBottom/visible 为 true(乐观默认)。
+   * Message-list viewport state (requirement 3): reported by the render layer
+   * (ChatPanel, to be migrated by the next agent) — tracks which room, whether
+   * it is pinned to the bottom, and whether the page is visible. When an SSE
+   * room.message arrives for the current room, only "viewport pinned to the
+   * bottom of the current room AND page visible" counts as seen by the user,
+   * in which case apiMarkRoomRead is called; otherwise the room's
+   * unread_count+1 (same path as background rooms). atBottom/visible default
+   * to true (optimistic default).
    */
   const viewport = ref<{ roomId: string; atBottom: boolean; visible: boolean }>({
     roomId: '',
@@ -88,7 +92,7 @@ export const useRoomsStore = defineStore('rooms', () => {
     visible: true,
   })
 
-  /** 渲染层上报视口状态(支持部分更新)。 */
+  /** Render layer reports viewport state (partial updates supported). */
   function setViewport(partial: Partial<{ roomId: string; atBottom: boolean; visible: boolean }>) {
     viewport.value = { ...viewport.value, ...partial }
   }
@@ -114,33 +118,34 @@ export const useRoomsStore = defineStore('rooms', () => {
   const eventListeners = new Set<(event: SSEEvent) => void>()
 
   // ---------------------------------------------------------------------
-  // 旧 API 的向后兼容 shim:未迁移的组件继续读同名导出,语义退化为
-  // "当前房间视图"。shim 是只读 computed —— 组件侧本来也只做读操作
-  // (ChatPanel 的 [...thinkingAgents] 等);写入一律走 SSE 处理器内部的
-  // per-room 结构。
+  // Backward-compatible shim for the old API: unmigrated components keep
+  // reading the same-named exports, with semantics degraded to a "current
+  // room view". The shim is a read-only computed — components only ever read
+  // from it anyway (e.g. ChatPanel's [...thinkingAgents]); all writes go
+  // through the per-room structures inside the SSE handlers.
   // ---------------------------------------------------------------------
 
-  /** 兼容导出:当前房的 thinking agent 集合(视图)。 */
+  /** Compat export: thinking agent set for the current room (view). */
   const thinkingAgents = computed<Set<string>>(
     () => (currentRoom.value ? thinkingByRoom.value.get(currentRoom.value.id) : undefined) ?? new Set<string>(),
   )
 
-  /** 兼容导出:当前房的 passed agent Map(视图)。 */
+  /** Compat export: passed agent Map for the current room (view). */
   const passedAgents = computed<Map<string, number>>(
     () => (currentRoom.value ? passedByRoom.value.get(currentRoom.value.id) : undefined) ?? new Map<string, number>(),
   )
 
-  /** 兼容导出:当前房是否处于等待回复状态(视图)。 */
+  /** Compat export: whether the current room is waiting for a reply (view). */
   const waitingForReply = computed<boolean>(
     () => !!currentRoom.value && waitingRooms.value.has(currentRoom.value.id),
   )
 
-  /** per-room 访问器:指定房的 thinking agent 集合(无则返回空 Set,不落库)。 */
+  /** Per-room accessor: thinking agent set for the given room (returns an empty Set if absent, without persisting it). */
   function thinkingInRoom(roomId: string): Set<string> {
     return thinkingByRoom.value.get(roomId) ?? new Set<string>()
   }
 
-  /** per-room 访问器:指定房的 passed agent Map(无则返回空 Map,不落库)。 */
+  /** Per-room accessor: passed agent Map for the given room (returns an empty Map if absent, without persisting it). */
   function passedInRoom(roomId: string): Map<string, number> {
     return passedByRoom.value.get(roomId) ?? new Map<string, number>()
   }
@@ -158,12 +163,12 @@ export const useRoomsStore = defineStore('rooms', () => {
     probability: number
   }
 
-  /** per-room 访问器:指定房的 pass 元数据(无则空 Map)。 */
+  /** Per-room accessor: pass metadata for the given room (empty Map if absent). */
   function passMetaInRoom(roomId: string): Map<string, PassMeta> {
     return passMetaByRoom.value.get(roomId) ?? new Map<string, PassMeta>()
   }
 
-  /** 写路径:取(必要时创建)指定房的 pass 元数据 Map。 */
+  /** Write path: get (creating if necessary) the pass metadata Map for the given room. */
   function roomPassMetaMap(roomId: string): Map<string, PassMeta> {
     let map = passMetaByRoom.value.get(roomId)
     if (!map) {
@@ -173,12 +178,12 @@ export const useRoomsStore = defineStore('rooms', () => {
     return map
   }
 
-  /** per-room 访问器:指定房是否在等待回复。 */
+  /** Per-room accessor: whether the given room is waiting for a reply. */
   function waitingIn(roomId: string): boolean {
     return waitingRooms.value.has(roomId)
   }
 
-  /** 写路径:取(必要时创建)指定房的 thinking 集合。 */
+  /** Write path: get (creating if necessary) the thinking set for the given room. */
   function roomThinkingSet(roomId: string): Set<string> {
     let set = thinkingByRoom.value.get(roomId)
     if (!set) {
@@ -188,7 +193,7 @@ export const useRoomsStore = defineStore('rooms', () => {
     return set
   }
 
-  /** 写路径:取(必要时创建)指定房的 passed Map。 */
+  /** Write path: get (creating if necessary) the passed Map for the given room. */
   function roomPassedMap(roomId: string): Map<string, number> {
     let map = passedByRoom.value.get(roomId)
     if (!map) {
@@ -198,7 +203,7 @@ export const useRoomsStore = defineStore('rooms', () => {
     return map
   }
 
-  /** 事件驱动清理:某 agent 在指定房结束 thinking(空集顺手删 key 防 Map 膨胀)。 */
+  /** Event-driven cleanup: an agent finished thinking in the given room (empty sets also delete the key to keep the Map from growing). */
   function stopThinking(roomId: string, agentId: string) {
     const set = thinkingByRoom.value.get(roomId)
     if (!set) return
@@ -206,7 +211,7 @@ export const useRoomsStore = defineStore('rooms', () => {
     if (set.size === 0) thinkingByRoom.value.delete(roomId)
   }
 
-  /** 按房清理该房全部瞬态状态(streaming / thinking / passed / waiting)。 */
+  /** Clear all transient state for a room (streaming / thinking / passed / waiting). */
   function clearRoomTransient(roomId: string) {
     waitingRooms.value.delete(roomId)
     thinkingByRoom.value.delete(roomId)
@@ -217,9 +222,10 @@ export const useRoomsStore = defineStore('rooms', () => {
   }
 
   /**
-   * 房间列表按活跃度排序(需求7):优先取该房最后一条消息的 created_at
-   * (lastMessages 预览,SSE / send 都会更新),无预览时回退 room.created_at。
-   * 新消息会把"创建得早"的房顶到前面。
+   * Room list sorted by activity (requirement 7): prefer the created_at of the
+   * room's last message (lastMessages preview, updated by both SSE and send);
+   * fall back to room.created_at when there is no preview. New messages push
+   * rooms that were "created earlier" toward the top.
    */
   const sortedRooms = computed(() =>
     [...rooms.value].sort((a, b) => {
@@ -265,9 +271,11 @@ export const useRoomsStore = defineStore('rooms', () => {
     try {
       const res = await listRooms()
       rooms.value = res.rooms
-      // 去 N+1:各房"最后一条消息"预览直接取自 listRooms 响应内嵌的
-      // last_message 摘要(后端单条批量查询),不再逐房调 listMessages。
-      // 之后的增量更新由 SSE room.message 处理器维护(见 startSSE)。
+      // Avoid N+1: each room's "last message" preview comes directly from the
+      // last_message summary embedded in the listRooms response (a single
+      // batched query on the backend), instead of calling listMessages per
+      // room. Incremental updates afterwards are maintained by the SSE
+      // room.message handler (see startSSE).
       for (const room of res.rooms) {
         if (room.last_message) {
           lastMessages.value.set(room.id, {
@@ -284,13 +292,16 @@ export const useRoomsStore = defineStore('rooms', () => {
 
   async function selectRoom(roomId: string) {
     loading.value = true
-    // 瞬态状态 per-room 化后,这里不再做任何清理:
-    //  - thinking / passed / waiting 按 room 存放在 per-room 结构里,shim
-    //    (thinkingAgents 等)本身就是"当前房视图",切房后自动显示目标房
-    //    自己的状态,旧房的状态在后台保留;
-    //  - streamingMessages 条目自带 roomId,渲染层(ChatPanel)已按
-    //    entry.roomId === currentRoom.id 过滤,曾经的"切房删其他房条目"
-    //    修复不再需要 —— 那正是后台房流式/失败状态丢失的根因。
+    // With transient state made per-room, no cleanup happens here anymore:
+    //  - thinking / passed / waiting are stored per room in per-room
+    //    structures; the shim (thinkingAgents etc.) is itself a "current room
+    //    view", so after switching rooms it automatically shows the target
+    //    room's own state, and the old room's state is kept in the background;
+    //  - streamingMessages entries carry their own roomId, and the render
+    //    layer (ChatPanel) already filters by entry.roomId === currentRoom.id,
+    //    so the former "delete other rooms' entries on room switch" fix is no
+    //    longer needed — that was exactly the root cause of background rooms
+    //    losing their streaming/failed state.
     try {
       currentRoom.value = await getRoom(roomId)
       // Use Promise.allSettled to avoid losing messages if members fetch fails
@@ -300,7 +311,7 @@ export const useRoomsStore = defineStore('rooms', () => {
       ])
       if (msgResult.status === 'fulfilled') {
         messages.value = msgResult.value.items ?? []
-        // P2 需求1:满页说明房间消息多于首屏 → 可能还有更早;短页即全部。
+        // P2 requirement 1: a full page means the room has more messages than the first screen → older ones may exist; a short page means that's all.
         hasMoreMessages.value = messages.value.length === SELECT_PAGE_SIZE
       } else {
         messages.value = []
@@ -340,12 +351,16 @@ export const useRoomsStore = defineStore('rooms', () => {
   }
 
   /**
-   * P2 需求1 — 加载当前房更早的一页消息并**前插**。
+   * P2 requirement 1 — load one page of older messages for the current room
+   * and **prepend** it.
    *
-   * 以当前已加载最旧一条的 ID 作 before 调 listMessages(契约见文件头
-   * EARLIER_PAGE_SIZE 注释):响应 items 是严格更早、时间升序的一页 →
-   * 按 id 去重(同 id 以服务端版本为准)前插到列表头;hasMoreMessages
-   * 直接采用响应 has_more。before 与 cursor 互斥,这里只传 before。
+   * Calls listMessages with the ID of the currently oldest loaded message as
+   * `before` (contract documented in the EARLIER_PAGE_SIZE comment at the top
+   * of the file): the response items are a strictly older, time-ascending
+   * page → deduplicate by id (server version wins on the same id) and prepend
+   * to the head of the list; hasMoreMessages adopts the response has_more
+   * directly. `before` and `cursor` are mutually exclusive; only `before` is
+   * passed here.
    */
   async function loadEarlierMessages(roomId: string): Promise<void> {
     if (loadingEarlier.value) return
@@ -358,13 +373,13 @@ export const useRoomsStore = defineStore('rooms', () => {
       const res = await listMessages(roomId, undefined, EARLIER_PAGE_SIZE, oldest.id)
       const fetched = res.items ?? []
       if (fetched.length > 0) {
-        // 前插去重:fetched(服务端版本)优先,已加载中与 fetched 重复的丢弃。
+        // Prepend with dedup: fetched (server version) wins; loaded messages duplicating fetched ones are dropped.
         const fetchedIds = new Set(fetched.map((m) => m.id))
         messages.value = [...fetched, ...messages.value.filter((m) => !fetchedIds.has(m.id))]
       }
       hasMoreMessages.value = res.has_more
     } catch (err) {
-      // 瞬时网络错误不清 hasMoreMessages —— 按钮保留,用户可重试。
+      // Transient network errors don't clear hasMoreMessages — the button stays so the user can retry.
       console.error('[loadEarlierMessages] failed', roomId, err)
     } finally {
       loadingEarlier.value = false
@@ -372,11 +387,13 @@ export const useRoomsStore = defineStore('rooms', () => {
   }
 
   /**
-   * createRoom 创建群聊房间。第四个参数支持两种形态（向后兼容）：
-   *   - 字符串：视为 schedulerType（旧行为）
-   *   - 对象：{ schedulerType?, orchestrationMode?, orchestrationConfig? }
+   * createRoom creates a group chat room. The fourth parameter supports two
+   * shapes (backward compatible):
+   *   - string: treated as schedulerType (legacy behavior)
+   *   - object: { schedulerType?, orchestrationMode?, orchestrationConfig? }
    *
-   * DSN_27 §4.9.2 的权威签名是 opts 对象；位置字符串签名仅作兼容。
+   * The authoritative signature per DSN_27 §4.9.2 is the opts object; the
+   * positional string signature exists only for compatibility.
    */
   async function createRoom(
     name: string,
@@ -428,7 +445,7 @@ export const useRoomsStore = defineStore('rooms', () => {
   /** Cancel all agent work in a room (thinking, streaming, etc.) */
   async function cancelRoom(roomId: string) {
     await apiCancelRoom(roomId)
-    // 本地即时清理:只清目标房的瞬态条目,不动其他房(后台房可能仍在跑)
+    // Immediate local cleanup: only clear the target room's transient entries; leave other rooms alone (background rooms may still be running)
     clearRoomTransient(roomId)
   }
 
@@ -503,9 +520,11 @@ export const useRoomsStore = defineStore('rooms', () => {
             if (data.sender_id !== 'user' && data.sender_id !== 'human' && data.sender_id !== 'system') {
               waitingRooms.value.delete(data.room_id)
             }
-            // viewport 门控 markRead(需求3):在当前房 ≠ 看到消息。只有
-            // 视口停在当前房底部且页面可见才算"看到";否则与后台房同路
-            // unread+1。自己刚 send 的消息(SSE 回显)不算未读。
+            // Viewport-gated markRead (requirement 3): being in the current
+            // room ≠ having seen the message. Only "viewport pinned to the
+            // bottom of the current room AND page visible" counts as "seen";
+            // otherwise take the same path as background rooms with unread+1.
+            // A message just sent by us (SSE echo) doesn't count as unread.
             const isOwnMessage = data.sender_id === 'user' || data.sender_id === 'human'
             const seen =
               viewport.value.roomId === data.room_id && viewport.value.atBottom && viewport.value.visible
@@ -535,10 +554,11 @@ export const useRoomsStore = defineStore('rooms', () => {
           if (!agentId || !roomId) return
           roomThinkingSet(roomId).add(agentId)
           roomPassedMap(roomId).delete(agentId)
-          // Safety net: auto-clear thinking state after 10 minutes. 主清理是
-          // 事件驱动的(room.message / stream.delta / agent.failed 到达即清),
-          // 这里只兜底事件丢失的情况 —— 从 2 分钟放宽到 10 分钟,避免后台
-          // 长思考的 agent 被误清。
+          // Safety net: auto-clear thinking state after 10 minutes. Primary
+          // cleanup is event-driven (cleared as soon as room.message /
+          // stream.delta / agent.failed arrives); this only covers lost
+          // events — relaxed from 2 minutes to 10 minutes to avoid wrongly
+          // clearing agents thinking for a long time in the background.
           setTimeout(() => stopThinking(roomId, agentId), 600_000)
         }
         if (evt.type === 'agent.passed') {
@@ -571,8 +591,8 @@ export const useRoomsStore = defineStore('rooms', () => {
           const agentId = evt.agent_id ?? ''
           const status = typeof evt.data === 'string' ? evt.data : ''
           if (agentId && status === 'idle') {
-            // status_change 不保证携带 room_id(agent 全局空闲),从所有房的
-            // thinking 集合中移除该 agent
+            // status_change is not guaranteed to carry room_id (the agent went
+            // globally idle), so remove the agent from every room's thinking set
             for (const roomId of [...thinkingByRoom.value.keys()]) {
               stopThinking(roomId, agentId)
             }
@@ -714,12 +734,13 @@ export const useRoomsStore = defineStore('rooms', () => {
           const rec = asRecord(evt.data)
           if (!rec) return
           const data = rec as unknown as ToolApproval
-          // SSE 事件 data 的 id 字段名是 approval_id(与 REST DTO 的 id
-          // 不同),缺了这步 Map 的 key 会是 undefined
+          // In SSE event data the id field is named approval_id (unlike the
+          // REST DTO's id); without this step the Map key would be undefined
           if (!data.id && rec.approval_id) data.id = String(rec.approval_id)
           if (!data.id) return
-          // SSE 信封的 room_id 透传到实体上(需求4),让审批可按房归属;
-          // 信封缺省时保持 undefined,消费端有兜底
+          // Pass the SSE envelope's room_id through to the entity
+          // (requirement 4) so approvals can be attributed per room; keep it
+          // undefined when the envelope omits it — consumers have a fallback
           if (evt.room_id) data.room_id = evt.room_id
           pendingApprovals.value.set(data.id, data)
         }
@@ -736,8 +757,10 @@ export const useRoomsStore = defineStore('rooms', () => {
               agentId: pending.agent_id,
               approval: pending,
             })
-            // 已决审批只服务于短暂的 UI 反馈(需求6):60s 后自动删除;
-            // 超过上限时按插入序(Map 迭代序)淘汰最旧,防长会话膨胀。
+            // Resolved approvals only serve brief UI feedback (requirement
+            // 6): auto-deleted after 60s; when over the cap, evict the oldest
+            // by insertion order (Map iteration order) to prevent growth over
+            // long sessions.
             setTimeout(() => resolvedApprovals.value.delete(approvalId), 60_000)
             while (resolvedApprovals.value.size > 20) {
               const oldest = resolvedApprovals.value.keys().next().value
@@ -747,8 +770,9 @@ export const useRoomsStore = defineStore('rooms', () => {
           }
         }
         if (evt.type === 'room.cancelled') {
-          // 按事件里的 roomId 只清该房的瞬态状态,不再 clear 全部 —— 后台
-          // 其他房间可能仍在正常工作
+          // Only clear the transient state of the room named in the event
+          // instead of clearing everything — other background rooms may still
+          // be working normally
           const roomId = evt.room_id ?? ''
           if (roomId) clearRoomTransient(roomId)
         }
@@ -768,11 +792,13 @@ export const useRoomsStore = defineStore('rooms', () => {
             .catch(() => {})
         }
       },
-      // On SSE reconnect: 对账 —— 断线期间的瞬态事件(流式/思考/等待/
-      // 审批)已不可信,本地全部作废,再从服务器拉权威状态重建:
-      //   1. 清空 streaming / thinking / passed / waiting;
-      //   2. listPendingApprovals 重建 pendingApprovals Map;
-      //   3. fetchRooms + 当前房消息重拉(既有行为)。
+      // On SSE reconnect: reconcile — transient events during the
+      // disconnection (streaming / thinking / waiting / approvals) are no
+      // longer trustworthy, so invalidate them all locally and rebuild
+      // authoritative state from the server:
+      //   1. Clear streaming / thinking / passed / waiting;
+      //   2. Rebuild the pendingApprovals Map via listPendingApprovals;
+      //   3. fetchRooms + re-fetch the current room's messages (existing behavior).
       onReconnect: () => {
         streamingMessages.value.clear()
         thinkingByRoom.value.clear()
@@ -818,11 +844,11 @@ export const useRoomsStore = defineStore('rooms', () => {
     messages,
     members,
     loading,
-    // P2 需求1:加载更早消息
+    // P2 requirement 1: load earlier messages
     loadingEarlier,
     hasMoreMessages,
     loadEarlierMessages,
-    // 瞬态状态:per-room 结构 + 新访问器
+    // Transient state: per-room structures + new accessors
     thinkingByRoom,
     passedByRoom,
     waitingRooms,
@@ -830,13 +856,13 @@ export const useRoomsStore = defineStore('rooms', () => {
     passedInRoom,
     passMetaInRoom,
     waitingIn,
-    // 旧 API 兼容 shim(当前房间视图,只读)
+    // Old API compat shim (current room view, read-only)
     thinkingAgents,
     passedAgents,
     waitingForReply,
     lastMessages,
     sseConnected,
-    // 视口状态(需求3):渲染层上报,门控当前房 markRead
+    // Viewport state (requirement 3): reported by the render layer, gates markRead for the current room
     viewport,
     setViewport,
     streamingMessages,

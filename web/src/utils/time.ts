@@ -30,7 +30,7 @@ export function timeAgo(dateStr: string): string {
 }
 
 /**
- * calendarDayLabel (P2 需求3) renders the chat date-separator label:
+ * calendarDayLabel (P2 requirement 3) renders the chat date-separator label:
  *   same day   → "今天"
  *   yesterday  → "昨天"
  *   same year  → "M月D日"

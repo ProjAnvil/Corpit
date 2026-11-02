@@ -175,8 +175,7 @@ func TestProviderRetryContract_ErrorWrappingPreservesOriginal(t *testing.T) {
 		name    string
 		p       contractProvider
 		wantErr error
-	}{
-	}
+	}{}
 
 	for _, tc := range providers {
 		t.Run(tc.name, func(t *testing.T) {

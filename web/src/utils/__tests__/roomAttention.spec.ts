@@ -36,7 +36,7 @@ function makeCtx(overrides: Partial<RoomAttentionContext> = {}): RoomAttentionCo
   }
 }
 
-describe('attributedRooms — 审批归属房间', () => {
+describe('attributedRooms — approval room attribution', () => {
   it('returns [room_id] when the approval carries a room_id (top priority)', () => {
     const ctx = makeCtx({
       thinkingByRoom: new Map([['other-room', new Set(['a1'])]]),

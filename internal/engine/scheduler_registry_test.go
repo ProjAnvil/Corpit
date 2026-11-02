@@ -25,11 +25,12 @@ func newTestRoomScheduler(roomID string) *RoomScheduler {
 	return s
 }
 
-// TestSchedulerRegistry_StopAllRaceFree 验证 StopAll 的 snapshot+clear 在
-// 写锁保护下与并发的 RegisterRoom 不再触发
-// `fatal error: concurrent map iteration and map write`。
+// TestSchedulerRegistry_StopAllRaceFree verifies that StopAll's
+// snapshot+clear, taken under the write lock alongside concurrent
+// RegisterRoom calls, no longer triggers
+// `fatal error: concurrent map iteration and map write`.
 //
-// 配合 `go test -race -count=3` 验证零 WARNING 且无 map fatal。
+// Run with `go test -race -count=3` to verify zero WARNINGs and no map fatal.
 func TestSchedulerRegistry_StopAllRaceFree(t *testing.T) {
 	r := NewSchedulerRegistry()
 
@@ -59,12 +60,12 @@ func TestSchedulerRegistry_StopAllRaceFree(t *testing.T) {
 	close(barrier)
 	wg.Wait()
 
-	// 清理 writer 在 StopAll 之后创建的残留 scheduler。
+	// Cleanup: schedulers the writer registered after StopAll ran.
 	r.StopAll()
 }
 
-// TestSchedulerRegistry_StopRoomRaceFree 验证 StopRoom（持写锁 Stop+delete）
-// 与并发的 RegisterRoom 不触发 race。
+// TestSchedulerRegistry_StopRoomRaceFree verifies that StopRoom (Stop+delete
+// under the write lock) does not race with concurrent RegisterRoom.
 func TestSchedulerRegistry_StopRoomRaceFree(t *testing.T) {
 	r := NewSchedulerRegistry()
 
@@ -99,8 +100,8 @@ func TestSchedulerRegistry_StopRoomRaceFree(t *testing.T) {
 	r.StopAll()
 }
 
-// TestSchedulerRegistry_StopRoomRemovesEntry 验证 StopRoom 后 IsRunning
-// 返回 false。
+// TestSchedulerRegistry_StopRoomRemovesEntry verifies that IsRunning returns
+// false after StopRoom.
 func TestSchedulerRegistry_StopRoomRemovesEntry(t *testing.T) {
 	r := NewSchedulerRegistry()
 	r.RegisterRoom("room-1", newTestRoomScheduler("room-1"))
@@ -110,8 +111,8 @@ func TestSchedulerRegistry_StopRoomRemovesEntry(t *testing.T) {
 	require.False(t, r.IsRunning("room-1"))
 }
 
-// TestSchedulerRegistry_StopAllClearsAll 验证 StopAll 清空所有注册的
-// scheduler。
+// TestSchedulerRegistry_StopAllClearsAll verifies that StopAll clears every
+// registered scheduler.
 func TestSchedulerRegistry_StopAllClearsAll(t *testing.T) {
 	r := NewSchedulerRegistry()
 	for i := range 5 {
@@ -125,7 +126,7 @@ func TestSchedulerRegistry_StopAllClearsAll(t *testing.T) {
 	}
 }
 
-// TestSchedulerRegistry_KindRunning_Priority 验证 KindRunning 的优先级：
+// TestSchedulerRegistry_KindRunning_Priority verifies KindRunning's priority:
 // orchestration > autochat > event_driven > legacy room (→ autochat) > none。
 func TestSchedulerRegistry_KindRunning_Priority(t *testing.T) {
 	t.Run("none", func(t *testing.T) {
@@ -179,9 +180,9 @@ func TestSchedulerRegistry_KindRunning_Priority(t *testing.T) {
 	})
 }
 
-// TestSchedulerRegistry_LookupRetry_Priority 验证 LookupRetry 的优先级
-// （orchestration > autochat > event_driven）以及 legacy RoomScheduler
-// 不满足 retryCapableScheduler 的语义（返回 nil）。
+// TestSchedulerRegistry_LookupRetry_Priority verifies LookupRetry's priority
+// (orchestration > autochat > event_driven) and that the legacy RoomScheduler
+// does not satisfy the retryCapableScheduler semantics (returns nil).
 func TestSchedulerRegistry_LookupRetry_Priority(t *testing.T) {
 	t.Run("none returns nil", func(t *testing.T) {
 		r := NewSchedulerRegistry()
@@ -218,8 +219,9 @@ func TestSchedulerRegistry_LookupRetry_Priority(t *testing.T) {
 	})
 }
 
-// TestSchedulerRegistry_PauseResumeRoomOnly 验证 PauseRoom/ResumeRoom 只对
-// legacy RoomScheduler 生效，对其他 scheduler 族和不存在 room 是 no-op。
+// TestSchedulerRegistry_PauseResumeRoomOnly verifies that PauseRoom/ResumeRoom
+// only affect the legacy RoomScheduler and are no-ops for other scheduler
+// families and unknown rooms.
 func TestSchedulerRegistry_PauseResumeRoomOnly(t *testing.T) {
 	t.Run("pause/resume room scheduler", func(t *testing.T) {
 		r := NewSchedulerRegistry()
@@ -248,9 +250,10 @@ func TestSchedulerRegistry_PauseResumeRoomOnly(t *testing.T) {
 	})
 }
 
-// TestSchedulerRegistry_ConcurrentReadersWithWriter 验证多个并发读操作
-// （IsRunning / KindRunning / LookupRetry）与并发写操作（RegisterRoom）
-// 不触发 race。这覆盖了 SchedulerRegistry 单锁守护 4 map 的核心并发不变量。
+// TestSchedulerRegistry_ConcurrentReadersWithWriter verifies that multiple
+// concurrent reads (IsRunning / KindRunning / LookupRetry) alongside a
+// concurrent writer (RegisterRoom) do not race. This covers the core
+// concurrency invariant of SchedulerRegistry's single lock guarding 4 maps.
 func TestSchedulerRegistry_ConcurrentReadersWithWriter(t *testing.T) {
 	r := NewSchedulerRegistry()
 	r.RegisterRoom("room-0", newTestRoomScheduler("room-0"))
@@ -258,7 +261,7 @@ func TestSchedulerRegistry_ConcurrentReadersWithWriter(t *testing.T) {
 	barrier := make(chan struct{})
 	var wg sync.WaitGroup
 
-	// writer: 持写锁注册 room scheduler
+	// writer: registers room schedulers under the write lock
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -268,7 +271,7 @@ func TestSchedulerRegistry_ConcurrentReadersWithWriter(t *testing.T) {
 		}
 	}()
 
-	// 3 个 reader goroutine 并发读 4 map
+	// 3 reader goroutines concurrently read the 4 maps
 	for range 3 {
 		wg.Add(1)
 		go func() {

@@ -14,29 +14,37 @@ import (
 )
 
 // =====================================================================
-// TC-S1 — 端到端 scenario case（τ-bench 风格：全链路 + 终态断言）
+// TC-S1 — end-to-end scenario case (τ-bench style: full chain +
+// final-state assertions)
 //
-// Given（engine 直调，逐步断言，任一步不满足即 fail）:
-//   1. SeedCorpFromWizard 已经种子 IT 公司结构：3 部门 + 17 role templates；
-//   2. HireAndBoot 从 role template（后端工程师/IC）雇佣新 agent，
-//      provider 在创建记录时覆盖为 "scripted"（seed 默认 claude），
-//      断言 runtime 已注册且 provider 生效；
-//   3. CEO（workspace skill 的 system 受权者）经 SkillRegistry.Grant 授
-//      予新技能，断言 IsGranted；
-//   4. 设置 agent permission_mode=restricted，断言持久化 config 生效；
-//   5. 建房并把新 agent 加入。
+// Given (engine calls with per-step assertions; any failing step fails
+// the run):
+//   1. SeedCorpFromWizard has already seeded the IT-company structure:
+//      3 departments + 17 role templates;
+//   2. HireAndBoot hires a new agent from a role template
+//      (backend-engineer, IC); the provider is overridden to "scripted"
+//      at record creation (the seed default is claude); assert the
+//      runtime is registered and the provider took effect;
+//   3. the CEO (system grantee of the workspace skill) grants the new
+//      skill via SkillRegistry.Grant; assert IsGranted;
+//   4. set agent permission_mode=restricted; assert the persisted config
+//      took effect;
+//   5. create a room and add the new agent to it.
 //
-// When: 人类发触发消息 "@<新agent> … 运行 hello_world 脚本 …"。
+// When: a human sends the trigger message "@<new agent> … run the
+// hello_world script …".
 //
-// ScriptedProvider 规则：ForAgent=新 agent，Match=run-tagged 任务号，
-// ToolUses=[corpit_run_python_script {script_name: hello_world}]（经真实
-// MCP handler → 白名单 → FakeUv → python3 → hello_world.py）。
+// ScriptedProvider rule: ForAgent=new agent, Match=run-tagged task id,
+// ToolUses=[corpit_run_python_script {script_name: hello_world}] (through
+// the real MCP handler → whitelist → FakeUv → python3 → hello_world.py).
 //
-// Then（终态 Metric）:
-//   ① 工具被真实调用（审计轨迹 ToolCalls，ToolInvokedByMetric）；
-//   ② 工具输出含 "Hello, World!"（ToolOutputContainsMetric，读真实
-//      handler 返回值录制）；
-//   ③ agent 回复到达且回复含 "Hello"（AgentReplied + ReplyContainsKeyword）。
+// Then (final-state Metrics):
+//   ① the tool was really invoked (audit-trace ToolCalls,
+//      ToolInvokedByMetric);
+//   ② the tool output contains "Hello, World!" (ToolOutputContainsMetric,
+//      reading the recorded real-handler return value);
+//   ③ the agent replied and the reply contains "Hello" (AgentReplied +
+//      ReplyContainsKeyword).
 // =====================================================================
 
 // scenarioHireRole uses the seeded IT-company role template "后端工程师"

@@ -97,11 +97,12 @@ function isActiveRoom(roomId: string) {
 }
 
 // ---------------------------------------------------------------------
-// 房间 attention 指示(需求2):把 rooms store 的瞬态状态投影成
-// utils/roomAttention 的纯函数上下文,直聊与群聊条目共用同一份归属逻辑。
+// Room attention indicators (req 2): project the rooms store's transient state
+// into the pure-function context of utils/roomAttention; DM and group entries
+// share the same ownership logic.
 // ---------------------------------------------------------------------
 
-/** 直聊房成员可从 purpose 推出;当前房成员来自 store.members(仅当前房有)。 */
+/** DM room members can be derived from purpose; current room members come from store.members (only the current room has them). */
 const membersByRoom = computed(() => {
   const map = new Map<string, string[]>()
   for (const room of roomsStore.rooms) {
@@ -115,7 +116,7 @@ const membersByRoom = computed(() => {
   return map
 })
 
-/** streamingMessages 派生:roomId → 正在流式输出的 agent 集合。 */
+/** Derived from streamingMessages: roomId → set of agents currently streaming. */
 const streamingByRoom = computed(() => {
   const map = new Map<string, Set<string>>()
   for (const entry of roomsStore.streamingMessages.values()) {
@@ -140,7 +141,7 @@ const attentionCtx = computed<RoomAttentionContext>(() => ({
 
 type AttentionKind = 'pending' | 'failures' | 'active' | null
 
-/** 单个房间的 attention 指示:pending 红点 > failures 叹号 > active spinner,只显示一个。 */
+/** Attention indicator for one room: pending red dot > failures exclamation > active spinner; only one is shown. */
 function attentionKind(roomId: string | undefined): AttentionKind {
   if (!roomId) return null
   const a = roomAttention(roomId, attentionCtx.value)
@@ -150,18 +151,20 @@ function attentionKind(roomId: string | undefined): AttentionKind {
   return null
 }
 
-/** Agent 直聊房 id(无直聊房时无指示)。 */
+/** The agent's DM room id (no indicator when there is no DM room). */
 function directRoomId(agentId: string): string | undefined {
   return roomsStore.findDirectRoom(agentId)?.id
 }
 
 // ---------------------------------------------------------------------
-// 非当前房间审批 toast(需求3):常驻的 AppSidebar watch
-// pendingApprovals,新增条目若不归属当前房 → info toast。同一 id 只提示一次。
+// Approval toasts for non-current rooms (req 3): the persistent AppSidebar
+// watches pendingApprovals; a new entry not owned by the current room triggers
+// an info toast. Each id is announced only once.
 // ---------------------------------------------------------------------
 
 const notifiedApprovalIds = new Set<string>()
-// 挂载时已存在的审批视为"已见过"(如断线重连对账重建),不补发 toast。
+// Approvals that already exist on mount are treated as "already seen" (e.g. rebuilt
+// during a reconnect reconciliation); no catch-up toasts are emitted.
 for (const id of roomsStore.pendingApprovals.keys()) notifiedApprovalIds.add(id)
 
 watch(
@@ -170,7 +173,7 @@ watch(
     for (const [id, approval] of pending) {
       if (notifiedApprovalIds.has(id)) continue
       notifiedApprovalIds.add(id)
-      // 已决的审批再次出现(SSE 竞态/重连)不需要提示
+      // An already-resolved approval reappearing (SSE race / reconnect) needs no toast
       if (roomsStore.resolvedApprovals.has(id)) continue
       const rooms = attributedRooms(approval, attentionCtx.value)
       const currentId = roomsStore.currentRoom?.id
@@ -197,7 +200,7 @@ function onRoomCreated(roomId: string) {
 }
 
 // ---------------------------------------------------------------------
-// 删群聊确认 modal(需求5):原生 confirm() → daisyUI ConfirmDialog。
+// Group deletion confirm modal (req 5): native confirm() → daisyUI ConfirmDialog.
 // ---------------------------------------------------------------------
 
 const deleteTargetRoomId = ref<string | null>(null)
@@ -313,7 +316,7 @@ async function confirmDeleteRoom() {
                 {{ agentUnread(agent.id) > 99 ? '99+' : agentUnread(agent.id) }}
               </span>
             </div>
-            <!-- attention 指示:pending 红点 > failures 叹号 > active spinner -->
+            <!-- attention indicator: pending red dot > failures exclamation > active spinner -->
             <span
               v-if="attentionKind(directRoomId(agent.id)) === 'pending'"
               data-testid="attention-pending"
@@ -353,8 +356,10 @@ async function confirmDeleteRoom() {
               <Plus class="w-3.5 h-3.5" />
             </button>
           </div>
-          <!-- 外层用 div[role=button] 而非 button:行内嵌删除按钮,button 嵌套
-               button 是非法 HTML(vite 编译告警),div 挂键盘事件保留可达性。 -->
+          <!-- Outer element is div[role=button] instead of button: it embeds a
+               delete button inline, and a button nested inside a button is
+               invalid HTML (vite compile warning); keyboard handlers on the div
+               preserve accessibility. -->
           <div
             v-for="room in roomsStore.groupRooms"
             :key="room.id"
@@ -377,7 +382,7 @@ async function confirmDeleteRoom() {
                 {{ room.unread_count > 99 ? '99+' : room.unread_count }}
               </span>
             </div>
-            <!-- attention 指示:pending 红点 > failures 叹号 > active spinner -->
+            <!-- attention indicator: pending red dot > failures exclamation > active spinner -->
             <span
               v-if="attentionKind(room.id) === 'pending'"
               data-testid="attention-pending"

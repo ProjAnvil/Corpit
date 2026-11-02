@@ -34,11 +34,11 @@ const (
 
 // Defaults applied by Normalized when the corresponding field is empty/zero.
 const (
-	DefaultThreshold    = 0.6
-	DefaultOllamaURL    = "http://localhost:11434"
-	DefaultOllamaModel  = "tev1:0.8b"
+	DefaultThreshold     = 0.6
+	DefaultOllamaURL     = "http://localhost:11434"
+	DefaultOllamaModel   = "tev1:0.8b"
 	DefaultTypeSafeModel = "jev-latest"
-	DefaultTimeoutSec   = 8
+	DefaultTimeoutSec    = 8
 )
 
 // EngineConfig is the decision_engine segment persisted in Corp.Config. It

@@ -98,7 +98,7 @@ describe('AgentsView basic info editing (DSN_47 T20)', () => {
     await wrapper.find('input[type="text"]').setValue('Architect')
     const selects = wrapper.findAll('select')
     await selects[0]!.setValue('VP')
-    await selects[1]!.setValue('') // 「无部门」— explicit unbind
+    await selects[1]!.setValue('') // "no department" — explicit unbind
     const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存基本信息'))
     expect(saveBtn).toBeDefined()
     await saveBtn!.trigger('click')
@@ -321,7 +321,7 @@ describe('AgentsView handleSave does not touch the MCP slice (DSN_47 T34)', () =
     routeMock.query = {}
   })
 
-  it('handleSave payload 不含 mcp_services / allow_all_mcp', async () => {
+  it('handleSave payload excludes mcp_services / allow_all_mcp', async () => {
     vi.mocked(api.updateAgentSettings).mockResolvedValue(makeAgentSettings() as never)
     const wrapper = await mountAgentDetail()
     const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存设置'))

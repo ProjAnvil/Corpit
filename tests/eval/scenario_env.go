@@ -150,7 +150,7 @@ func setupScenarioEnv(t *testing.T, source *ScriptSource) *EvalEnv {
 
 	// --- NEW CORP via the production IT-company template ---
 	if err := eng.SeedCorpFromWizard(ctx, scenarioCorpName,
-		"TC-S1 场景公司：验证新公司从模板种子到 agent 执行 Python 脚本的全链路", nil); err != nil {
+		"TC-S1 scenario corp: verify the full chain from template seeding to an agent executing Python scripts", nil); err != nil {
 		env.Cleanup()
 		t.Fatalf("SeedCorpFromWizard: %v", err)
 	}

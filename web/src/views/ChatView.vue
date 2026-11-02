@@ -24,7 +24,7 @@ const searchResults = ref<Message[]>([])
 const searching = ref(false)
 const showAgentSettings = ref(false)
 
-/** P2 需求2 — 跳转目标(seq 递增支持重复点击同一条)与更早页循环上限。 */
+/** P2 req 2 — jump target (an increasing seq supports repeated clicks of the same message) and the earlier-page loop cap. */
 const jumpTarget = ref<{ id: string; seq: number } | null>(null)
 let jumpSeq = 0
 const MAX_EARLIER_PAGES = 5
@@ -75,12 +75,13 @@ function closeSearch() {
 }
 
 /**
- * P2 需求2 — 搜索结果跳转:
- *  - 目标已在当前消息列表 → 直接跳;
- *  - 不在 → 循环 loadEarlierMessages(before 游标契约,上限 MAX_EARLIER_PAGES
- *    页)直到包含;某页无进展(如 has_more=false 的空页,已无更早)则提前
- *    放弃;仍没有 → info toast。
- * 跳转 = 传 jumpTarget 给 ChatPanel(锚点滚动 + ~2s ring 高亮)。
+ * P2 req 2 — Search result jump:
+ *  - Target already in the current message list → jump directly;
+ *  - Not loaded → loop loadEarlierMessages (before-cursor contract, capped at
+ *    MAX_EARLIER_PAGES pages) until it is included; a page with no progress
+ *    (e.g. an empty page with has_more=false, nothing earlier) aborts early;
+ *    still nothing → info toast.
+ * Jump = pass jumpTarget to ChatPanel (anchor scroll + ~2s ring highlight).
  */
 async function jumpToMessage(msg: Message) {
   const roomId = roomsStore.currentRoom?.id
@@ -91,7 +92,7 @@ async function jumpToMessage(msg: Message) {
     for (let i = 0; i < MAX_EARLIER_PAGES && !isLoaded(); i++) {
       const before = roomsStore.messages.length
       await roomsStore.loadEarlierMessages(roomId)
-      if (roomsStore.messages.length === before) break // 无进展,不必空转
+      if (roomsStore.messages.length === before) break // no progress, stop spinning
     }
   }
   if (!isLoaded()) {
@@ -102,7 +103,8 @@ async function jumpToMessage(msg: Message) {
 }
 
 /**
- * P2 需求2(可选增强)— 把命中片段切成段落,渲染时用 <mark> 高亮。
+ * P2 req 2 (optional enhancement) — split matched snippets into segments and
+ * highlight them with <mark> at render time.
  */
 function matchSegments(content: string, query: string): { text: string; hit: boolean }[] {
   const needle = query.trim().toLowerCase()
@@ -171,14 +173,14 @@ function headerColor(): string {
     <p class="text-sm mt-1">从左侧选择一个成员或群聊</p>
   </div>
 
-  <!-- Loading:首次进入(没有可保留的内容)才全屏 spinner -->
+  <!-- Loading: full-screen spinner only on first entry (nothing to preserve) -->
   <div v-else-if="roomsStore.loading && !roomsStore.currentRoom" class="flex items-center justify-center h-full">
     <span class="loading loading-spinner loading-lg text-primary"></span>
   </div>
 
   <!-- Chat view -->
   <div v-else-if="roomsStore.currentRoom" class="flex h-full relative">
-    <!-- P2 需求7 — 切房进度条:保留当前内容,只在顶部显示 2px 进度条 -->
+    <!-- P2 req 7 — room-switch progress bar: keep current content, show only a 2px bar on top -->
     <div
       v-if="roomsStore.loading"
       data-testid="room-loading-bar"
@@ -202,7 +204,7 @@ function headerColor(): string {
           <div v-if="headerRole()" class="text-[11px] text-base-content/40">{{ headerRole() }}</div>
           <div v-else-if="roomsStore.isGroupChat" class="text-[11px] text-base-content/40 flex items-center gap-1.5">
             <span>{{ roomsStore.members.length }} 位成员</span>
-            <!-- P2 需求6 — 编排模式徽章(字段缺失/未知回退见 utils/orchestration.ts) -->
+            <!-- P2 req 6 — orchestration mode badge (missing-field/unknown fallbacks in utils/orchestration.ts) -->
             <span
               v-if="orchestrationLabel(roomsStore.currentRoom.orchestration_mode)"
               data-testid="orchestration-badge"
@@ -293,7 +295,7 @@ function headerColor(): string {
 </template>
 
 <style scoped>
-/* P2 需求7 — 切房顶部 2px 进度条的不确定态滑动动画 */
+/* P2 req 7 — indeterminate sliding animation of the 2px room-switch top bar */
 @keyframes room-loading-slide {
   0% {
     transform: translateX(-100%);

@@ -186,8 +186,9 @@ type Engine struct {
 	// workspace (pre-scope behaviour).
 	corpWorkspaceScope string
 	// status atomic.Value stores EngineStatus; concurrency-safe.
-	// 与 agent.Runtime.status 同模式（atomic.Value + string enum）。
-	// 零值未 Store 前 Load 会 panic，NewEngine 必须在 return 前 Store 一次。
+	// Same pattern as agent.Runtime.status (atomic.Value + string enum).
+	// Loading a zero value before any Store panics, so NewEngine must Store
+	// once before returning.
 	status           atomic.Value // stores EngineStatus
 	logger           *slog.Logger
 	providerLogger   *slog.Logger
@@ -263,8 +264,9 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 	sandboxRepo := repository.NewSandboxPolicyRepo(corpDB)
 	skillRegistryRepo := repository.NewSkillRegistryRepo(corpDB)
 
-	// atomic.Value 零值未 Store 前 Load 会 panic；不能用字面量初始化 status，
-	// 必须先构造 Engine 再显式 Store。见 NewEngine 末尾。
+	// A zero atomic.Value panics on Load before any Store, so status cannot be
+	// initialized through this literal; construct the Engine first, then Store
+	// explicitly. See the end of NewEngine.
 	e := &Engine{
 		Config:               cfg,
 		DB:                   corpDB,
@@ -301,7 +303,7 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		ExternalSkillScanner: config.NewExternalSkillScanner(""),
 		ToolApproval:         NewToolApprovalManager(eventBus),
 	}
-	e.status.Store(EngineStatusStopped) // 显式初始化，避免零值 Load panic
+	e.status.Store(EngineStatusStopped) // explicit init; avoids Load panic on zero value
 	return e
 }
 
@@ -1567,9 +1569,10 @@ func (e *Engine) RetryAgent(ctx context.Context, roomID, agentID, triggerMsgID s
 
 	// 5. Route to the running scheduler. If none is running, start one so the
 	// retry button is resilient to scheduler teardown (e.g. after CancelRoom).
-	// The design (§5.6.5) says "不重启 scheduler"; we interpret that as "don't
-	// stop+restart", not "don't ensure one is running". Starting a fresh
-	// scheduler is the conservative choice — flagged 待 lead 确认.
+	// The design doc (§5.6.5) says "do not restart the scheduler"; we interpret
+	// that as "don't stop+restart", not "don't ensure one is running". Starting
+	// a fresh scheduler is the conservative choice — flagged for lead
+	// confirmation.
 	if !e.IsSchedulerRunning(roomID) {
 		if startErr := e.startSchedulerForRoom(ctx, roomID); startErr != nil {
 			return "", "", fmt.Errorf("start scheduler for retry: %w", startErr)
@@ -2288,9 +2291,9 @@ const (
 // (DSN_27 §4.7). All callers must go through startSchedulerForRoom rather than branching
 // on mode themselves.
 //
-// 决策矩阵：
+// Decision matrix:
 //
-//	room_type=direct            → AutoChat（freeform 行为），忽略 mode
+//	room_type=direct            → AutoChat (freeform behaviour), mode ignored
 //	mode=freeform               → AutoChat
 //	mode ∈ {sequential,concurrent,handoff,groupchat} → OrchestrationScheduler
 func (e *Engine) resolveScheduler(ctx context.Context, roomID string) schedulerKind {
@@ -2302,7 +2305,7 @@ func (e *Engine) resolveScheduler(ctx context.Context, roomID string) schedulerK
 		return schedulerAutoChat // safe fallback
 	}
 	if room.IsDirect() {
-		return schedulerAutoChat // DM豁免
+		return schedulerAutoChat // DM exemption
 	}
 	mode, err := ParseMode(room.OrchestrationMode)
 	if err != nil {

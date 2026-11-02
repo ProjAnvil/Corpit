@@ -56,7 +56,7 @@ func TestCreateProvider_ModelFieldRetired(t *testing.T) {
 
 // TestUpdateProvider_ModelFieldRetired: an update payload carrying model is
 // a no-op for that field; a legacy model already in config is not touched by
-// unrelated updates (存量清理由迁移负责, DSN_47 T10).
+// unrelated updates (retiring legacy rows is owned by the migration, DSN_47 T10).
 func TestUpdateProvider_ModelFieldRetired(t *testing.T) {
 	env := hcProviderEnv(t)
 
@@ -78,7 +78,7 @@ func TestUpdateProvider_ModelFieldRetired(t *testing.T) {
 // success, letting tests assert which model the handler resolved.
 type probeProvider struct{ captured *provider.QueryOptions }
 
-func (p *probeProvider) Name() string                    { return "langchain" }
+func (p *probeProvider) Name() string                   { return "langchain" }
 func (p *probeProvider) Ping(ctx context.Context) error { return nil }
 func (p *probeProvider) QuerySync(ctx context.Context, prompt string, opts *provider.QueryOptions) ([]provider.ProviderMessage, error) {
 	return nil, nil

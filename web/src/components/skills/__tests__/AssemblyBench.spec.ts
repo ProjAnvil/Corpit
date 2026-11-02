@@ -78,7 +78,7 @@ beforeEach(() => {
 })
 
 describe('AssemblyBench', () => {
-  it('渲染三栏：成员列表（含数量徽标）、已装区 pinned 卡带锁与默认徽标、库按来源分组', async () => {
+  it('renders three columns: member roster (with count badges), installed section with pinned cards showing lock and default badge, and the library grouped by source', async () => {
     const w = await mountBench()
 
     // Roster entries + count badges.
@@ -86,7 +86,7 @@ describe('AssemblyBench', () => {
     expect(w.find('[data-agent-item="Charlie Li"]').exists()).toBe(true)
     expect(w.find('[data-agent-item="Diana Zhang"]').text()).toContain('1')
 
-    // Pinned default: lock title + 默认 badge, no detach button.
+    // Pinned default: lock title + default badge, no detach button.
     const pinned = w.find('[data-installed-card="divergent-thinking"]')
     expect(pinned.exists()).toBe(true)
     expect(pinned.text()).toContain('默认')
@@ -98,7 +98,7 @@ describe('AssemblyBench', () => {
     expect(w.text()).toContain('工作区')
   })
 
-  it('点击库卡装配：乐观 pending → 服务器列表落定', async () => {
+  it('clicking a library card assembles it: optimistic pending → settled by the server list', async () => {
     const afterAttach: AgentSkillAttachment[] = [
       ...dianaInstalled,
       { name: 'five-whys', description: '五问根因', source: 'bundled', pinned: false, origin: 'human' },
@@ -115,14 +115,14 @@ describe('AssemblyBench', () => {
     expect(w.find('[data-skill-card="five-whys"]').attributes('aria-disabled')).toBe('true')
   })
 
-  it('点击已装配的库卡不触发请求', async () => {
+  it('clicking an already-assembled library card fires no request', async () => {
     const w = await mountBench()
     await w.find('[data-skill-card="divergent-thinking"]').trigger('click')
     await flushPromises()
     expect(attachMock).not.toHaveBeenCalled()
   })
 
-  it('未启用的库卡禁用且不触发请求', async () => {
+  it('disabled library cards are disabled and fire no request', async () => {
     const w = await mountBench()
     const card = w.find('[data-skill-card="legacy-doc"]')
     expect(card.attributes('aria-disabled')).toBe('true')
@@ -131,7 +131,7 @@ describe('AssemblyBench', () => {
     expect(attachMock).not.toHaveBeenCalled()
   })
 
-  it('切换成员加载对应已装列表', async () => {
+  it('switching members loads that member\'s installed list', async () => {
     const charlieSkills: AgentSkillAttachment[] = [
       { name: 'five-whys', description: '五问根因', source: 'bundled', pinned: true, origin: 'builtin' },
     ]
@@ -146,7 +146,7 @@ describe('AssemblyBench', () => {
     expect(w.find('[data-installed-card="divergent-thinking"]').exists()).toBe(false)
   })
 
-  it('库为空时空态显示并上抛 scan-request', async () => {
+  it('empty library shows the empty state and emits scan-request', async () => {
     listSkillLibraryMock.mockResolvedValue({ skills: [] })
     const w = await mountBench()
     const empty = w.find('[data-testid="skill-library-panel"]')
@@ -155,7 +155,7 @@ describe('AssemblyBench', () => {
     expect(w.emitted('scan-request')).toHaveLength(1)
   })
 
-  it('?agent= query 预选成员', async () => {
+  it('?agent= query preselects the member', async () => {
     const router = makeRouter()
     await router.push('/settings/skills?agent=a2')
     const w = await mountBench(router)
@@ -163,14 +163,14 @@ describe('AssemblyBench', () => {
     expect(w.find('[data-agent-item="Charlie Li"]').classes().some((c) => c.includes('bg-primary/10'))).toBe(true)
   })
 
-  it('bundled 技能卡不渲染删除按钮，非 bundled 渲染', async () => {
+  it('bundled skill cards render no delete button; non-bundled ones do', async () => {
     const w = await mountBench()
     expect(w.find('[data-delete-skill="five-whys"]').exists()).toBe(false)
     expect(w.find('[data-delete-skill="divergent-thinking"]').exists()).toBe(false)
     expect(w.find('[data-delete-skill="code-review"]').exists()).toBe(true)
   })
 
-  it('点击删除按钮不触发 attach，弹确认 modal；取消不调 deleteSkill', async () => {
+  it('clicking delete does not trigger attach and opens the confirm modal; cancel does not call deleteSkill', async () => {
     const w = await mountBench()
     await w.find('[data-delete-skill="code-review"]').trigger('click')
     await flushPromises()
@@ -179,7 +179,7 @@ describe('AssemblyBench', () => {
     // Modal is teleported to document.body (Teleport target). Check there —
     // repo precedent from AgentSettingsPanel.spec.
     expect(document.body.textContent).toContain('删除技能「code-review」？')
-    // 确认文案必须包含「重新导入」复活提示
+    // The confirm copy must include the "re-import" revival hint
     expect(document.body.textContent).toContain('重新导入')
 
     const cancel = new DOMWrapper(document.querySelector('[data-testid="skill-delete-modal"] button.btn-ghost')!)
@@ -189,7 +189,7 @@ describe('AssemblyBench', () => {
     expect(document.querySelector('[data-testid="skill-delete-modal"]')).toBeNull()
   })
 
-  it('确认删除后调 deleteSkill 并刷新 library 与 installed', async () => {
+  it('after confirming deletion, calls deleteSkill and refreshes library and installed', async () => {
     deleteSkillMock.mockResolvedValue({ ok: true })
     const w = await mountBench()
     const listCallsBefore = listSkillLibraryMock.mock.calls.length

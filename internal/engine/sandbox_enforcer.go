@@ -263,7 +263,7 @@ func (e *SandboxEnforcer) handleAsk(ctx context.Context, toolName string, req Sa
 		return "denied by user: " + resp.Message, false
 	case DecisionAlwaysDeny:
 		// Q3 resolution: always_deny writes L2 only (no L3) so a mistaken
-		// denial does not get permanently固化.
+		// denial does not get permanently locked in.
 		e.approvalMgr.addSessionRuleBoundary(e.agentID, toolName, boundaryKey, DecisionAlwaysDeny)
 		return "denied by user (always): " + resp.Message, false
 	default:

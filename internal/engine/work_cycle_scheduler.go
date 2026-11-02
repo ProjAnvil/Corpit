@@ -446,9 +446,10 @@ func (wcs *WorkCycleScheduler) executeWorkCycle(ctx context.Context, agentID str
 		return
 	}
 
-	// Completion gate: 不信自述，信文件系统 — a completion claim is only
-	// honored when the declared deliverables exist. Missing deliverables
-	// divert the task to in_review (quality gate) instead of completed.
+	// Completion gate: trust the filesystem, not self-reports — a completion
+	// claim is only honored when the declared deliverables exist. Missing
+	// deliverables divert the task to in_review (quality gate) instead of
+	// completed.
 	missing := wcs.engine.taskArtifactGate(ctx, agentID, task.ID)
 	if len(missing) > 0 {
 		wcs.logger.Warn("task deliverables missing, diverting to review",

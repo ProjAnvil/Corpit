@@ -281,7 +281,7 @@ func TestBuildCompactionPrompt_PreservesMessages(t *testing.T) {
 }
 
 // TestCompactor_SummaryExceedsBudgetFallsBackCount pins the QA-found
-// invariant (DSN_36 batch 2 块 B): when the LLM returns a summary whose
+// invariant (DSN_36 batch 2 block B): when the LLM returns a summary whose
 // own token count exceeds the budget — leaving no room for any recent
 // messages — Compact MUST NOT report Compacted=true with an over-budget
 // summary and empty recentMsgs. Instead it falls back to count-based

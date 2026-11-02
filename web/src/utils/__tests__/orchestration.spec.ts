@@ -1,7 +1,9 @@
 /**
- * P2 需求6 — 编排模式标签:MODE_LABELS + orchestrationLabel 现居
- * utils/orchestration.ts(最初从已删除的 RoomDetailView.vue 移植),含未知 mode
- * 回退(返回原始字符串)与空值处理(返回 null,头部据此不显示徽章)。
+ * P2 requirement 6 — orchestration mode labels: MODE_LABELS +
+ * orchestrationLabel now live in utils/orchestration.ts (originally ported
+ * from the retired RoomDetailView.vue), including the unknown-mode fallback
+ * (returns the raw string) and the empty-value handling (returns null, so the
+ * header skips the badge).
  */
 import { describe, it, expect } from 'vitest'
 import { MODE_LABELS, orchestrationLabel } from '../orchestration'

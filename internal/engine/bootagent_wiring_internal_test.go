@@ -134,7 +134,7 @@ func TestBootAgent_PassesResolvedPermissionModeToProvider(t *testing.T) {
 // TestBootAgent_ModelParamsTemperatureMerge is the DSN_47 T4 guard: an
 // explicit agent-level model_params.temperature (including an explicit 0)
 // overrides the temperament-derived default at boot; absent model_params keeps
-// the temperament value (现状 regression guard).
+// the temperament value (status-quo regression guard).
 func TestBootAgent_ModelParamsTemperatureMerge(t *testing.T) {
 	cases := []struct {
 		name    string

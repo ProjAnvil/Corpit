@@ -25,8 +25,8 @@ type DecisionRecord struct {
 	CreatedAt       time.Time
 
 	// Orchestration audit (DSN_27): backward-compatible — old rows have zero value "".
-	Reason     string // 人类可读的选择理由（如 "round_robin idx=2"）
-	SelectedBy string // 选择来源标识（perception / round_robin / sequential_order / ...）
+	Reason     string // human-readable selection reason (e.g. "round_robin idx=2")
+	SelectedBy string // selector source identifier (perception / round_robin / sequential_order / ...)
 
 	// Decision-engine audit (DSN_44 §4.6): populated when the CONSIDER zone
 	// was judged (or shadow-judged) by a pluggable decision engine. Zero

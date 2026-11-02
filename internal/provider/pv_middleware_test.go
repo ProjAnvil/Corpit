@@ -329,3 +329,81 @@ func TestMetricsCollector_StartTime_AndErrorRateZero(t *testing.T) {
 	assert.Zero(t, errorRate(0, 3))
 	assert.InDelta(t, 0.5, errorRate(4, 2), 1e-9)
 }
+
+// pvThinkingStub extends pvStreamStub with the tagged-delta stream.
+type pvThinkingStub struct {
+	pvStreamStub
+	blocksMsgs   []ProviderMessage
+	blocksErr    error
+	blocksCalls  int
+	lastBlocksCB BlockStreamCallback
+}
+
+func (s *pvThinkingStub) QueryStreamWithBlocks(_ context.Context, prompt string, opts *QueryOptions, cb BlockStreamCallback) ([]ProviderMessage, error) {
+	s.blocksCalls++
+	s.lastPrompt = prompt
+	s.lastOpts = opts
+	s.lastBlocksCB = cb
+	return s.blocksMsgs, s.blocksErr
+}
+
+var _ ThinkingStreamProvider = (*pvThinkingStub)(nil)
+
+// TestLoggingProvider_ImplementsThinkingStream verifies the logging wrapper
+// preserves the ThinkingStreamProvider capability (Runtime.ChatStream probes
+// the wrapped provider; dropping the interface would silently lose live
+// thinking deltas) and delegates QueryStreamWithBlocks to the inner provider.
+func TestLoggingProvider_ImplementsThinkingStream(t *testing.T) {
+	inner := &pvThinkingStub{}
+	inner.blocksMsgs = []ProviderMessage{{Role: RoleAssistant, Content: []ContentBlock{{Type: ContentText, Text: "hi"}}}}
+	lp := NewLoggingProvider(inner, pvDiscardLogger(slog.LevelInfo))
+
+	tsp, ok := any(lp).(ThinkingStreamProvider)
+	require.True(t, ok, "LoggingProvider must preserve ThinkingStreamProvider")
+
+	msgs, err := tsp.QueryStreamWithBlocks(context.Background(), "p", nil, func(string, string) {})
+	require.NoError(t, err)
+	assert.Equal(t, inner.blocksMsgs, msgs)
+	assert.Equal(t, 1, inner.blocksCalls)
+	assert.NotNil(t, inner.lastBlocksCB, "callback must be passed through")
+}
+
+// TestLoggingProvider_ThinkingStream_TextOnlyInner degrades to the inner
+// provider's plain QueryStream when it has no tagged-delta support: deltas
+// are re-tagged as text blocks so the block callback contract still holds.
+func TestLoggingProvider_ThinkingStream_TextOnlyInner(t *testing.T) {
+	inner := &pvStreamStub{}
+	inner.streamMsgs = []ProviderMessage{{Role: RoleAssistant, Content: []ContentBlock{{Type: ContentText, Text: "hi"}}}}
+	lp := NewLoggingProvider(inner, pvDiscardLogger(slog.LevelInfo))
+
+	tsp, ok := any(lp).(ThinkingStreamProvider)
+	require.True(t, ok, "LoggingProvider always implements ThinkingStreamProvider")
+
+	var saw []string
+	var sawTypes []string
+	msgs, err := tsp.QueryStreamWithBlocks(context.Background(), "p", nil, func(delta string, blockType string) {
+		saw = append(saw, delta)
+		sawTypes = append(sawTypes, blockType)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, inner.streamMsgs, msgs)
+	assert.Equal(t, 1, inner.streamCalls, "inner QueryStream must serve the block stream")
+	assert.Empty(t, saw, "no deltas expected (stub invokes none)")
+	assert.Empty(t, sawTypes)
+}
+
+// TestMetricsProvider_ImplementsThinkingStream mirrors the logging-wrapper
+// checks for the metrics wrapper: capability preserved, delegation intact.
+func TestMetricsProvider_ImplementsThinkingStream(t *testing.T) {
+	inner := &pvThinkingStub{}
+	inner.blocksMsgs = []ProviderMessage{{Role: RoleAssistant, Content: []ContentBlock{{Type: ContentText, Text: "hi"}}}}
+	mp := NewMetricsProvider(inner, NewMetricsCollector())
+
+	tsp, ok := any(mp).(ThinkingStreamProvider)
+	require.True(t, ok, "MetricsProvider must preserve ThinkingStreamProvider")
+
+	msgs, err := tsp.QueryStreamWithBlocks(context.Background(), "p", nil, func(string, string) {})
+	require.NoError(t, err)
+	assert.Equal(t, inner.blocksMsgs, msgs)
+	assert.Equal(t, 1, inner.blocksCalls)
+}

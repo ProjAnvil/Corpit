@@ -1023,3 +1023,112 @@ func TestBuildPartnerChatModel_TemperatureForwarded(t *testing.T) {
 		})
 	}
 }
+
+// TestLangChainProvider_QueryStreamWithBlocks_ThinkingDeltas verifies the
+// v0.12 stream bridge surfaces thinking/reasoning chunks as BlockTypeThinking
+// deltas alongside text deltas. Real partners emit thinking chunks as
+// ReasoningBlock (anthropic thinking_delta) or NonStandard reasoning-delta
+// blocks (openai reasoning_content); the agent's chunk bridge turns each into
+// a content-block-finish model_delta whose content carries the reasoning text,
+// so both shapes must be delivered live with block_type=thinking.
+func TestLangChainProvider_QueryStreamWithBlocks_ThinkingDeltas(t *testing.T) {
+	model := &fakeChatModel{
+		responses: []messages.Message{
+			{Role: messages.RoleAI, ContentBlocks: []messages.ContentBlock{
+				messages.ReasoningBlock{Reasoning: "hmm let me think"},
+				messages.TextBlock{Text: "The answer"},
+			}},
+		},
+		streamChunks: [][]messages.Message{
+			{
+				// Real partners emit one ReasoningBlock chunk per reasoning
+				// delta (anthropic thinking_delta, openai/DeepSeek
+				// reasoning_content) — the chunk bridge surfaces each as a
+				// live content-block-finish model_delta.
+				{Role: messages.RoleAI, ContentBlocks: []messages.ContentBlock{
+					messages.ReasoningBlock{Reasoning: "hmm "},
+				}},
+				{Role: messages.RoleAI, ContentBlocks: []messages.ContentBlock{
+					messages.ReasoningBlock{Reasoning: "let me think"},
+				}},
+				messages.AI("The answer"),
+			},
+		},
+	}
+
+	p := &LangChainProvider{
+		chatModel: model,
+		opts:      &QueryOptions{SystemPrompt: "you are helpful"},
+	}
+
+	type blockDelta struct {
+		text  string
+		btype string
+	}
+	var got []blockDelta
+	result, err := p.QueryStreamWithBlocks(context.Background(), "hi", nil, func(delta string, blockType string) {
+		got = append(got, blockDelta{delta, blockType})
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, []blockDelta{
+		{"hmm ", BlockTypeThinking},
+		{"let me think", BlockTypeThinking},
+		{"The answer", BlockTypeText},
+	}, got, "thinking chunks must arrive as thinking deltas before the text delta")
+
+	// The returned trajectory keeps the assembled thinking + text blocks so
+	// non-streaming consumers (ChatResult.Thinking) are unaffected. Block
+	// order and split are bridge-dependent (each reasoning chunk indexes as
+	// its own finish), and consumers scan-join by block type — assert the
+	// joined payload, not block layout.
+	require.Len(t, result, 1)
+	var thinkingText, answerText string
+	for _, block := range result[0].Content {
+		switch block.Type {
+		case ContentThinking:
+			thinkingText += block.Text
+		case ContentText:
+			answerText += block.Text
+		}
+	}
+	assert.Equal(t, "hmm let me think", thinkingText)
+	assert.Equal(t, "The answer", answerText)
+}
+
+// TestLangChainProvider_QueryStream_LegacyCallbackSkipsThinking pins the
+// backward-compatible contract: the plain QueryStream callback receives only
+// text deltas. Thinking deltas are new capability, surfaced exclusively via
+// QueryStreamWithBlocks — existing callers must not suddenly see reasoning
+// text mixed into their chat bubbles.
+func TestLangChainProvider_QueryStream_LegacyCallbackSkipsThinking(t *testing.T) {
+	model := &fakeChatModel{
+		responses: []messages.Message{
+			{Role: messages.RoleAI, ContentBlocks: []messages.ContentBlock{
+				messages.ReasoningBlock{Reasoning: "pondering"},
+				messages.TextBlock{Text: "final"},
+			}},
+		},
+		streamChunks: [][]messages.Message{
+			{
+				{Role: messages.RoleAI, ContentBlocks: []messages.ContentBlock{
+					messages.ReasoningBlock{Reasoning: "pondering"},
+				}},
+				messages.AI("final"),
+			},
+		},
+	}
+
+	p := &LangChainProvider{
+		chatModel: model,
+		opts:      &QueryOptions{SystemPrompt: "you are helpful"},
+	}
+
+	var textTokens []string
+	_, err := p.QueryStream(context.Background(), "hi", nil, func(token string) {
+		textTokens = append(textTokens, token)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"final"}, textTokens,
+		"legacy QueryStream callback must receive text deltas only")
+}

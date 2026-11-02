@@ -684,3 +684,67 @@ func TestChatStream_ProviderError(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, result)
 }
+
+// mockThinkingProvider implements ThinkingStreamProvider: its stream
+// delivers tagged thinking + text deltas.
+type mockThinkingProvider struct {
+	mockStreamingProvider
+	blockDeltas []struct {
+		text      string
+		blockType string
+	}
+}
+
+func (m *mockThinkingProvider) QueryStreamWithBlocks(_ context.Context, _ string, _ *provider.QueryOptions, cb provider.BlockStreamCallback) ([]provider.ProviderMessage, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	for _, d := range m.blockDeltas {
+		cb(d.text, d.blockType)
+	}
+	return m.messages, nil
+}
+
+// TestChatStream_WithThinkingStreamProvider verifies ChatStream prefers the
+// ThinkingStreamProvider capability: thinking deltas reach onDelta tagged
+// "thinking" as they stream (not only after the stream ends), while the
+// returned ChatResult.Thinking still carries the assembled reasoning.
+func TestChatStream_WithThinkingStreamProvider(t *testing.T) {
+	prov := &mockThinkingProvider{}
+	prov.tokens = []string{"unused"}
+	prov.blockDeltas = []struct {
+		text      string
+		blockType string
+	}{
+		{"pondering ", "thinking"},
+		{"hard", "thinking"},
+		{"Answer", "text"},
+	}
+	prov.messages = []provider.ProviderMessage{
+		{
+			Role: provider.RoleAssistant,
+			Content: []provider.ContentBlock{
+				{Type: provider.ContentThinking, Text: "pondering hard"},
+				{Type: provider.ContentText, Text: "Answer"},
+			},
+		},
+	}
+	rt := agent.NewRuntime(makeTestProfile(), prov, nil)
+
+	type tagged struct {
+		delta, blockType string
+	}
+	var got []tagged
+	onDelta := func(delta string, blockType string) {
+		got = append(got, tagged{delta, blockType})
+	}
+	result, err := rt.ChatStream(context.Background(), "Hi", onDelta, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, []tagged{
+		{"pondering ", "thinking"},
+		{"hard", "thinking"},
+		{"Answer", "text"},
+	}, got, "thinking deltas must stream live, tagged, before the text")
+	assert.Equal(t, "Answer", result.Response)
+	assert.Equal(t, "pondering hard", result.Thinking)
+}

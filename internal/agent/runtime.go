@@ -228,10 +228,21 @@ func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb Status
 type StreamDeltaCallback func(delta string, blockType string)
 
 // ChatStream sends a message to the agent and streams the response token by token.
-// If the provider supports StreamingProvider it uses streaming; otherwise it
-// falls back to the synchronous QuerySync path and emits the full text as a
-// single delta at the end.
+// If the provider supports StreamingProvider it uses streaming; a provider
+// that additionally implements ThinkingStreamProvider delivers live
+// thinking/reasoning deltas (blockType "thinking") alongside text deltas.
+// Without streaming support it falls back to the synchronous QuerySync path
+// and emits the full text as a single delta at the end.
 func (r *Runtime) ChatStream(ctx context.Context, message string, onDelta StreamDeltaCallback, statusCB StatusCallback) (*ChatResult, error) {
+	if tsp, ok := r.provider.(provider.ThinkingStreamProvider); ok {
+		return r.runStream(ctx, message, statusCB, func(ctx context.Context) ([]provider.ProviderMessage, error) {
+			return tsp.QueryStreamWithBlocks(ctx, message, r.buildQueryOptions(), func(delta string, blockType string) {
+				if onDelta != nil {
+					onDelta(delta, blockType)
+				}
+			})
+		})
+	}
 	sp, ok := r.provider.(provider.StreamingProvider)
 	if !ok {
 		// Fallback: provider doesn't support streaming — use sync.
@@ -245,6 +256,21 @@ func (r *Runtime) ChatStream(ctx context.Context, message string, onDelta Stream
 		return result, nil
 	}
 
+	return r.runStream(ctx, message, statusCB, func(ctx context.Context) ([]provider.ProviderMessage, error) {
+		return sp.QueryStream(ctx, message, r.buildQueryOptions(), func(token string) {
+			if onDelta != nil {
+				onDelta(token, "text")
+			}
+		})
+	})
+}
+
+// runStream performs the shared bookkeeping around a streaming query: the
+// thinking status and start log before it, the speaking→idle transitions and
+// chat_stream_done/error logs after it, and extraction of the response and
+// thinking text from the final trajectory (statusCB additionally receives the
+// assembled thinking blocks once the stream ends).
+func (r *Runtime) runStream(ctx context.Context, message string, statusCB StatusCallback, query func(context.Context) ([]provider.ProviderMessage, error)) (*ChatResult, error) {
 	r.SetStatus(StatusThinking)
 	if statusCB != nil {
 		statusCB(StatusThinking, "")
@@ -255,11 +281,7 @@ func (r *Runtime) ChatStream(ctx context.Context, message string, onDelta Stream
 		"message_len", len(message))
 	start := time.Now()
 
-	msgs, err := sp.QueryStream(ctx, message, r.buildQueryOptions(), func(token string) {
-		if onDelta != nil {
-			onDelta(token, "text")
-		}
-	})
+	msgs, err := query(ctx)
 	if err != nil {
 		elapsed := time.Since(start)
 		r.SetStatus(StatusIdle)

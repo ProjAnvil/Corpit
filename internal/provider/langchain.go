@@ -15,6 +15,7 @@ import (
 	"github.com/projanvil/langchain-golang/core/lcerrors"
 	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/core/modelconfig"
+	"github.com/projanvil/langchain-golang/core/streamevents"
 	coretools "github.com/projanvil/langchain-golang/core/tools"
 	"github.com/projanvil/langchain-golang/langchain/agents"
 	lcTypes "github.com/projanvil/langchain-golang/langgraph/types"
@@ -460,6 +461,37 @@ func (p *LangChainProvider) QuerySync(ctx context.Context, prompt string, opts *
 	})
 }
 
+// QueryStreamWithBlocks implements ThinkingStreamProvider: like QueryStream,
+// but each delta is tagged with its content-block type so reasoning models'
+// thinking (anthropic extended thinking, openai reasoning_content) reaches
+// the caller live with BlockTypeThinking instead of only after the stream
+// ends via the returned trajectory.
+func (p *LangChainProvider) QueryStreamWithBlocks(ctx context.Context, prompt string, opts *QueryOptions, cb BlockStreamCallback) ([]ProviderMessage, error) {
+	return p.queryStream(ctx, prompt, opts, cb)
+}
+
+// reasoningFinishText extracts the live thinking payload from a model_delta's
+// raw protocol event, if any. Partners emit one ReasoningBlock chunk per
+// reasoning slice (anthropic thinking_delta, openai/DeepSeek
+// reasoning_content); v0.12's chunk bridge surfaces each slice as a
+// content-block-finish model_delta whose content carries that slice's
+// reasoning text. The "reasoning-delta" map shape is accepted too — it is the
+// protocol-event spelling, kept as defense if a future partner emits it on
+// the chunk path. Text-block finishes carry no reasoning and return "".
+func reasoningFinishText(delta *streamevents.Event) string {
+	if delta == nil || delta.Event != streamevents.EventContentBlockFinish || delta.Content == nil {
+		return ""
+	}
+	m := messages.BlockToMap(delta.Content)
+	switch m["type"] {
+	case "reasoning", "reasoning-delta":
+		if s, ok := m["reasoning"].(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
 // QueryStream runs the agent with token-level streaming via langchain-golang
 // v0.3.1's Agent.StreamEvents. Each model_delta event fires the StreamCallback
 // with the delta text; the final StreamEnd event supplies the result via its
@@ -468,7 +500,7 @@ func (p *LangChainProvider) QuerySync(ctx context.Context, prompt string, opts *
 // Dedup contract (DSN_29 P0-A): only the terminal StreamEnd event contributes
 // to the returned []ProviderMessage. Intermediate model_end events carry
 // per-call assembled messages that would duplicate the trajectory, so they are
-// ignored. The cb is invoked only for model_delta text — never for the
+// ignored. The cb is invoked only for model_delta content — never for the
 // assembled result — so the chat bubble receives each delta exactly once.
 //
 // Error handling: a stream-level Next error or a terminal StreamEnd.Err is
@@ -483,6 +515,19 @@ func (p *LangChainProvider) QuerySync(ctx context.Context, prompt string, opts *
 // content on agent.retry events (DSN_30 §5.3.2). True provider-level delta
 // buffering is deferred to P2.
 func (p *LangChainProvider) QueryStream(ctx context.Context, prompt string, opts *QueryOptions, cb StreamCallback) ([]ProviderMessage, error) {
+	return p.queryStream(ctx, prompt, opts, func(delta string, blockType string) {
+		// Legacy contract: text deltas only. Thinking deltas are exclusive to
+		// QueryStreamWithBlocks so existing callers' chat bubbles never see
+		// reasoning text mixed in.
+		if cb != nil && blockType == BlockTypeText {
+			cb(delta)
+		}
+	})
+}
+
+// queryStream is the shared StreamEvents loop behind QueryStream and
+// QueryStreamWithBlocks; cb receives every delta tagged with its block type.
+func (p *LangChainProvider) queryStream(ctx context.Context, prompt string, opts *QueryOptions, cb BlockStreamCallback) ([]ProviderMessage, error) {
 	var onRetry RetryCallback
 	if opts != nil {
 		onRetry = opts.OnRetry
@@ -528,7 +573,15 @@ func (p *LangChainProvider) QueryStream(ctx context.Context, prompt string, opts
 				// so a non-empty Text guard is both a correctness check and a
 				// minor optimization.
 				if cb != nil && ev.Text != "" {
-					cb(ev.Text)
+					cb(ev.Text, BlockTypeText)
+				}
+				// Thinking chunks arrive as content-block-finish events carrying
+				// the reasoning slice (see reasoningFinishText); each finish is
+				// one live delta, not the assembled block.
+				if cb != nil {
+					if thinking := reasoningFinishText(ev.Delta); thinking != "" {
+						cb(thinking, BlockTypeThinking)
+					}
 				}
 			case agents.StreamEnd:
 				sawTerminal = true

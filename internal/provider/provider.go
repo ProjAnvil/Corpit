@@ -176,6 +176,21 @@ type ToolHandler func(ctx context.Context, args map[string]any) (map[string]any,
 // StreamCallback is called for each partial token during streaming.
 type StreamCallback func(token string)
 
+// Content-block types delivered by BlockStreamCallback. The values match the
+// SSE stream.delta payload's block_type field the frontend already consumes
+// (rooms.ts routes "thinking" deltas to the thinking accumulator).
+const (
+	// BlockTypeText marks a visible answer-text delta.
+	BlockTypeText = "text"
+	// BlockTypeThinking marks a thinking/reasoning delta (anthropic extended
+	// thinking, openai reasoning_content, gemini thought summaries).
+	BlockTypeThinking = "thinking"
+)
+
+// BlockStreamCallback is StreamCallback with each delta tagged by its
+// content-block type (BlockTypeText or BlockTypeThinking).
+type BlockStreamCallback func(delta string, blockType string)
+
 // ToolApprovalCallback is called when the Claude CLI asks permission to use a tool.
 // It takes the tool name and input map, and returns whether the tool is allowed.
 // The implementation typically blocks waiting for human input.
@@ -242,4 +257,14 @@ type AIProvider interface {
 type StreamingProvider interface {
 	AIProvider
 	QueryStream(ctx context.Context, prompt string, opts *QueryOptions, callback StreamCallback) ([]ProviderMessage, error)
+}
+
+// ThinkingStreamProvider is an optional StreamingProvider capability: the
+// backend's stream separates thinking/reasoning deltas from answer-text
+// deltas and can deliver both live. Runtime.ChatStream prefers this over
+// plain QueryStream so reasoning models' thinking reaches the frontend as it
+// is produced instead of after the stream ends.
+type ThinkingStreamProvider interface {
+	StreamingProvider
+	QueryStreamWithBlocks(ctx context.Context, prompt string, opts *QueryOptions, cb BlockStreamCallback) ([]ProviderMessage, error)
 }

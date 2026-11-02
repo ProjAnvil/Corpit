@@ -11,10 +11,12 @@ import (
 // AIProvider or StreamingProvider, a missing implementation on a middleware
 // will cause a build error here instead of a silent runtime fallback.
 var (
-	_ AIProvider        = (*LoggingProvider)(nil)
-	_ StreamingProvider = (*LoggingProvider)(nil)
-	_ AIProvider        = (*MetricsProvider)(nil)
-	_ StreamingProvider = (*MetricsProvider)(nil)
+	_ AIProvider             = (*LoggingProvider)(nil)
+	_ StreamingProvider      = (*LoggingProvider)(nil)
+	_ ThinkingStreamProvider = (*LoggingProvider)(nil)
+	_ AIProvider             = (*MetricsProvider)(nil)
+	_ StreamingProvider      = (*MetricsProvider)(nil)
+	_ ThinkingStreamProvider = (*MetricsProvider)(nil)
 )
 
 // LoggingProvider wraps an AIProvider and logs every request/response interaction.
@@ -145,6 +147,43 @@ func (l *LoggingProvider) QueryStream(ctx context.Context, prompt string, opts *
 	return msgs, nil
 }
 
+// QueryStreamWithBlocks preserves the ThinkingStreamProvider capability
+// through the logging wrapper: tagged deltas (live thinking + text) keep
+// flowing so Runtime.ChatStream's capability probe succeeds on the wrapped
+// provider. Inner providers without the capability degrade to their plain
+// QueryStream with every delta re-tagged as text.
+func (l *LoggingProvider) QueryStreamWithBlocks(ctx context.Context, prompt string, opts *QueryOptions, cb BlockStreamCallback) ([]ProviderMessage, error) {
+	if tsp, ok := l.inner.(ThinkingStreamProvider); ok {
+		start := time.Now()
+		l.logger.Info("provider_stream_request",
+			"prompt_len", len(prompt),
+			"prompt_preview", truncate(prompt, 200),
+		)
+
+		msgs, err := tsp.QueryStreamWithBlocks(ctx, prompt, opts, cb)
+		elapsed := time.Since(start)
+
+		if err != nil {
+			l.logger.Error("provider_stream_error",
+				"elapsed_ms", elapsed.Milliseconds(),
+				"error", err.Error(),
+			)
+			return msgs, err
+		}
+
+		l.logger.Info("provider_stream_response",
+			"elapsed_ms", elapsed.Milliseconds(),
+			"messages", len(msgs),
+		)
+		return msgs, nil
+	}
+	return l.QueryStream(ctx, prompt, opts, func(token string) {
+		if cb != nil {
+			cb(token, BlockTypeText)
+		}
+	})
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -225,6 +264,37 @@ func (mp *MetricsProvider) QueryStream(ctx context.Context, prompt string, opts 
 
 	mp.collector.RecordRequest(mp.inner.Name(), elapsed, tokensIn, tokensOut, err)
 	return msgs, err
+}
+
+// QueryStreamWithBlocks preserves the ThinkingStreamProvider capability
+// through the metrics wrapper (same degradation contract as
+// LoggingProvider.QueryStreamWithBlocks).
+func (mp *MetricsProvider) QueryStreamWithBlocks(ctx context.Context, prompt string, opts *QueryOptions, cb BlockStreamCallback) ([]ProviderMessage, error) {
+	if tsp, ok := mp.inner.(ThinkingStreamProvider); ok {
+		start := time.Now()
+		msgs, err := tsp.QueryStreamWithBlocks(ctx, prompt, opts, cb)
+		elapsed := time.Since(start)
+
+		tokensIn := estimateTokens(prompt)
+		tokensOut := 0
+		if err == nil {
+			for _, m := range msgs {
+				for _, b := range m.Content {
+					if b.Type == ContentText {
+						tokensOut += estimateTokens(b.Text)
+					}
+				}
+			}
+		}
+
+		mp.collector.RecordRequest(mp.inner.Name(), elapsed, tokensIn, tokensOut, err)
+		return msgs, err
+	}
+	return mp.QueryStream(ctx, prompt, opts, func(token string) {
+		if cb != nil {
+			cb(token, BlockTypeText)
+		}
+	})
 }
 
 // estimateTokens provides a rough token estimate from text length.

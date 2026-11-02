@@ -1,59 +1,65 @@
-# corpit.yaml — Corpit 基础设施配置
-# 所有业务配置（公司、Agent、Provider、权限、调度器）存储在数据库中。
-# 使用 `corpit init` 进行初始化设置。
+# corpit.yaml — Corpit infrastructure configuration
+# All business config (corps, agents, providers, permissions, schedulers) lives
+# in the database. Run `corpit init` for initial setup.
 #
-# 环境变量覆盖：所有配置项可通过 CORPIT_ 前缀的环境变量覆盖，
-# 例如 CORPIT_SERVER_PORT=9090 等效于 server.port: 9090。
+# Environment overrides: every key can be overridden with a CORPIT_* env var,
+# e.g. CORPIT_SERVER_PORT=9090 is equivalent to server.port: 9090.
 
-# ─── 服务器配置 ─────────────────────────────────────────────
+# ─── Server ────────────────────────────────────────────────
 server:
-  # 监听地址，"0.0.0.0" 表示所有网卡，生产环境建议改为具体 IP
+  # Listen address; "0.0.0.0" binds all interfaces — prefer a specific IP in production
   host: "0.0.0.0"
-  # HTTP 服务端口，同时提供 API 和嵌入式前端
+  # HTTP port serving both the API and the embedded frontend
   port: 8080
 
-# ─── 存储配置 ─────────────────────────────────────────────
+# ─── Storage ───────────────────────────────────────────────
 storage:
-  # 全局数据库路径（公司索引、模板、Provider 配置）
-  # 默认: ~/.corpit/corpit.db
+  # Global database path (corp index, templates, provider configs)
+  # Default: ~/.corpit/corpit.db
   # db_path: ~/.corpit/corpit.db
 
-  # 工作空间根目录（已弃用，使用自动生成的 per-corp 目录）
-  # 默认: ~/.corpit/workspaces
+  # Workspace root (deprecated; per-corp directories are auto-generated)
+  # Default: ~/.corpit/workspaces
   # workspace_dir: ~/.corpit/workspaces
 
-# ─── 日志配置 ─────────────────────────────────────────────
+# ─── Logging ───────────────────────────────────────────────
 logging:
-  # 日志级别：debug / info / warn / error
+  # Log level: debug / info / warn / error
   level: "info"
-  # 日志格式：json（结构化） / text（可读文本）
+  # Log format: json (structured) / text (human-readable)
   format: "text"
 
-# ─── 前端配置 ─────────────────────────────────────────────
+# ─── Frontend ──────────────────────────────────────────────
 frontend:
-  # API 服务地址，前端通过此地址与后端通信
-  # 开发环境使用 Vite dev server 地址，生产环境使用后端实际地址
+  # API service address the frontend uses to reach the backend.
+  # Use the Vite dev server address in development, the real backend address in production.
   api_url: "http://localhost:5173"
 
-# ─── 功能开关 ─────────────────────────────────────────────
+# ─── Feature flags ─────────────────────────────────────────
 features:
-  # 混合记忆检索（DSN_42 W3）：LadyM 向量召回 × SQLite FTS5 关键词的 RRF 融合
-  # （默认关闭，开启后 corpit_search_memory 等检索路径走混合排序）
+  # Hybrid memory retrieval (DSN_42 W3): RRF fusion of LadyM vector recall ×
+  # SQLite FTS5 keyword search.
+  # Off by default; when enabled, retrieval paths such as corpit_search_memory
+  # use hybrid ranking.
   # hybrid_memory_search: false
 
-# ─── 社交图谱配置（DSN_41，Vectra 内存图引擎） ────────────────
+# ─── Social graph (DSN_41, Vectra in-memory graph engine) ──
 social:
-  # 每日衰减 λ：无交互的关系边权重按 e^(-λ) 逐日回落（默认 0.02）
+  # Daily decay λ: relationship edge weights with no interaction decay by
+  # e^(-λ) per day (default 0.02)
   # decay_rate: 0.02
-  # 快照发布合并窗口：写入后图快照的密封/发布节流（默认 100ms）
+  # Snapshot publish merge window: throttling of graph snapshot seal/publish
+  # after writes (default 100ms)
   # publish_debounce: 100ms
-  # （持久化自 DSN_49 起由 WAL 库接管：每帧 fsync、零丢窗，无 debounce/interval 配置；
-  #   旧配置文件中残留的 persist_debounce/persist_interval 键会被静默忽略）
+  # (Persistence is owned by the WAL library since DSN_49: per-frame fsync,
+  #   zero-loss window, no debounce/interval config; stale
+  #   persist_debounce/persist_interval keys in old config files are silently
+  #   ignored)
 
-# ─── LangSmith 追踪（可选，DSN_42 W4） ──────────────────────
-# langchain provider 内置 LangSmith tracer：设置以下环境变量即激活
-# （未设置时完全静默，不影响运行）：
+# ─── LangSmith tracing (optional, DSN_42 W4) ───────────────
+# The langchain provider ships a built-in LangSmith tracer: setting the env
+# vars below activates it (fully silent when unset):
 #   LANGSMITH_TRACING=true
 #   LANGSMITH_API_KEY=lsxx__...
-#   LANGCHAIN_ENDPOINT=https://api.smith.langchain.com   # 可选，默认官方端点
-#   LANGCHAIN_PROJECT=corpit                              # 可选，项目名
+#   LANGCHAIN_ENDPOINT=https://api.smith.langchain.com   # optional, official default
+#   LANGCHAIN_PROJECT=corpit                              # optional, project name

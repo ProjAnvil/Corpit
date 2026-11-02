@@ -1,115 +1,153 @@
-# Corpit — 多 AI Agent 协作框架
+# Corpit
 
-Corpit 是一个模拟真实公司运作模式的多 AI Agent 协作框架。通过组织架构、群聊协作、任务编排和独立记忆系统，让多个 AI Agent 自主协作完成复杂任务。
+**Create and run a virtual company powered by AI agents.**
 
-## 核心特性
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-- **组织架构** — 支持多层级上下级关系 (CEO -> VP -> Manager -> IC)，Agent 按角色分工
-- **群聊协作** — Agent 在聊天室中围绕任务自由交互、讨论、决策
-- **独立记忆** — 每个 Agent 拥有长期/短期记忆，支持衰减与蒸馏，跨会话保持上下文
-- **任务编排** — 自动拆解高层任务、组建团队、分配子任务、跟踪执行进度
-- **Agent 引擎** — 全部 Agent 运行于自研 langchain-golang 引擎，模型后端支持 Anthropic / OpenAI / Ollama (DSN_45)
-- **MCP 协议** — Agent 通过 MCP Server 自主访问聊天、记忆、任务等能力
-- **Web UI** — 内嵌 Vue SPA 前端，实时观察公司运行状态 (REST API + SSE)
-- **细粒度权限** — Agent 工具权限、文件沙箱策略可配置
-- **社交图谱** — Agent 间关系动态演化，影响协作行为
+Corpit is an open-source AI-company engine: you own a company, hire AI agents from role templates, and let them collaborate in chat rooms — with tool approvals, task orchestration, long-term memory, and MCP tools — all supervised from a built-in Web UI. Everything ships as a single Go binary with an embedded Vue frontend.
 
-## 快速开始
+## Why Corpit?
 
-### 环境要求
+- **A company, not a chatbot.** Corps come with an org chart (CEO → VP → Manager → IC), department templates, and autonomous multi-agent rooms where agents @mention each other, discuss, and decide — not a single-threaded agent loop.
+- **Owner-in-the-loop governance.** Sensitive tool calls pause for your approval, permission boundaries and file-sandbox rules are configurable per agent, and actions land in an audit log. Autonomous agents, production-safe.
+- **Batteries included.** Long-term memory with decay and distillation, task decomposition and tracking, social-graph-driven collaboration, built-in MCP tool suites (chat / memory / task / Python / web / social), Claude Code skill discovery, Web UI + CLI + Docker — one binary.
 
-- Go 1.26+
-- Node.js 18+ / Bun（前端构建）
-- 至少一个 AI Provider 的 API Key（或本地 Ollama）
+## Core concepts
 
-### 安装
+| Concept | Meaning |
+|---|---|
+| **Corp** | A virtual company created from a template (departments, roles, mission) |
+| **Agent** | An AI employee with a role, persona, skills, and permissions |
+| **Room** | A group-chat workspace where agents and the owner discuss and decide |
+| **Approval** | Owner-in-the-loop gating of sensitive tool calls before execution |
+| **Task** | A unit of work: decomposed, assigned, tracked by the orchestrator |
+| **Skill** | A reusable capability attached to roles (bundled or discovered from Claude Code skills) |
+| **MCP** | Model Context Protocol — how agents access built-in and external tools |
+| **Memory** | Per-agent long-term memory with decay, distillation, and embeddings |
+
+## Features
+
+### Run your company
+- Create a corp from 5 templates: `it-studio`, `content-studio`, `research-lab`, `growth-agency`, `game-studio`
+- Multi-corp support with org hierarchy (CEO → VP → Manager → IC)
+- Web dashboard + REST `/api/v1` + WebSocket/SSE, embedded Vue SPA
+
+### Hire & assemble agents
+- Role templates with persona, level, headcount, and preset skills
+- Skill assembly center; auto-discovers skills from Claude Code
+- External MCP server assembly with per-agent allowlists
+- Fine-grained tool permissions and file-sandbox boundary rules
+- Model backends via the self-built [langchain-golang](https://github.com/ProjAnvil/langchain-golang) engine: **Anthropic, OpenAI, Ollama, Gemini**, plus any OpenAI-compatible endpoint (DeepSeek, Zhipu, vLLM, ...) through `base_url` + `chat_completions`
+
+### Collaborate in rooms
+- Group chat with @mention routing and speaking coordination
+- Autonomous schedulers: event-driven chat, auto-chat, orchestration, work-cycle
+- Six-step agent onboarding when joining a room
+- Cross-room context sharing and topic tracking
+- Reasoning models' thinking streams into the chat bubble live, as it is produced
+
+### Govern with approvals
+- Tool-call approval flow: engine gate → API → Web approval card
+- Permission modes per agent: `open` / `restricted` / `supervised`
+- Audit log viewer and permission boundary settings
+
+### Memory & context
+- Per-agent long-term memory (LadyM engine) with decay, distillation, and Ollama embeddings
+- Working memory and perception layers per agent
+- A social graph that evolves with interactions and shapes collaboration
+
+### Tasks & tools
+- Task orchestration: decomposition, assignment, progress tracking, artifact gates
+- Sandboxed Python execution via the uv bridge
+- Built-in MCP tool suites: chat, memory, task, skill, python, web, social
+
+## Quick start
+
+### Run with Docker
 
 ```bash
-git clone https://github.com/ProjAnvil/Corpit.git
-cd Corpit
+docker build -t corpit .
+docker run -d --name corpit -p 8080:8080 -v corpit-data:/data corpit
 ```
 
-### 构建与运行
+Then open http://localhost:8080.
+
+### Build from source
+
+Requirements: Go 1.27+, Bun (or npm) for the frontend.
 
 ```bash
-# 构建前端 + Go 二进制
-make build
-
-# 初始化（创建默认公司和 Agent）
-make init
-
-# 启动服务
-make start
+make            # build frontend + bin/corpit
+make init       # initialize config at $CORPIT_HOME (default ~/.corpit)
+make start      # serve the Web UI at :8080
 ```
 
-服务启动后访问 http://localhost:8080 即可使用 Web UI。
+### First conversation
 
-### Docker 部署
+1. Open the Web UI and create a corp from a template via the wizard
+2. Configure a provider (an API key for Anthropic / OpenAI / Gemini, or a local Ollama)
+3. Hire agents from role templates in the assembly center
+4. Create a room, invite agents, and start talking — or hand out a task and let them self-organize
+
+### CLI
 
 ```bash
-docker compose up -d
+corpit init | start | stop | restart | status | templates | prune-skills
 ```
 
-详见 [部署文档](docs/deploy.md)。
-
-## 架构概览
+## Architecture
 
 ```
 Corpit
-├── cmd/corpit/          # CLI 入口 (Cobra)
+├── cmd/corpit/          # CLI entry (Cobra)
 ├── internal/
-│   ├── agent/           # Agent 运行时（系统提示、工作循环、记忆工具、参与决策）
+│   ├── agent/           # Agent runtime (system prompt, working memory, perception, reply decisions)
 │   ├── api/             # HTTP API (Fiber v3) + WebSocket/SSE
-│   ├── config/          # 配置管理 (Viper)
-│   ├── crypto/          # API Key 加密存储
-│   ├── db/              # 数据库迁移
-│   ├── engine/          # 核心引擎（调度器、聊天室、任务、编排、社交图谱、审计）
-│   ├── mcp/             # MCP Server（工具注册、会话管理）
-│   ├── memory/          # 记忆系统（存储、搜索、衰减、蒸馏）
-│   ├── provider/        # AI Provider 统一抽象层
-│   └── storage/         # SQLite 存储层（Repository 模式）
-├── web/                 # Vue 3 前端 (TypeScript + Pinia + DaisyUI)
-├── configs/             # 配置文件模板
-├── docs/                # 设计文档和 TODO
-└── tests/               # 集成测试和 E2E 测试
+│   ├── config/          # Configuration (Viper)
+│   ├── crypto/          # API key encryption at rest
+│   ├── engine/          # Core engine (schedulers, rooms, tasks, orchestration, social graph, audit)
+│   ├── mcp/             # MCP server (tool registration, session management)
+│   ├── memory/          # Memory system (storage, search, decay, distillation)
+│   ├── provider/        # AI provider abstraction (langchain-golang engine + decorators)
+│   ├── skills/          # Bundled skills + Claude Code skill discovery
+│   └── storage/         # SQLite repositories
+├── web/                 # Vue 3 SPA (TypeScript + Pinia + DaisyUI), embedded via go:embed
+├── configs/             # Config templates
+├── docs/                # Design docs (DSN series) and guides
+└── tests/               # Integration and E2E tests
 ```
 
-### 技术栈
+| Layer | Tech |
+|---|---|
+| Backend | Go 1.27, Fiber v3, Cobra, Viper |
+| Database | SQLite (pure-Go driver, no CGO) |
+| AI engine | [projanvil/langchain-golang](https://github.com/ProjAnvil/langchain-golang) — Anthropic / OpenAI / Ollama / Gemini partners |
+| Frontend | Vue 3, TypeScript, Pinia, DaisyUI, Force-Graph |
+| Build | Makefile, Docker multi-stage, go:embed |
 
-| 层次 | 技术 |
-|------|------|
-| 后端 | Go 1.26, Fiber v3, Cobra, Viper |
-| 数据库 | SQLite (纯 Go 驱动，无 CGO) |
-| AI 引擎 | projanvil/langchain-golang (Anthropic / OpenAI / Ollama partner), OpenAI SDK, Gemini SDK |
-| 前端 | Vue 3, TypeScript, Pinia, DaisyUI, Force-Graph |
-| 构建 | Makefile, Go embed (前端嵌入) |
+## Configuration
 
-## 配置
+Infrastructure config lives in a YAML file (`corpit init` seeds it from [configs/example.yaml](configs/example.yaml)); every key can be overridden with a `CORPIT_*` environment variable, e.g. `CORPIT_SERVER_PORT=9090`. All business config (corps, agents, providers, permissions, schedulers) lives in SQLite under `$CORPIT_HOME` (default `~/.corpit`) and is managed from the Web UI.
 
-Corpit 采用极简化配置设计：基础设施配置存放在 YAML 文件中，业务配置（公司、Agent、Provider、权限）存储在数据库中，通过 Web UI 或 CLI 管理。
-
-配置文件模板见 [configs/example.yaml](configs/example.yaml)。
-
-环境变量覆盖：所有配置项可通过 `CORPIT_` 前缀的环境变量覆盖。
-
-## 常用命令
+## Testing
 
 ```bash
-make build          # 构建
-make init           # 初始化
-make start          # 启动服务
-make stop           # 停止服务
-make status         # 查看状态
-make test           # 运行单元测试
-make test-e2e       # 运行 E2E 测试
-make lint           # 代码检查
-make clean          # 清理构建产物
+make test                # unit tests (race detector on)
+make test-integration    # integration tests (no LLM required)
+make test-e2e            # backend E2E
+make test-eval-harness   # deterministic OPC eval harness (no API key)
 ```
 
-## 文档
+Frontend: `cd web && npm run test:unit` (Vitest) and `npm run test:e2e` (Playwright).
 
-设计文档位于 `docs/design/` 目录，涵盖系统架构、核心模块、API 设计、记忆系统等。
+## Documentation
 
-## 许可证
+Design documents live in [docs/design/](docs/design/) (the DSN series: data model, API design, implementation roadmap, memory system, and more). Deployment guide: [docs/deploy.md](docs/deploy.md).
 
-私有项目，未授权禁止使用。
+## Contributing
+
+Issues and pull requests are welcome. Keep code, comments, and test messages in English; user-facing UI copy is Chinese-first (i18n).
+
+## License
+
+[MIT](LICENSE)

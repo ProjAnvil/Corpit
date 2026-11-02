@@ -12,13 +12,6 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/provider"
 )
 
-// InboxMessage represents an asynchronous message delivered to an agent.
-type InboxMessage struct {
-	From    string // sender agent ID or "system"
-	Content string
-	Type    string // "direct", "mention", "system"
-}
-
 // Runtime manages the lifecycle and interaction of a single agent.
 type Runtime struct {
 	Profile  Profile
@@ -33,7 +26,6 @@ type Runtime struct {
 	// Context fields — injected after construction via With* methods.
 	WorkspaceDir string
 	currentRoom  atomic.Value // stores string; concurrency-safe room ID
-	Inbox        chan InboxMessage
 
 	// retryCB is a per-call provider RetryCallback injected by the scheduler
 	// before Chat/ChatStream/ChatWithDetails so provider-layer retry attempts
@@ -72,10 +64,9 @@ func NewRuntime(profile Profile, prov provider.AIProvider, memMgr *memory.Manage
 		provider: prov,
 		memMgr:   memMgr,
 		logger:   slog.With("agent", profile.Name, "agent_id", profile.ID),
-		Inbox:    make(chan InboxMessage, 64),
 	}
 	rt.status.Store(StatusIdle)
-	rt.currentRoom.Store("") // 初始化，避免零值 Load panic
+	rt.currentRoom.Store("") // initialize; a zero-value Load would panic
 	return rt
 }
 
@@ -119,17 +110,6 @@ func (r *Runtime) logCorp(level slog.Level, msg string, args ...any) {
 	}
 }
 
-// DeliverMessage sends a message to the agent's inbox (non-blocking, drops on full).
-func (r *Runtime) DeliverMessage(msg InboxMessage) {
-	select {
-	case r.Inbox <- msg:
-		r.logCorp(slog.LevelDebug, "inbox_received", "from", msg.From, "type", msg.Type)
-	default:
-		r.logger.Warn("inbox full, dropping message", "from", msg.From)
-		r.logCorp(slog.LevelWarn, "inbox_full", "from", msg.From, "type", msg.Type)
-	}
-}
-
 // ChatResult holds the full response from a Chat call, including thinking.
 type ChatResult struct {
 	Response string // final text response
@@ -144,9 +124,6 @@ func (r *Runtime) Chat(ctx context.Context, message string) (string, error) {
 	}
 	return res.Response, nil
 }
-
-// StatusCallback is called when the agent's status changes during a chat.
-type StatusCallback func(status AgentStatus, detail string)
 
 // ChatWithDetails sends a message to the agent. Returns the full ChatResult
 // including thinking content. The optional callback is invoked on status
@@ -224,8 +201,25 @@ func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb Status
 }
 
 // StreamDeltaCallback is invoked for each incremental token during streaming.
-// blockType is "text" or "thinking".
-type StreamDeltaCallback func(delta string, blockType string)
+// It is the agent-layer alias of provider.BlockStreamCallback: one callback
+// contract across layers instead of two identical unnamed func types.
+// blockType is provider.BlockTypeText or provider.BlockTypeThinking.
+type StreamDeltaCallback = provider.BlockStreamCallback
+
+// StatusCallback is called when the agent's status changes during a chat.
+//
+// Contract:
+//   - Called on every status transition: StatusThinking at the start,
+//     StatusSpeaking when the model's answer text begins (or the stream's
+//     first delta arrives), StatusIdle on completion or failure.
+//   - For reasoning models, the assembled thinking blocks are additionally
+//     delivered once the stream ends via StatusThinking calls carrying the
+//     text in detail (live thinking deltas flow through StreamDeltaCallback
+//     with blockType "thinking" instead).
+//   - Handlers are invoked synchronously on the chat goroutine — keep them
+//     non-blocking; offload anything slow.
+//   - A nil callback is always tolerated.
+type StatusCallback func(status AgentStatus, detail string)
 
 // ChatStream sends a message to the agent and streams the response token by token.
 // If the provider supports StreamingProvider it uses streaming; a provider
@@ -385,10 +379,12 @@ func (r *Runtime) SetStatus(s AgentStatus) {
 // new only if the current status equals old. Returns true if the swap
 // succeeded.
 //
-// 用于 scheduler 的 invokeAgent 入口做单次占位，根治 GetStatus+SetStatus
-// 两步的 check-then-go TOCTOU（status 字段虽已 atomic，但两步组合不原子：
-// 两 goroutine 可同时通过 idle 检查后各自 SetStatus(thinking)，导致同一
-// agent 被重复 invoke）。CAS 把"检查 + 占位"合成一个原子操作。
+// The scheduler's invokeAgent entry point uses this to claim the agent in a
+// single step, eliminating the check-then-go TOCTOU of the GetStatus+SetStatus
+// pair (each field is atomic on its own, but the two-step combination is not:
+// two goroutines can both pass the idle check and then each call
+// SetStatus(thinking), invoking the same agent twice). CAS fuses "check +
+// claim" into one atomic operation.
 func (r *Runtime) CompareAndSwapStatus(old, new AgentStatus) bool {
 	return r.status.CompareAndSwap(old, new)
 }

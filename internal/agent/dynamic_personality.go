@@ -6,8 +6,11 @@ import (
 	"strings"
 )
 
-// SocialGrapher provides social relationship data for personality computation.
-type SocialGrapher interface {
+// RelationScorer provides social relationship data for personality
+// computation. Named distinctly from engine.RelationScorer (which records
+// interactions and group engagement): the two overlap on GetRelationScore
+// but are different contracts and must not be conflated.
+type RelationScorer interface {
 	GetRelationScore(ctx context.Context, from, to string) (float64, error)
 	GetInteractionRatio(ctx context.Context, agentID string) (coDiscussed, ignored, repliedTo int, err error)
 }
@@ -33,12 +36,12 @@ type DynamicOffsets struct {
 
 // DynamicPersonality computes behavioral offsets from social and memory data.
 type DynamicPersonality struct {
-	graph  SocialGrapher
+	graph  RelationScorer
 	memory MemorySearcher
 }
 
 // NewDynamicPersonality creates a new DynamicPersonality with the given data sources.
-func NewDynamicPersonality(graph SocialGrapher, memory MemorySearcher) *DynamicPersonality {
+func NewDynamicPersonality(graph RelationScorer, memory MemorySearcher) *DynamicPersonality {
 	return &DynamicPersonality{
 		graph:  graph,
 		memory: memory,

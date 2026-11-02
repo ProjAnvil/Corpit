@@ -32,7 +32,10 @@ type AgentStore interface {
 	FindByRole(role string) []*agent.Runtime
 }
 
-// SocialGrapher manages agent relationship scoring.
+// SocialGrapher manages agent relationship state on the engine side:
+// recording interactions and querying relation scores and group engagement.
+// Distinct from agent.RelationScorer (personality computation input), which
+// overlaps only on GetRelationScore.
 type SocialGrapher interface {
 	RecordInteraction(ctx context.Context, fromID, toID, edgeType string) error
 	GetRelationScore(ctx context.Context, senderID, agentID string) (float64, error)

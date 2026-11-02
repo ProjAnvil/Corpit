@@ -192,7 +192,23 @@ func (s *EventDrivenScheduler) logCorp(level slog.Level, msg string, args ...any
 }
 
 // Start subscribes to relevant events and begins the scheduler.
+//
+// Concurrency contract (audit C1): Start takes s.mu to write cancel/subs,
+// and closes done inside the lock in Stop — the lock totally orders the two,
+// so either Start's subscriptions are visible to a later Stop's snapshot
+// (clean teardown) or Stop's done-closing is visible to a later Start
+// (no-op). A Start arriving after Stop must not resurrect a scheduler that a
+// concurrent StopRoom already removed from the registry — that would leak
+// six subscriptions and an idle monitor forever (zombie scheduler).
 func (s *EventDrivenScheduler) Start(ctx context.Context) {
+	s.mu.Lock()
+	select {
+	case <-s.done:
+		s.mu.Unlock()
+		s.logger.Warn("start on stopped scheduler ignored")
+		return
+	default:
+	}
 	ctx, s.cancel = context.WithCancel(ctx)
 
 	// Subscribe to events that can trigger agent invocations
@@ -202,6 +218,7 @@ func (s *EventDrivenScheduler) Start(ctx context.Context) {
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventAgentWorkDone, s.onAgentWorkDone))
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomPhaseChanged, s.onPhaseChanged))
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventAgentJoinedRoom, s.onAgentJoined))
+	s.mu.Unlock()
 
 	// Start idle timeout monitor
 	go s.idleMonitor(ctx)
@@ -210,23 +227,27 @@ func (s *EventDrivenScheduler) Start(ctx context.Context) {
 	s.logCorp(slog.LevelInfo, "started")
 }
 
-// Stop gracefully shuts down the scheduler.
+// Stop gracefully shuts down the scheduler. done is closed under s.mu so a
+// concurrent Start either observes it (no-op) or has fully registered its
+// subscriptions before the snapshot below takes them; unsubscribe/cancel run
+// outside the lock because they may block.
 func (s *EventDrivenScheduler) Stop() {
-	for _, sub := range s.subs {
+	s.mu.Lock()
+	s.doneOnce.Do(func() { close(s.done) })
+	subs := s.subs
+	s.subs = nil
+	cancel := s.cancel
+	s.cancel = nil
+	s.mu.Unlock()
+
+	for _, sub := range subs {
 		s.eventBus.Unsubscribe(sub)
 	}
-	if s.cancel != nil {
-		s.cancel()
+	if cancel != nil {
+		cancel()
 	}
-	s.closeDoneOnce()
 	s.logger.Info("event-driven scheduler stopped")
 	s.logCorp(slog.LevelInfo, "stopped", "turns", s.TurnCount())
-}
-
-// closeDoneOnce closes the done channel exactly once (idempotent across
-// concurrent or repeated Stop calls). Mirrors OrchestrationScheduler.closeDoneOnce.
-func (s *EventDrivenScheduler) closeDoneOnce() {
-	s.doneOnce.Do(func() { close(s.done) })
 }
 
 // Done returns a channel closed when the scheduler finishes.
@@ -577,26 +598,31 @@ func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID
 		return fmt.Errorf("agent not found in registry: %s", agentID)
 	}
 
-	// CAS 占位：仅当 idle → thinking 成功时才继续。
-	// CAS 失败说明 agent 已被其他 goroutine 占位（thinking/speaking/...），
-	// 直接 return nil——"已被占位"是正常的去重语义，不是错误，调用方
-	// （event_scheduler 内数处 `go func(){ s.invokeAgent(...) }()`）本就
-	// 只 log error，不区分 nil/err，语义无回归。
+	// CAS slot-claim: proceed only when the idle → thinking swap succeeds.
+	// CAS failure means another goroutine already claimed this agent
+	// (thinking/speaking/...); return nil directly — "already claimed" is
+	// normal dedup semantics, not an error. The callers (several
+	// `go func(){ s.invokeAgent(...) }()` sites in event_scheduler) only log
+	// errors without distinguishing nil from err anyway, so there is no
+	// semantic regression.
 	//
-	// 这取代了原 line 478 的 rt.SetStatus(agent.StatusThinking)，把
-	// "检查 + 占位"合成一个原子操作，根治 line 375 前置 check 与此处
-	// SetStatus 之间的 TOCTOU 窗口（两 goroutine 可同时通过 idle 检查）。
-	// line 375 的前置 check 保留（性能优化，减少无谓 goroutine 启动），
-	// CAS 才是正确性保证。
+	// This replaces the old line-478 rt.SetStatus(agent.StatusThinking) by
+	// fusing "check + claim" into a single atomic operation, eliminating for
+	// good the TOCTOU window between the line-375 pre-check and the SetStatus
+	// here (two goroutines could both pass the idle check).
+	// The line-375 pre-check is kept (a perf optimization that avoids needless
+	// goroutine startups); the CAS is the correctness guarantee.
 	if !rt.CompareAndSwapStatus(agent.StatusIdle, agent.StatusThinking) {
 		s.logger.Debug("invoke skipped: agent already busy", "agent", agentID)
 		s.logCorp(slog.LevelDebug, "invoke_skipped_busy", "agent", agentID)
 		return nil
 	}
 
-	// CAS 成功后 status 已是 thinking。若 buildContextPrompt 失败，必须
-	// 显式回滚为 idle——下方的 publishIdle defer 此时尚未注册（defer 在
-	// CAS 之后才设置），无法兜底，否则 agent 会永久卡在 thinking。
+	// After a successful CAS the status is already thinking. If
+	// buildContextPrompt fails we must explicitly roll back to idle — the
+	// publishIdle defer below is not registered yet (the defer is set only
+	// after the CAS), so it cannot backstop us; otherwise the agent would be
+	// stuck in thinking forever.
 	contextPrompt, err := s.buildContextPrompt(ctx, agentID)
 	if err != nil {
 		rt.SetStatus(agent.StatusIdle)
@@ -830,7 +856,7 @@ func (s *EventDrivenScheduler) publishStreamEnd(agentID, streamMsgID, content st
 // streamingMessages Map can correlate retries with the streaming bubble.
 //
 // The category is computed from the triggering error so the frontend can
-// localize the retry hint (e.g. "rate_limited" → "AI 服务繁忙").
+// localize the retry hint (e.g. "rate_limited" → "AI 服务繁忙", i.e. "AI service busy").
 func (s *EventDrivenScheduler) buildRetryCallback(agentID, messageID string) provider.RetryCallback {
 	return func(attempt, maxAttempts int, err error, willRetry bool) {
 		info := provider.ClassifyError(err)

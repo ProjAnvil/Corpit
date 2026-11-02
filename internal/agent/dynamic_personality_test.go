@@ -10,7 +10,7 @@ import (
 
 // --- Mock implementations ---
 
-type mockSocialGrapher struct {
+type mockRelationScorer struct {
 	scores         map[string]map[string]float64 // from -> to -> score
 	coDiscussed    int
 	ignored        int
@@ -18,7 +18,7 @@ type mockSocialGrapher struct {
 	interactionErr error
 }
 
-func (m *mockSocialGrapher) GetRelationScore(_ context.Context, from, to string) (float64, error) {
+func (m *mockRelationScorer) GetRelationScore(_ context.Context, from, to string) (float64, error) {
 	if m.scores == nil {
 		return 0.05, nil
 	}
@@ -30,7 +30,7 @@ func (m *mockSocialGrapher) GetRelationScore(_ context.Context, from, to string)
 	return 0.05, nil
 }
 
-func (m *mockSocialGrapher) GetInteractionRatio(_ context.Context, _ string) (int, int, int, error) {
+func (m *mockRelationScorer) GetInteractionRatio(_ context.Context, _ string) (int, int, int, error) {
 	return m.coDiscussed, m.ignored, m.repliedTo, m.interactionErr
 }
 
@@ -49,7 +49,7 @@ func (m *mockMemorySearcher) SearchMemories(_ context.Context, _, _, _ string, _
 // --- Tests ---
 
 func TestDynamicPersonality_ComputeOffsets_HighTrust(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {
 				"member1": 0.85,
@@ -78,7 +78,7 @@ func TestDynamicPersonality_ComputeOffsets_HighTrust(t *testing.T) {
 }
 
 func TestDynamicPersonality_ComputeOffsets_LowTrust(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {
 				"member1": 0.05,
@@ -98,7 +98,7 @@ func TestDynamicPersonality_ComputeOffsets_LowTrust(t *testing.T) {
 }
 
 func TestDynamicPersonality_ComputeOffsets_NoMembers(t *testing.T) {
-	graph := &mockSocialGrapher{}
+	graph := &mockRelationScorer{}
 	memory := &mockMemorySearcher{}
 
 	dp := NewDynamicPersonality(graph, memory)
@@ -112,7 +112,7 @@ func TestDynamicPersonality_ComputeOffsets_NoMembers(t *testing.T) {
 }
 
 func TestDynamicPersonality_ComputeOffsets_SelfExcluded(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {
 				"member1": 0.9,
@@ -132,7 +132,7 @@ func TestDynamicPersonality_ComputeOffsets_SelfExcluded(t *testing.T) {
 }
 
 func TestDynamicPersonality_CollaborationPref_GoodHistory(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {"m1": 0.5},
 		},
@@ -151,7 +151,7 @@ func TestDynamicPersonality_CollaborationPref_GoodHistory(t *testing.T) {
 }
 
 func TestDynamicPersonality_CollaborationPref_BadHistory(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {"m1": 0.5},
 		},
@@ -170,7 +170,7 @@ func TestDynamicPersonality_CollaborationPref_BadHistory(t *testing.T) {
 }
 
 func TestDynamicPersonality_Intimacy_ManyPersonalMemories(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {"m1": 0.5},
 		},
@@ -193,7 +193,7 @@ func TestDynamicPersonality_Intimacy_ManyPersonalMemories(t *testing.T) {
 }
 
 func TestDynamicPersonality_Intimacy_NoPersonalMemories(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {"m1": 0.5},
 		},
@@ -212,7 +212,7 @@ func TestDynamicPersonality_Intimacy_NoPersonalMemories(t *testing.T) {
 }
 
 func TestDynamicPersonality_Intimacy_SearchError(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {"m1": 0.5},
 		},
@@ -228,7 +228,7 @@ func TestDynamicPersonality_Intimacy_SearchError(t *testing.T) {
 }
 
 func TestDynamicPersonality_CollaborationPref_InteractionError(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {"m1": 0.5},
 		},
@@ -245,7 +245,7 @@ func TestDynamicPersonality_CollaborationPref_InteractionError(t *testing.T) {
 }
 
 func TestDynamicPersonality_Assertiveness_HighTrust(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {"m1": 0.9},
 		},
@@ -261,7 +261,7 @@ func TestDynamicPersonality_Assertiveness_HighTrust(t *testing.T) {
 }
 
 func TestDynamicPersonality_Assertiveness_LowTrust(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {"m1": 0.1},
 		},
@@ -327,7 +327,7 @@ func TestDynamicPersonality_ContextSnippet_MediumTrust(t *testing.T) {
 }
 
 func TestDynamicPersonality_ComputeOffsets_RelationScoreError(t *testing.T) {
-	graph := &mockSocialGrapher{
+	graph := &mockRelationScorer{
 		scores: map[string]map[string]float64{
 			"agent1": {}, // no scores → returns 0.05 default
 		},
@@ -342,7 +342,7 @@ func TestDynamicPersonality_ComputeOffsets_RelationScoreError(t *testing.T) {
 }
 
 func TestDynamicPersonality_ComputeOffsets_OnlySelfInMembers(t *testing.T) {
-	graph := &mockSocialGrapher{}
+	graph := &mockRelationScorer{}
 	memory := &mockMemorySearcher{}
 
 	dp := NewDynamicPersonality(graph, memory)

@@ -449,42 +449,6 @@ func TestChatWithDetails_EmptyTextBlocks(t *testing.T) {
 	assert.Equal(t, "actual response", result.Response)
 }
 
-func TestDeliverMessage_Success(t *testing.T) {
-	profile := makeTestProfile()
-	rt := agent.NewRuntime(profile, nil, nil)
-
-	rt.DeliverMessage(agent.InboxMessage{
-		From:    "agent-2",
-		Content: "hello",
-		Type:    "direct",
-	})
-
-	select {
-	case msg := <-rt.Inbox:
-		assert.Equal(t, "agent-2", msg.From)
-		assert.Equal(t, "hello", msg.Content)
-	default:
-		t.Fatal("expected message in inbox")
-	}
-}
-
-func TestDeliverMessage_FullInbox(t *testing.T) {
-	profile := makeTestProfile()
-	rt := agent.NewRuntime(profile, nil, nil)
-
-	// Fill the inbox (capacity 64)
-	for range 64 {
-		rt.DeliverMessage(agent.InboxMessage{From: "sender", Content: "msg"})
-	}
-
-	// 65th message should be dropped silently
-	rt.DeliverMessage(agent.InboxMessage{From: "sender", Content: "dropped"})
-
-	// Verify inbox still has exactly 64 messages
-	count := len(rt.Inbox)
-	assert.Equal(t, 64, count)
-}
-
 func TestToolMessageSentFlag(t *testing.T) {
 	profile := makeTestProfile()
 	rt := agent.NewRuntime(profile, nil, nil)

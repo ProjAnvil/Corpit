@@ -109,27 +109,34 @@ func (r *SchedulerRegistry) StopAll() {
 	}
 }
 
-// StopRoom stops and removes any scheduler registered for roomID across all
-// four families. The scheduler's Stop is called while holding the write lock,
-// matching the original Engine.StopConversation semantics.
+// StopRoom removes any scheduler registered for roomID across all four
+// families and stops it outside the write lock. Snapshotting under the lock
+// and stopping outside matches StopAll's discipline: scheduler Stop may
+// block (e.g. event-bus unsubscribe, channel waits), and holding the lock
+// through that would stall every Register/IsRunning reader (audit C2).
 func (r *SchedulerRegistry) StopRoom(roomID string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if sched, ok := r.room[roomID]; ok {
-		sched.Stop()
-		delete(r.room, roomID)
+	roomSched := r.room[roomID]
+	delete(r.room, roomID)
+	edSched := r.ed[roomID]
+	delete(r.ed, roomID)
+	acSched := r.ac[roomID]
+	delete(r.ac, roomID)
+	orchSched := r.orch[roomID]
+	delete(r.orch, roomID)
+	r.mu.Unlock()
+
+	if roomSched != nil {
+		roomSched.Stop()
 	}
-	if sched, ok := r.ed[roomID]; ok {
-		sched.Stop()
-		delete(r.ed, roomID)
+	if edSched != nil {
+		edSched.Stop()
 	}
-	if sched, ok := r.ac[roomID]; ok {
-		sched.Stop()
-		delete(r.ac, roomID)
+	if acSched != nil {
+		acSched.Stop()
 	}
-	if sched, ok := r.orch[roomID]; ok {
-		sched.Stop()
-		delete(r.orch, roomID)
+	if orchSched != nil {
+		orchSched.Stop()
 	}
 }
 

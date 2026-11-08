@@ -37,3 +37,5 @@ depends_on: ["20260523-task-orchestration"]
 ## 备注
 
 依赖任务全流程编排（20260523-task-orchestration）完成。
+
+2026-11-08：本 TODO 标 done 时 `WorkCycleScheduler` 在生产代码中零调用（只有测试引用）。直到 DSN_50 才真正接线为全引擎后台执行器，并修复了活跃计数双减、空闲检查先查后占竞态、成功后 agent 停在 reporting 三处缺陷。自动分派未分派任务（AutoAssign）默认关闭。

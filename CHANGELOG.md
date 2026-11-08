@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Background task execution (DSN_50): assigning a task now starts the assignee working on it in the background, in every room type. Each attempt is recorded as a task run (`running` / `succeeded` / `failed` / `interrupted`) with the agent's report or the error.
+- Result polling: `GET /tasks` and `GET /tasks/:id` carry `latest_run`; new `GET /tasks/:id/runs` lists the attempt history; new MCP tool `corpit_get_task_result` lets an agent follow up on delegated work (readable by the task's creator, assignee and room members).
+- Live task board: the kanban refreshes on `task.*` SSE events (new forwarded events `task.assigned`, `task.run_updated`), shows each card's latest run result, and offers "重试" on blocked tasks.
+- Crash recovery: on boot, attempts left running by a previous process are closed as interrupted and their tasks move to `blocked`.
+- Step plans (DSN_51): the assignee publishes their plan with the new `corpit_update_plan` tool — the call itself persists the steps to the board (`task_steps`, new SSE event `task.steps_updated`), so board sync never depends on a second tool call. Tasks carry `steps`; the kanban shows step progress per card.
+- Review chain (DSN_51): an agent's completion claim now lands the task in 待验证 (`in_review`) instead of completing it; the assignee's superior in the chain of command (`ReportsTo`; the human owner above the CEO) approves or rejects — `POST /tasks/:id/review` and the `corpit_review_task` MCP tool. Reject requeues the task to the assignee.
+- Activity feed: `GET /tasks/:id/activity` returns the assignee's MCP tool calls since the latest work attempt started (audit-log backed).
+- Step-level resume & archive (DSN_52): done steps carry a result (`corpit_update_plan` steps[].result); `POST /tasks/:id/resume` requeues a blocked task with its step progress replayed into the next attempt ("already done — do not redo"), `restart` resets the progress; `archive`/`unarchive` soft-hide tasks off the board (human only; non-settled tasks require `abandon:true`, which cancels first); `review` gains `decision:"reopen"` to pull an approved task back into 待验证; `GET /tasks?archived=true` lists the archived view.
+
+### Changed
+- `WorkCycleScheduler` is now the single engine-wide task executor; the event-driven room scheduler no longer executes assigned tasks (it previously did so only in execution-phase rooms).
+- Task state machine: `blocked → assigned` and `in_review → assigned` requeue a task for another attempt (`POST /tasks/:id/assign`); `assigned → completed` accepts a completion claim on a not-yet-started task (deliverable gate still applies).
+- `corpit_update_task_status` rejects a `completed` claim while the task's declared `expected_artifacts` are missing, and records the calling agent as the actor.
+- Starting work is system-managed (DSN_50 P0): `corpit_update_task_status` only accepts `completed` / `blocked`, and `PATCH /tasks/:id/status` rejects `in_progress` — the work cycle sets it. This removes in_progress tasks with no recorded attempt, which had no timeout and survived crash recovery.
+- `corpit_create_task` and `corpit_create_subtask` accept an optional `assignee` (create-and-assign in one step; self-owned open tasks capped at 3). A root task created with an assignee is a registered deliverable: the CEO orchestrator no longer decomposes it. Subtasks are delegation units: the parent's assignee must name a colleague, and duplicate open subtask titles under one parent are rejected.
+- Cancelling a task now stops its in-flight work attempt (recorded as interrupted); the work-cycle poll also re-executes in_progress tasks left without a running attempt, and a cancelled subtask no longer blocks its parent's completion.
+- Work-run lifecycle messages in task rooms (started / succeeded / failed / interrupted / waiting for subtasks) now carry structured metadata (`task_id`, `run_id`, `action`), and a parent task's work prompt includes its subtasks' statuses and latest results.
+
+### Fixed
+- MCP service probe: a stdio server that answers before reading stdin no longer reports a spurious "写入请求失败" (write error) instead of its reply.
+
 ### Planned
 - Scheduler family consolidation: shared retry publisher, failure dispatcher, and a common Scheduler interface for the registry (audit M1/M2)
 - Package split: `engine/socialgraph` and `engine/scheduler` sub-packages out of the flat `internal/engine` package (audit S1/S3)

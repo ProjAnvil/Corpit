@@ -601,7 +601,10 @@ func TestCcTaskOrchestrator_OnSubtaskCompleted(t *testing.T) {
 	to.onSubtaskCompleted(Event{Data: map[string]string{}})
 	to.onSubtaskCompleted(Event{Data: map[string]string{"task_id": "ghost"}})
 
-	// Complete the subtask through the manager → parent auto-completes.
+	// All subtasks settled. The parent already has an assignee here, so the
+	// orchestrator only advances its stage — the assignee's finishing pass is
+	// driven by task.dependency_resolved (no work-cycle scheduler in this
+	// fixture, so the task itself stays in progress).
 	require.NoError(t, eng.TaskManager.AssignTask(ctx, parent.ID, ceo.ID))
 	require.NoError(t, eng.TaskManager.UpdateTaskStatus(ctx, parent.ID, repository.TaskStatusInProgress))
 	require.NoError(t, eng.TaskManager.AssignTask(ctx, sub.ID, ic.ID))
@@ -614,16 +617,52 @@ func TestCcTaskOrchestrator_OnSubtaskCompleted(t *testing.T) {
 		to.mu.RLock()
 		stage = st.Stage
 		to.mu.RUnlock()
-		if stage == StageCompleted {
+		if stage == StageReporting {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	assert.Equal(t, StageCompleted, st.Stage)
+	assert.Equal(t, StageReporting, st.Stage)
 
 	got, err := eng.TaskManager.GetTask(ctx, parent.ID)
 	require.NoError(t, err)
-	assert.Equal(t, repository.TaskStatusCompleted, got.Status)
+	assert.Equal(t, repository.TaskStatusInProgress, got.Status)
+}
+
+// An orchestrated root still in created when its subtasks settle is handed to
+// the CEO: the CEO's work cycle summarizes the subtask results and claims
+// completion, which lands in review (F1 — created → completed was illegal).
+func TestCcTaskOrchestrator_AllSubtasksDone_HandsCreatedParentToCEO(t *testing.T) {
+	to, eng, corp := ccNewOrchestrator(t, DefaultOrchestrationConfig())
+	ctx := t.Context()
+	to.Start(ctx)
+	t.Cleanup(to.Stop)
+
+	ceo := ccCreateAgent(t, eng.DB, corp.ID, "CEO9", "CEO", "CEO")
+	room, err := eng.ChatRoomManager.CreateRoom(ctx, "subc9", "p", "human")
+	require.NoError(t, err)
+
+	parent, err := eng.TaskManager.CreateTask(ctx, "parent9", "d", "human", 1, room.ID)
+	require.NoError(t, err)
+	sub, err := eng.TaskManager.CreateSubtask(ctx, parent.ID, "sub9", "d", ceo.ID, 0)
+	require.NoError(t, err)
+
+	st := &OrchestrationState{
+		TaskID: parent.ID, RoomID: room.ID, Stage: StageExecuting, CEOID: ceo.ID,
+		Assignees: map[string]string{sub.ID: ceo.ID}, Subtasks: []string{sub.ID},
+	}
+	to.mu.Lock()
+	to.states[parent.ID] = st
+	to.mu.Unlock()
+
+	require.NoError(t, eng.TaskManager.AssignTask(ctx, sub.ID, ceo.ID))
+	require.NoError(t, eng.TaskManager.UpdateTaskStatus(ctx, sub.ID, repository.TaskStatusInProgress))
+	require.NoError(t, eng.TaskManager.UpdateTaskStatus(ctx, sub.ID, repository.TaskStatusCompleted))
+
+	require.Eventually(t, func() bool {
+		got, err := eng.TaskManager.GetTask(ctx, parent.ID)
+		return err == nil && got.AssignedTo == ceo.ID && got.Status == repository.TaskStatusAssigned
+	}, 2*time.Second, 10*time.Millisecond, "the created parent is handed to the CEO, who finishes it with a work cycle")
 }
 
 func TestCcTaskOrchestrator_OnRoomPhaseChanged(t *testing.T) {

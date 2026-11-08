@@ -135,6 +135,33 @@ type taskDTO struct {
 	CreatedAt   string  `json:"created_at"`
 	UpdatedAt   string  `json:"updated_at"`
 	CompletedAt *string `json:"completed_at,omitempty"`
+	// LatestRun is the task's newest background work attempt (GET /tasks and
+	// GET /tasks/:id only); omitted when the task never ran.
+	LatestRun *taskRunDTO `json:"latest_run,omitempty"`
+	// Steps is the assignee's published plan; omitted when none.
+	Steps []taskStepDTO `json:"steps,omitempty"`
+	// ArchivedAt is set for archived tasks (the 已归档 view).
+	ArchivedAt *string `json:"archived_at,omitempty"`
+}
+
+// taskStepDTO is one step of a task's published plan.
+type taskStepDTO struct {
+	Title   string `json:"title"`
+	Status  string `json:"status"`
+	Updated string `json:"updated_at"`
+	RunID   string `json:"run_id,omitempty"`
+}
+
+// taskRunDTO is one background work attempt of a task.
+type taskRunDTO struct {
+	ID         string  `json:"id"`
+	TaskID     string  `json:"task_id"`
+	AgentID    string  `json:"agent_id"`
+	Status     string  `json:"status"`
+	Report     string  `json:"report"`
+	Error      string  `json:"error"`
+	StartedAt  string  `json:"started_at"`
+	FinishedAt *string `json:"finished_at,omitempty"`
 }
 
 type artifactDTO struct {
@@ -200,6 +227,36 @@ func toTaskDTO(t *repository.Task, roomName string) taskDTO {
 	if t.CompletedAt != nil {
 		s := fmtTime(*t.CompletedAt)
 		dto.CompletedAt = &s
+	}
+	if t.ArchivedAt != nil {
+		s := fmtTime(*t.ArchivedAt)
+		dto.ArchivedAt = &s
+	}
+	return dto
+}
+
+// toTaskStepDTOs converts a step list (nil-safe on error).
+func toTaskStepDTOs(steps []*repository.TaskStep, err error) []taskStepDTO {
+	if err != nil || len(steps) == 0 {
+		return nil
+	}
+	out := make([]taskStepDTO, 0, len(steps))
+	for _, s := range steps {
+		out = append(out, taskStepDTO{
+			Title: s.Title, Status: string(s.Status),
+			Updated: fmtTime(s.UpdatedAt), RunID: s.RunID,
+		})
+	}
+	return out
+}
+
+func toTaskRunDTO(r *repository.TaskRun) *taskRunDTO {
+	dto := &taskRunDTO{
+		ID: r.ID, TaskID: r.TaskID, AgentID: r.AgentID, Status: string(r.Status),
+		Report: r.Report, Error: r.Error, StartedAt: fmtTime(r.StartedAt),
+	}
+	if r.FinishedAt != nil {
+		dto.FinishedAt = new(fmtTime(*r.FinishedAt))
 	}
 	return dto
 }
@@ -969,27 +1026,245 @@ func (h *Handler) ListTasks(c fiber.Ctx) error {
 		statusPtr = &ts
 	}
 
-	tasks, err := h.eng.TaskManager.ListTasks(ctx, statusPtr)
+	var tasks []*repository.Task
+	var err error
+	if c.Query("archived") == "true" || c.Query("archived") == "1" {
+		tasks, err = h.eng.TaskManager.ListArchivedTasks(ctx, statusPtr)
+	} else {
+		tasks, err = h.eng.TaskManager.ListTasks(ctx, statusPtr)
+	}
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 	roomNames := h.roomNameMap(ctx)
+	ids := make([]string, 0, len(tasks))
+	for _, t := range tasks {
+		ids = append(ids, t.ID)
+	}
+	latest, err := h.eng.TaskManager.LatestRuns(ctx, ids)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
 	dtos := make([]taskDTO, 0, len(tasks))
 	for _, t := range tasks {
-		dtos = append(dtos, toTaskDTO(t, roomNames[t.RoomID]))
+		dto := toTaskDTO(t, roomNames[t.RoomID])
+		if run, ok := latest[t.ID]; ok {
+			dto.LatestRun = toTaskRunDTO(run)
+		}
+		dto.Steps = toTaskStepDTOs(h.eng.TaskManager.ListSteps(ctx, t.ID))
+		dtos = append(dtos, dto)
 	}
 	result := Paginate(dtos, page.Cursor, page.Limit, func(d taskDTO) string { return d.ID })
 	return c.JSON(result)
 }
 
-// GetTask returns a single task.
+// GetTask returns a single task with its latest background work attempt.
 func (h *Handler) GetTask(c fiber.Ctx) error {
 	ctx := c.Context()
 	t, err := h.eng.TaskManager.GetTask(ctx, c.Params("id"))
 	if err != nil {
 		return fiber.NewError(fiber.StatusNotFound, "task not found")
 	}
+	dto := toTaskDTO(t, h.roomName(ctx, t.RoomID))
+	runs, err := h.eng.TaskManager.ListRuns(ctx, t.ID, 1)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	if len(runs) > 0 {
+		dto.LatestRun = toTaskRunDTO(runs[0])
+	}
+	dto.Steps = toTaskStepDTOs(h.eng.TaskManager.ListSteps(ctx, t.ID))
+	return c.JSON(dto)
+}
+
+// maxTaskRunsLimit caps one GET /tasks/:id/runs page.
+const maxTaskRunsLimit = 100
+
+// reviewTaskReq settles a task awaiting verification (POST /tasks/:id/review).
+type reviewTaskReq struct {
+	Decision string `json:"decision"` // approve | reject
+	Note     string `json:"note"`
+	Actor    string `json:"actor"` // defaults to the human owner
+}
+
+// ReviewTaskHandler is the human surface of the review chain: approve
+// completes the task, reject requeues it to the assignee. The backend also
+// enforces the agent-side rule (only the assignee's superior may review).
+func (h *Handler) ReviewTaskHandler(c fiber.Ctx) error {
+	var req reviewTaskReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if req.Decision != "approve" && req.Decision != "reject" && req.Decision != "reopen" {
+		return fiber.NewError(fiber.StatusBadRequest, "decision must be approve, reject or reopen")
+	}
+	actor := req.Actor
+	if actor == "" {
+		actor = "human"
+	}
+	ctx := c.Context()
+	id := c.Params("id")
+	if _, err := h.eng.TaskManager.GetTask(ctx, id); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	if req.Decision == "reopen" {
+		// Reopen (undo a mistaken approval) is a human-owner action.
+		if err := h.eng.TaskManager.ReopenTask(ctx, id, actor); err != nil {
+			return fiber.NewError(fiber.StatusBadRequest, err.Error())
+		}
+		return h.taskByID(c, id)
+	}
+	if err := h.eng.TaskManager.ReviewTask(ctx, id, req.Decision, actor, req.Note); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return h.taskByID(c, id)
+}
+
+// archiveReq soft-archives a task (POST /tasks/:id/archive).
+type archiveReq struct {
+	Abandon bool `json:"abandon"` // cancel a non-settled task first (放弃并归档)
+}
+
+// ArchiveTask soft-archives a task off the board; non-settled tasks require
+// abandon=true (cancelled first). Human owner only.
+func (h *Handler) ArchiveTask(c fiber.Ctx) error {
+	var req archiveReq
+	if err := c.Bind().JSON(&req); err != nil {
+		// An empty body is fine (JSON null / no content).
+		req = archiveReq{}
+	}
+	ctx := c.Context()
+	id := c.Params("id")
+	if _, err := h.eng.TaskManager.GetTask(ctx, id); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	if err := h.eng.TaskManager.ArchiveTask(ctx, id, "human", req.Abandon); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return h.taskByID(c, id)
+}
+
+// taskByID is the shared "return the fresh task DTO" tail.
+func (h *Handler) taskByID(c fiber.Ctx, id string) error {
+	ctx := c.Context()
+	t, err := h.eng.TaskManager.GetTask(ctx, id)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
 	return c.JSON(toTaskDTO(t, h.roomName(ctx, t.RoomID)))
+}
+
+// UnarchiveTask restores an archived task to the board. Human owner only.
+func (h *Handler) UnarchiveTask(c fiber.Ctx) error {
+	ctx := c.Context()
+	id := c.Params("id")
+	if _, err := h.eng.TaskManager.GetTask(ctx, id); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	if err := h.eng.TaskManager.UnarchiveTask(ctx, id, "human"); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return h.taskByID(c, id)
+}
+
+// ResumeTask continues a blocked task from its unfinished steps (step
+// progress and done-step results are replayed into the next attempt).
+// Human owner only.
+func (h *Handler) ResumeTask(c fiber.Ctx) error {
+	ctx := c.Context()
+	id := c.Params("id")
+	if _, err := h.eng.TaskManager.GetTask(ctx, id); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	if _, err := h.eng.TaskManager.ResumeTask(ctx, id, "human"); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return h.taskByID(c, id)
+}
+
+// RestartTask requeues a blocked task from scratch (step progress reset).
+// Human owner only.
+func (h *Handler) RestartTask(c fiber.Ctx) error {
+	ctx := c.Context()
+	id := c.Params("id")
+	if _, err := h.eng.TaskManager.GetTask(ctx, id); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	if _, err := h.eng.TaskManager.RestartTask(ctx, id, "human"); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return h.taskByID(c, id)
+}
+
+// ListTaskActivity returns the assignee's recent tool activity for a task,
+// taken from the audit log since the latest work attempt started — the
+// "what are they doing right now" feed for the board and the room.
+func (h *Handler) ListTaskActivity(c fiber.Ctx) error {
+	ctx := c.Context()
+	id := c.Params("id")
+	task, err := h.eng.TaskManager.GetTask(ctx, id)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	if task.AssignedTo == "" {
+		return c.JSON(fiber.Map{"activity": []any{}})
+	}
+	runs, err := h.eng.TaskManager.ListRuns(ctx, id, 1)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	if len(runs) == 0 {
+		return c.JSON(fiber.Map{"activity": []any{}})
+	}
+	agentID := task.AssignedTo
+	// audit_logs.created_at is SQLite CURRENT_TIMESTAMP (UTC, second
+	// granularity) — comparing in SQL across drivers/timezones mis-slices
+	// the window, so filter in Go with a margin (memory: eval harness hit
+	// the same trap).
+	entries, err := h.eng.AuditLogger.ListLogs(ctx, &agentID, nil, nil, 100)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	windowStart := runs[0].StartedAt.Add(-2 * time.Second)
+	out := make([]fiber.Map, 0, len(entries))
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Action, "mcp:") || e.CreatedAt.Before(windowStart) || len(out) >= 20 {
+			continue
+		}
+		out = append(out, fiber.Map{
+			"tool":       strings.TrimPrefix(e.Action, "mcp:"),
+			"detail":     e.Detail,
+			"created_at": fmtTime(e.CreatedAt),
+		})
+	}
+	return c.JSON(fiber.Map{"activity": out})
+}
+
+// ListTaskRuns returns a task's background work attempts, newest first.
+// Query: limit — positive page size (default 20, capped at 100).
+func (h *Handler) ListTaskRuns(c fiber.Ctx) error {
+	ctx := c.Context()
+	limit := 20
+	if v := c.Query("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fiber.NewError(fiber.StatusBadRequest, "limit must be a positive integer")
+		}
+		limit = min(n, maxTaskRunsLimit)
+	}
+	taskID := c.Params("id")
+	if _, err := h.eng.TaskManager.GetTask(ctx, taskID); err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "task not found")
+	}
+	runs, err := h.eng.TaskManager.ListRuns(ctx, taskID, limit)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	out := make([]*taskRunDTO, 0, len(runs))
+	for _, r := range runs {
+		out = append(out, toTaskRunDTO(r))
+	}
+	return c.JSON(fiber.Map{"runs": out})
 }
 
 type updateTaskStatusReq struct {
@@ -1009,6 +1284,12 @@ func (h *Handler) UpdateTaskStatus(c fiber.Ctx) error {
 	status := repository.TaskStatus(req.Status)
 	if !isKnownTaskStatus(status) {
 		return fiber.NewError(fiber.StatusBadRequest, "unknown status: "+req.Status)
+	}
+	// Starting work is system-managed: a manually claimed in_progress task
+	// has no work cycle, no ledger and no recovery. Assign the task instead.
+	if status == repository.TaskStatusInProgress {
+		return fiber.NewError(fiber.StatusBadRequest,
+			"in_progress is set by the system when the work cycle starts; assign the task (POST /tasks/:id/assign) to have it executed")
 	}
 	actor := req.Actor
 	if actor == "" {

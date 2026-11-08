@@ -578,8 +578,10 @@ func (r *Runtime) CreateMemoryTools() []provider.ToolDefinition {
 
 // WorkOnTask executes an independent work loop for a given task.
 // The agent reads the task description, uses tools to do the work,
-// and returns a summary of what was accomplished.
-func (r *Runtime) WorkOnTask(ctx context.Context, taskID, taskTitle, taskDescription string) (string, error) {
+// and returns a summary of what was accomplished. subtaskNotes carries
+// optional context about the task's subtasks (e.g. their results when the
+// parent is resumed after they finished); pass "" when there is none.
+func (r *Runtime) WorkOnTask(ctx context.Context, taskID, taskTitle, taskDescription, subtaskNotes string) (string, error) {
 	r.SetStatus(StatusWorking)
 	r.logger.Info("starting work on task", "task", taskTitle, "task_id", taskID)
 
@@ -587,14 +589,15 @@ func (r *Runtime) WorkOnTask(ctx context.Context, taskID, taskTitle, taskDescrip
 		"You have been assigned a task. Work on it independently using your available tools.\n\n"+
 			"Task ID: %s\n"+
 			"Task: %s\n"+
-			"Description: %s\n\n"+
+			"Description: %s\n"+
+			"%s"+
 			"## Task Lifecycle Instructions\n"+
-			"1. First, use `list_my_tasks` or `corpit_list_my_tasks` to review your current task board.\n"+
-			"2. Update this task's status to `in_progress` using `update_task_status` or `corpit_update_task_status` with task_id \"%s\".\n"+
-			"3. Complete the task to the best of your ability.\n"+
-			"4. When you are done, update this task's status to `completed` using `update_task_status` or `corpit_update_task_status` with task_id \"%s\".\n"+
-			"5. Provide a summary of what you accomplished.",
-		taskID, taskTitle, taskDescription, taskID, taskID,
+			"1. If the work needs several steps, publish your plan first with `corpit_update_plan` (task_id \"%s\" + the full step list) and update it as you progress — the owner sees it live on the board.\n"+
+			"2. Work on the task to the best of your ability using your tools.\n"+
+			"3. When you are done, report completion via `corpit_update_task_status` with task_id \"%s\" and status `completed` (it then awaits review by your superior; declared deliverables are verified — produce them first).\n"+
+			"4. If you cannot proceed (missing dependency, missing resource, repeated failure), report `blocked` with the same tool and say why in your reply.\n"+
+			"5. Provide a summary of what you accomplished.\n",
+		taskID, taskTitle, taskDescription, subtaskNotes, taskID, taskID,
 	)
 
 	result, err := r.ChatWithDetails(ctx, prompt, nil)

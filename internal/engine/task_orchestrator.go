@@ -171,6 +171,13 @@ func (to *TaskOrchestrator) onTaskCreated(event Event) {
 	if task.ParentID != "" {
 		return
 	}
+	// A root task created with an assignee is a registered deliverable, not
+	// an orchestration request: decomposition would second-guess an explicit
+	// handover and spam the owner with approval requests.
+	if task.AssignedTo != "" {
+		to.logger.Debug("task already assigned, skipping orchestration", "task", task.ID, "agent", task.AssignedTo)
+		return
+	}
 
 	// A task must be bound to a room context. Never auto-create one.
 	if task.RoomID == "" {
@@ -236,12 +243,22 @@ func (to *TaskOrchestrator) decomposeTask(ctx context.Context, state *Orchestrat
 		to.logger.Error("failed to get task for decomposition", "task", state.TaskID, "error", err)
 		return
 	}
+	// task.created fires before an assignee can land (create-then-assign is
+	// not atomic), so re-check under the task's current state: a task someone
+	// already owns is a registered deliverable, not an orchestration request.
+	if task.AssignedTo != "" || task.Status != repository.TaskStatusCreated {
+		to.mu.Lock()
+		delete(to.states, state.TaskID)
+		to.mu.Unlock()
+		to.logger.Info("task no longer needs decomposition", "task", state.TaskID, "status", task.Status, "agent", task.AssignedTo)
+		return
+	}
 
 	prompt := fmt.Sprintf(
 		"A new task has been created that requires your decomposition:\n\n"+
 			"Task: %s\nDescription: %s\nPriority: %d\n\n"+
-			"Please analyze this task and break it down into actionable subtasks using the create_subtask tool. "+
-			"Each subtask should have a clear title, description, and priority. "+
+			"Please analyze this task and break it down into actionable subtasks using the corpit_create_subtask tool. "+
+			"Each subtask should have a clear title, description, and priority; do not repeat a subtask title that already exists under this task. "+
 			"After decomposition, briefly summarize the plan.",
 		task.Title, task.Description, task.Priority,
 	)
@@ -383,21 +400,34 @@ func (to *TaskOrchestrator) onSubtaskCompleted(event Event) {
 		return
 	}
 
-	// Check if all subtasks are completed
+	// Check if all subtasks are settled (completed or cancelled)
 	allDone, err := to.engine.taskRepo.AllSubtasksCompleted(ctx, subtask.ParentID)
 	if err != nil || !allDone {
 		return
 	}
 
-	// Transition parent task to completed
-	if err := to.engine.TaskManager.UpdateTaskStatus(ctx, subtask.ParentID, repository.TaskStatusCompleted); err != nil {
-		to.logger.Error("failed to complete parent task", "task", subtask.ParentID, "error", err)
+	// F1 fix: an orchestrated root task is still in created here, and created
+	// cannot jump to completed. Hand the parent to the CEO instead: the work
+	// cycle runs with the subtasks' results in its prompt, the CEO claims
+	// completion, and the claim lands in review (the human owner approves).
+	// A parent that already has an assignee is finished by that assignee's
+	// own re-trigger (task.dependency_resolved), not by the orchestrator.
+	parent, err := to.engine.TaskManager.GetTask(ctx, subtask.ParentID)
+	if err != nil {
 		return
 	}
-
+	if parent.Status == repository.TaskStatusCreated {
+		if err := to.engine.TaskManager.AssignTask(ctx, parent.ID, state.CEOID); err != nil {
+			to.logger.Error("failed to hand completed orchestration to CEO", "task", parent.ID, "error", err)
+			return
+		}
+	}
 	to.mu.Lock()
-	to.transitionLocked(state, StageReporting)
-	to.transitionLocked(state, StageCompleted)
+	if parent.Status == repository.TaskStatusCompleted {
+		to.transitionLocked(state, StageCompleted)
+	} else {
+		to.transitionLocked(state, StageReporting)
+	}
 	to.mu.Unlock()
 	to.publishStageChanged(state)
 }

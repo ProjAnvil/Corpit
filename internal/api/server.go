@@ -134,9 +134,22 @@ func (s *Server) setupRoutes() {
 	api.Post("/tasks", h.CreateTask)
 	api.Get("/tasks", h.ListTasks)
 	api.Get("/tasks/:id", h.GetTask)
+	// Background work attempts (the poll surface for task results).
+	api.Get("/tasks/:id/runs", h.ListTaskRuns)
+	// The assignee's recent tool activity (audit log since the latest run).
+	api.Get("/tasks/:id/activity", h.ListTaskActivity)
 	// Human supervision surface (kanban board actions). Status writes carry
 	// an actor (defaults to "human") so audit rows answer "who moved this".
+	// Assigning a blocked or in_review task requeues it for another attempt.
 	api.Patch("/tasks/:id/status", h.UpdateTaskStatus)
+	// Review chain: approve completes, reject requeues (chain of command);
+	// reopen undoes a mistaken approval.
+	api.Post("/tasks/:id/review", h.ReviewTaskHandler)
+	// Human-owner lifecycle: resume/restart a blocked task, archive/unarchive.
+	api.Post("/tasks/:id/resume", h.ResumeTask)
+	api.Post("/tasks/:id/restart", h.RestartTask)
+	api.Post("/tasks/:id/archive", h.ArchiveTask)
+	api.Post("/tasks/:id/unarchive", h.UnarchiveTask)
 	api.Post("/tasks/:id/assign", h.AssignTask)
 	api.Delete("/tasks/:id", h.DeleteTask)
 

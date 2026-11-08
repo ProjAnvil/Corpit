@@ -10,8 +10,11 @@ import (
 
 // TaskMessageMeta holds metadata for task-related messages.
 type TaskMessageMeta struct {
-	TaskID   string `json:"task_id"`
-	Action   string `json:"action"` // "created", "assigned", "progress", "completed", "status_changed"
+	TaskID string `json:"task_id"`
+	Action string `json:"action"` // "created", "assigned", "progress", "completed", "status_changed",
+	// run lifecycle actions published by the work cycle: "run_started",
+	// "run_succeeded", "run_failed", "run_interrupted", "run_waiting_subtasks"
+	RunID    string `json:"run_id,omitempty"`
 	Priority int    `json:"priority,omitempty"`
 	Status   string `json:"status,omitempty"`
 }

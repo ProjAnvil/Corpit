@@ -148,19 +148,19 @@ func TestEventDrivenScheduler_StartStop(t *testing.T) {
 	ctx := context.Background()
 	sched.Start(ctx)
 
-	// After Start, event bus should have subscribers for the 5 event types
+	// After Start, the conversation events are subscribed.
 	assert.Greater(t, eventBus.SubscriberCount(engine.EventRoomMessage), 0)
-	assert.Greater(t, eventBus.SubscriberCount(engine.EventTaskAssigned), 0)
-	assert.Greater(t, eventBus.SubscriberCount(engine.EventTaskDepResolved), 0)
 	assert.Greater(t, eventBus.SubscriberCount(engine.EventAgentWorkDone), 0)
 	assert.Greater(t, eventBus.SubscriberCount(engine.EventRoomPhaseChanged), 0)
+	// Task execution belongs to the engine-wide WorkCycleScheduler: the room
+	// scheduler must not compete for task.assigned / dependency_resolved.
+	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventTaskAssigned))
+	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventTaskDepResolved))
 
 	sched.Stop()
 
 	// After Stop, subscriptions should be removed
 	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventRoomMessage))
-	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventTaskAssigned))
-	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventTaskDepResolved))
 	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventAgentWorkDone))
 	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventRoomPhaseChanged))
 }
@@ -341,11 +341,11 @@ func TestEventDrivenScheduler_ExecutionPhase_HumanMessage(t *testing.T) {
 	assert.Greater(t, prov1.CallCount(), 0, "agent should respond to human message in execution phase")
 }
 
-// --- onTaskAssigned ---
+// --- task assignment is left to the WorkCycleScheduler ---
 
-func TestEventDrivenScheduler_TaskAssigned_InExecution(t *testing.T) {
+func TestEventDrivenScheduler_TaskAssigned_InExecution_LeavesExecutionToWorkCycle(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
 	require.NoError(t, err)
@@ -353,11 +353,8 @@ func TestEventDrivenScheduler_TaskAssigned_InExecution(t *testing.T) {
 	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "Task done!")
 	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
 
-	// Create a task with the room
-	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, "")
+	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, room.ID)
 	require.NoError(t, err)
-
-	// Move to execution
 	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
 
 	cfg := engine.DefaultEventDrivenConfig()
@@ -366,16 +363,11 @@ func TestEventDrivenScheduler_TaskAssigned_InExecution(t *testing.T) {
 	sched.Start(ctx)
 	defer sched.Stop()
 
-	// Assign task (this sets task.RoomID and publishes EventTaskAssigned)
-	// First manually set room_id on the task
-	taskRepo := repository.NewTaskRepo(db.DB)
-	require.NoError(t, taskRepo.UpdateRoomID(ctx, task.ID, room.ID))
 	require.NoError(t, taskMgr.AssignTask(ctx, task.ID, ag1.ID))
 
-	time.Sleep(800 * time.Millisecond)
-
-	// Agent should have been triggered to work
-	assert.Greater(t, prov1.CallCount(), 0, "agent should be triggered when task is assigned in execution phase")
+	time.Sleep(300 * time.Millisecond)
+	assert.Equal(t, 0, prov1.CallCount(),
+		"the room scheduler must not run tasks — a second executor would double-run them")
 }
 
 func TestEventDrivenScheduler_TaskAssigned_InPlanning_NoWork(t *testing.T) {
@@ -409,9 +401,9 @@ func TestEventDrivenScheduler_TaskAssigned_InPlanning_NoWork(t *testing.T) {
 
 // --- onAgentWorkDone ---
 
-func TestEventDrivenScheduler_AgentWorkDone_PostsReport(t *testing.T) {
+func TestEventDrivenScheduler_AgentWorkDone_CountsTurnWithoutReposting(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
 	require.NoError(t, err)
@@ -438,18 +430,13 @@ func TestEventDrivenScheduler_AgentWorkDone_PostsReport(t *testing.T) {
 	// Turn count should have incremented
 	assert.Equal(t, initialTurns+1, sched.TurnCount())
 
-	// Message should have been posted to the room
+	// The work cycle already posted the report; the room scheduler must not
+	// post it a second time.
 	msgs, err := chatMgr.GetMessages(ctx, room.ID, 10)
 	require.NoError(t, err)
-
-	found := false
 	for _, m := range msgs {
-		if m.SenderID == ag1.ID && m.Content == "I completed the API endpoints" {
-			found = true
-			break
-		}
+		assert.NotEqual(t, "I completed the API endpoints", m.Content, "the report must not be posted twice")
 	}
-	assert.True(t, found, "work report should be posted as a room message")
 }
 
 func TestEventDrivenScheduler_AgentWorkDone_IgnoresOtherRoom(t *testing.T) {
@@ -504,9 +491,9 @@ func TestEventDrivenScheduler_AgentWorkDone_IgnoresEmptyReport(t *testing.T) {
 
 // --- onPhaseChanged ---
 
-func TestEventDrivenScheduler_PhaseChanged_ToExecution_TriggersAgents(t *testing.T) {
+func TestEventDrivenScheduler_PhaseChanged_ToExecution_DoesNotRunTasks(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
 	require.NoError(t, err)
@@ -514,16 +501,9 @@ func TestEventDrivenScheduler_PhaseChanged_ToExecution_TriggersAgents(t *testing
 	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "Working...")
 	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
 
-	// Create and assign a task in the room
-	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, "")
+	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, room.ID)
 	require.NoError(t, err)
-	taskRepo := repository.NewTaskRepo(db.DB)
-	require.NoError(t, taskRepo.UpdateRoomID(ctx, task.ID, room.ID))
 	require.NoError(t, taskMgr.AssignTask(ctx, task.ID, ag1.ID))
-
-	// Reset call count after assignment (which may trigger in planning phase)
-	time.Sleep(100 * time.Millisecond)
-	initialCalls := prov1.CallCount()
 
 	cfg := engine.DefaultEventDrivenConfig()
 	cfg.ThinkTimeout = 5 * time.Second
@@ -531,13 +511,11 @@ func TestEventDrivenScheduler_PhaseChanged_ToExecution_TriggersAgents(t *testing
 	sched.Start(ctx)
 	defer sched.Stop()
 
-	// Transition to execution phase (this publishes EventRoomPhaseChanged)
 	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
 
-	time.Sleep(800 * time.Millisecond)
-
-	// Agent should have been triggered to work on their assigned task
-	assert.Greater(t, prov1.CallCount(), initialCalls, "agents with tasks should be triggered when entering execution phase")
+	time.Sleep(300 * time.Millisecond)
+	assert.Equal(t, 0, prov1.CallCount(),
+		"assigned tasks already run in the background on assignment; the phase change must not rerun them")
 }
 
 func TestEventDrivenScheduler_PhaseChanged_ToPlanning_NoTrigger(t *testing.T) {
@@ -567,11 +545,11 @@ func TestEventDrivenScheduler_PhaseChanged_ToPlanning_NoTrigger(t *testing.T) {
 	assert.Equal(t, initialCalls, prov1.CallCount(), "switching to planning should not auto-trigger agents")
 }
 
-// --- onDependencyResolved ---
+// --- dependency resolution is left to the WorkCycleScheduler ---
 
-func TestEventDrivenScheduler_DependencyResolved(t *testing.T) {
+func TestEventDrivenScheduler_DependencyResolved_LeftToWorkCycle(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
 	require.NoError(t, err)
@@ -579,11 +557,8 @@ func TestEventDrivenScheduler_DependencyResolved(t *testing.T) {
 	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "Dependency resolved, starting!")
 	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
 
-	// Create and assign a task
-	task, err := taskMgr.CreateTask(ctx, "Build Frontend", "React UI", "human", 2, "")
+	task, err := taskMgr.CreateTask(ctx, "Build Frontend", "React UI", "human", 2, room.ID)
 	require.NoError(t, err)
-	taskRepo := repository.NewTaskRepo(db.DB)
-	require.NoError(t, taskRepo.UpdateRoomID(ctx, task.ID, room.ID))
 	require.NoError(t, taskMgr.AssignTask(ctx, task.ID, ag1.ID))
 
 	cfg := engine.DefaultEventDrivenConfig()
@@ -592,17 +567,14 @@ func TestEventDrivenScheduler_DependencyResolved(t *testing.T) {
 	sched.Start(ctx)
 	defer sched.Stop()
 
-	initialCalls := prov1.CallCount()
-
-	// Simulate dependency resolved event
 	eventBus.Publish(engine.Event{
 		Type:   engine.EventTaskDepResolved,
 		RoomID: room.ID,
 		Data:   map[string]string{"task_id": task.ID, "agent_id": ag1.ID},
 	})
 
-	time.Sleep(500 * time.Millisecond)
-	assert.Greater(t, prov1.CallCount(), initialCalls, "agent should be triggered when dependency is resolved")
+	time.Sleep(300 * time.Millisecond)
+	assert.Equal(t, 0, prov1.CallCount(), "the room scheduler does not execute resolved parents")
 }
 
 func TestEventDrivenScheduler_DependencyResolved_IgnoresOtherRoom(t *testing.T) {

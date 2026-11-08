@@ -76,14 +76,15 @@ func scSetupWorkEngine(t *testing.T, reply string) *scWorkEnv {
 	return &scWorkEnv{eng: eng, roomID: room.ID, agentID: ag.ID, prov: prov}
 }
 
-// The poll loop auto-assigns a created task, executes the work cycle and
-// completes the task.
+// The poll loop auto-assigns a created task (AutoAssign opt-in), executes the
+// work cycle and completes the task.
 func TestScWorkCycle_PollAutoAssignCompletesTask(t *testing.T) {
 	env := scSetupWorkEngine(t, "sc work report")
 	ctx := context.Background()
 
 	cfg := engine.DefaultWorkCycleConfig()
 	cfg.PollInterval = 50 * time.Millisecond
+	cfg.AutoAssign = true
 	wcs := engine.NewWorkCycleScheduler(env.eng, cfg)
 	wcs.Start(ctx)
 	defer wcs.Stop()
@@ -93,8 +94,8 @@ func TestScWorkCycle_PollAutoAssignCompletesTask(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		loaded, err := env.eng.TaskManager.GetTask(ctx, task.ID)
-		return err == nil && loaded.Status == repository.TaskStatusCompleted
-	}, 10*time.Second, 100*time.Millisecond, "auto-assigned task should complete")
+		return err == nil && loaded.Status == repository.TaskStatusInReview
+	}, 10*time.Second, 100*time.Millisecond, "auto-assigned task finishes and awaits review")
 
 	msgs, err := env.eng.ChatRoomManager.GetMessages(ctx, env.roomID, 20)
 	require.NoError(t, err)
@@ -107,8 +108,8 @@ func TestScWorkCycle_PollAutoAssignCompletesTask(t *testing.T) {
 	}
 }
 
-// Completing a task decrements the active count and hands the next created
-// task to the freed agent (tryAssignNextTask path).
+// Completing a task frees the agent's slot and hands the next created task to
+// it (tryAssignNextTask path, AutoAssign opt-in).
 func TestScWorkCycle_CompletionAssignsNextTask(t *testing.T) {
 	env := scSetupWorkEngine(t, "sc chained report")
 	ctx := context.Background()
@@ -116,6 +117,7 @@ func TestScWorkCycle_CompletionAssignsNextTask(t *testing.T) {
 	cfg := engine.DefaultWorkCycleConfig()
 	cfg.PollInterval = 50 * time.Millisecond
 	cfg.MaxConcurrentPerAgent = 1
+	cfg.AutoAssign = true
 	wcs := engine.NewWorkCycleScheduler(env.eng, cfg)
 	wcs.Start(ctx)
 	defer wcs.Stop()
@@ -129,12 +131,12 @@ func TestScWorkCycle_CompletionAssignsNextTask(t *testing.T) {
 		ok := true
 		for _, id := range []string{task1.ID, task2.ID} {
 			loaded, err := env.eng.TaskManager.GetTask(ctx, id)
-			if err != nil || loaded.Status != repository.TaskStatusCompleted {
+			if err != nil || loaded.Status != repository.TaskStatusInReview {
 				ok = false
 			}
 		}
 		return ok
-	}, 15*time.Second, 100*time.Millisecond, "both tasks should complete sequentially")
+	}, 15*time.Second, 100*time.Millisecond, "both tasks should finish sequentially and await review")
 
 	assert.Equal(t, 0, wcs.ActiveCount(env.agentID), "active count should drain back to zero")
 }
@@ -170,7 +172,7 @@ func TestScWorkCycle_PollSkipsWorkingAgent(t *testing.T) {
 	rt.SetStatus(agent.StatusIdle)
 	require.Eventually(t, func() bool {
 		loaded, err := env.eng.TaskManager.GetTask(ctx, task.ID)
-		return err == nil && loaded.Status == repository.TaskStatusCompleted
+		return err == nil && loaded.Status == repository.TaskStatusInReview
 	}, 10*time.Second, 100*time.Millisecond, "idle agent should pick up the assigned task")
 }
 

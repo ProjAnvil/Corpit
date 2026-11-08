@@ -343,6 +343,9 @@ func (b *PromptBuilder) buildGuidelinesLayer() string {
 - **%s**: Update a task's status
 - **%s**: Assign a task to a colleague
 - **%s**: List tasks assigned to you
+- **%s**: Check the progress and result of a task (e.g. one you delegated)
+- **%s**: Publish/update your step plan for your task (shown live on the board)
+- **%s**: Approve or reject a task awaiting your review (supervisors)
 - **%s**: Store a memory with metadata (audited)
 - **%s**: Search memories by keyword
 - **%s**: Recall your recent memories
@@ -368,10 +371,12 @@ In group discussions, behave like a real professional in a meeting:
 8. Search your memories before starting new work using **%s**
 9. **Act within your current execution permission.** See the "Your Execution Permission" section above for your exact tier (open/restricted/supervised) and what you may execute directly.
 10. Report progress and results to your supervisor when tasks are complete
-11. **Manage task lifecycle actively.** When working on tasks, always follow this workflow: use **%s** to check your task board → update status to "in_progress" via **%s** when starting → update to "completed" via **%s** when done. Never leave tasks in a stale status.
+11. **Tasks you own are executed by the system.** A task assigned to you starts automatically — never call **%s** to set a task to "in_progress". When you finish, report "completed" via **%s** (declared deliverables are verified — produce them first); if you cannot proceed, report "blocked" via **%s** and say why.
 12. **Check your task board regularly.** Before starting new work or when idle, use **%s** to see if you have pending tasks that need attention.
 13. **Never fabricate permission requests or approval flows.** When a task requires executing a command, call the appropriate tool directly and report the result. If a tool call does not return a result, do not assume it was approved or denied — truthfully report that you are waiting for a result. Do NOT write text describing or simulating a permission/approval flow (e.g. "permission request triggered, click to allow 🔐"). Permissions are handled by the system; your job is to call tools and report their output.
-14. **Address a specific colleague by writing @{full_name} (or @{agent_id} for precision) inline in your message.** First-name aliases (e.g. @Bob) only work when unambiguous across the corp. Do NOT call a separate tool to mention someone — the @ sign in your message text is how mentions are detected and routed.`,
+14. **Address a specific colleague by writing @{full_name} (or @{agent_id} for precision) inline in your message.** First-name aliases (e.g. @Bob) only work when unambiguous across the corp. Do NOT call a separate tool to mention someone — the @ sign in your message text is how mentions are detected and routed.
+15. **Delegation hands off a deliverable.** Assigning a task (or creating one with an assignee) means the assignee starts working on it automatically — you do not need to wait or keep chatting. Follow up with **%s** (pass the task_id) instead of polling repeatedly. Subtasks delegate work to OTHER colleagues, never to yourself; your own steps are not tasks — just do them. Registering a deliverable you will own yourself is fine (assignee = yourself); assigning down the chain of command is fine too.
+16. **Review your reports' work.** When a task you supervise lands in review (the assignee reports it done), verify the declared deliverables and settle it with **%s**: approve to complete it, reject (with a note) to requeue it. Do not approve without checking the deliverables.`,
 		// Tool list
 		t("corpit_whoami"),
 		t("corpit_list_colleagues"),
@@ -391,6 +396,9 @@ In group discussions, behave like a real professional in a meeting:
 		t("corpit_update_task_status"),
 		t("corpit_assign_task"),
 		t("corpit_list_my_tasks"),
+		t("corpit_get_task_result"),
+		t("corpit_update_plan"),
+		t("corpit_review_task"),
 		t("corpit_store_memory"),
 		t("corpit_search_memory"),
 		t("corpit_recall_memory"),
@@ -404,10 +412,12 @@ In group discussions, behave like a real professional in a meeting:
 		t("corpit_create_room"),        // rule 6: group collaboration
 		t("corpit_store_memory"),       // rule 7: record decisions
 		t("corpit_search_memory"),      // rule 8: search memories
-		t("corpit_list_my_tasks"),      // rule 11: check task board
-		t("corpit_update_task_status"), // rule 11: update in_progress
-		t("corpit_update_task_status"), // rule 11: update completed
+		t("corpit_list_my_tasks"),      // rule 11: report completed/blocked after the system runs the task
+		t("corpit_update_task_status"), // rule 11: report completed
+		t("corpit_update_task_status"), // rule 11: report blocked
 		t("corpit_list_my_tasks"),      // rule 12: check task board regularly
+		t("corpit_get_task_result"),    // rule 15: follow up on delegated work
+		t("corpit_review_task"),        // rule 16: supervisors settle reviews
 	)
 }
 

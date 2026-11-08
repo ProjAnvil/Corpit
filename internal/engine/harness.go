@@ -27,13 +27,24 @@ const (
 	auditActionToolLanding = "tool.landing"
 )
 
-// taskArtifactGate is the work-cycle completion gate: it re-reads the task
-// (the scheduler works off a poll snapshot that may not carry
-// expected_artifacts), resolves the assignee's scope, and returns the
-// missing deliverables. Infrastructure failures (task read, scope
-// resolution) fail open but leave an audit trace — same principle as the
-// Stop-hook validator: a broken gate must be visible, not silent.
-func (e *Engine) taskArtifactGate(ctx context.Context, agentID, taskID string) []string {
+// Stages of the task completion gate, recorded on its audit rows.
+const (
+	// artifactGateStageWorkCycle gates the work cycle settling a task the
+	// agent left in progress.
+	artifactGateStageWorkCycle = "work_cycle"
+	// artifactGateStageTool gates an agent's own completion claim made
+	// through the task-status tool.
+	artifactGateStageTool = "tool"
+)
+
+// taskArtifactGate is the task completion gate: it re-reads the task (the
+// scheduler works off a poll snapshot that may not carry
+// expected_artifacts), resolves the agent's scope, and returns the missing
+// deliverables; stage names the caller on the audit row. Infrastructure
+// failures (task read, scope resolution) fail open but leave an audit trace —
+// same principle as the Stop-hook validator: a broken gate must be visible,
+// not silent.
+func (e *Engine) taskArtifactGate(ctx context.Context, agentID, taskID, stage string) []string {
 	if e.TaskManager == nil || e.TaskManager.taskRepo == nil {
 		return nil
 	}
@@ -57,10 +68,27 @@ func (e *Engine) taskArtifactGate(ctx context.Context, agentID, taskID string) [
 			"title":   fresh.Title,
 			"missing": missing,
 			"scope":   scopeDir,
-			"stage":   "work_cycle",
+			"stage":   stage,
 		})
 	}
 	return missing
+}
+
+// MissingTaskDeliverables gates a completion claim made through the
+// task-status tool: it returns the task's declared deliverables missing from
+// the assignee's working scope (the claimer's, for an unassigned task). An
+// empty result accepts the claim. It is the langchain-era replacement for the
+// Stop-hook validator — without it a self-reported completion would bypass
+// expected_artifacts entirely.
+func (e *Engine) MissingTaskDeliverables(ctx context.Context, claimerID, taskID string) []string {
+	if e.TaskManager == nil {
+		return nil
+	}
+	scopeAgent := claimerID
+	if task, err := e.TaskManager.GetTask(ctx, taskID); err == nil && task.AssignedTo != "" {
+		scopeAgent = task.AssignedTo
+	}
+	return e.taskArtifactGate(ctx, scopeAgent, taskID, artifactGateStageTool)
 }
 
 // auditGateFailure records why the artifact gate could not run.

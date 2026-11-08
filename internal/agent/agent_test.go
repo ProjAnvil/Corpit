@@ -255,7 +255,7 @@ func TestWorkOnTask_Success(t *testing.T) {
 	profile := makeTestProfile()
 	rt := agent.NewRuntime(profile, prov, nil)
 
-	report, err := rt.WorkOnTask(context.Background(), "task-001", "Build REST API", "Implement GET /users endpoint")
+	report, err := rt.WorkOnTask(context.Background(), "task-001", "Build REST API", "Implement GET /users endpoint", "")
 	assert.NoError(t, err)
 	assert.Equal(t, "I completed the implementation of the REST endpoint.", report)
 
@@ -280,7 +280,7 @@ func TestWorkOnTask_StatusTransitions(t *testing.T) {
 
 	assert.Equal(t, agent.StatusIdle, rt.GetStatus())
 
-	report, err := rt.WorkOnTask(context.Background(), "task-002", "Task", "Description")
+	report, err := rt.WorkOnTask(context.Background(), "task-002", "Task", "Description", "")
 	assert.NoError(t, err)
 	assert.NotEmpty(t, report)
 
@@ -296,7 +296,7 @@ func TestWorkOnTask_ProviderError(t *testing.T) {
 	profile := makeTestProfile()
 	rt := agent.NewRuntime(profile, prov, nil)
 
-	report, err := rt.WorkOnTask(context.Background(), "task-003", "Build API", "REST endpoints")
+	report, err := rt.WorkOnTask(context.Background(), "task-003", "Build API", "REST endpoints", "")
 	assert.Error(t, err)
 	assert.Empty(t, report)
 
@@ -317,7 +317,7 @@ func TestWorkOnTask_EmptyResponse(t *testing.T) {
 	profile := makeTestProfile()
 	rt := agent.NewRuntime(profile, prov, nil)
 
-	report, err := rt.WorkOnTask(context.Background(), "task-004", "Task", "Description")
+	report, err := rt.WorkOnTask(context.Background(), "task-004", "Task", "Description", "")
 	assert.NoError(t, err)
 	assert.Empty(t, report)
 	assert.Equal(t, agent.StatusReporting, rt.GetStatus())

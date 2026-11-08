@@ -12,6 +12,9 @@ import (
 // TaskManager manages task lifecycle: create, assign, decompose, report.
 type TaskManager struct {
 	taskRepo     *repository.TaskRepo
+	runRepo      *repository.TaskRunRepo
+	stepRepo     *repository.TaskStepRepo
+	agentRepo    *repository.AgentRepo
 	artifactRepo *repository.ArtifactRepo
 	chatMgr      *ChatRoomManager
 	eventBus     *EventBus
@@ -29,6 +32,8 @@ func NewTaskManager(
 ) *TaskManager {
 	return &TaskManager{
 		taskRepo:     taskRepo,
+		runRepo:      taskRepo.Runs(),
+		stepRepo:     taskRepo.Steps(),
 		artifactRepo: artifactRepo,
 		chatMgr:      chatMgr,
 		eventBus:     eventBus,
@@ -80,11 +85,60 @@ func (tm *TaskManager) CreateTaskWithArtifacts(ctx context.Context, title, descr
 	return task, nil
 }
 
-// CreateSubtask creates a child task under the given parent.
+// CreateTaskWithAssignee creates a task and hands it to assignee in one
+// step. The task.created event is published only after the assignment, so
+// subscribers (the TaskOrchestrator) see the task with its assignee and do
+// not start decomposing a registered deliverable.
+func (tm *TaskManager) CreateTaskWithAssignee(ctx context.Context, title, description, createdBy string, priority int, roomID string, expectedArtifacts []string, assignee string) (*repository.Task, error) {
+	if priority == 0 {
+		priority = 3
+	}
+	task := &repository.Task{
+		CorpID:            tm.corpID,
+		Title:             title,
+		Description:       description,
+		CreatedBy:         createdBy,
+		Status:            repository.TaskStatusCreated,
+		Priority:          priority,
+		RoomID:            roomID,
+		ExpectedArtifacts: expectedArtifacts,
+	}
+	if err := tm.taskRepo.Create(ctx, task); err != nil {
+		return nil, fmt.Errorf("create task: %w", err)
+	}
+	if assignee != "" {
+		if err := tm.AssignTask(ctx, task.ID, assignee); err != nil {
+			return nil, fmt.Errorf("assign task: %w", err)
+		}
+	}
+	fresh, err := tm.taskRepo.GetByID(ctx, task.ID)
+	if err != nil {
+		return nil, fmt.Errorf("re-read task: %w", err)
+	}
+	tm.logger.Info("task created", "id", fresh.ID, "title", title, "by", createdBy, "room", roomID,
+		"assignee", assignee, "expected_artifacts", len(expectedArtifacts))
+	tm.eventBus.Publish(Event{
+		Type:   EventTaskCreated,
+		CorpID: tm.corpID,
+		Data:   fresh,
+	})
+	return fresh, nil
+}
+
+// CreateSubtask creates a child task under the given parent. A parent holds
+// at most one open subtask per title — a duplicate (typically from a repeated
+// decomposition prompt) is rejected instead of silently doubled.
 func (tm *TaskManager) CreateSubtask(ctx context.Context, parentID, title, description, createdBy string, priority int) (*repository.Task, error) {
 	parent, err := tm.taskRepo.GetByID(ctx, parentID)
 	if err != nil {
 		return nil, fmt.Errorf("get parent task: %w", err)
+	}
+	dup, err := tm.taskRepo.ExistsOpenSubtaskTitle(ctx, parentID, title)
+	if err != nil {
+		return nil, fmt.Errorf("check duplicate subtask: %w", err)
+	}
+	if dup {
+		return nil, fmt.Errorf("subtask %q already exists under this task (open); do not create it again", title)
 	}
 
 	if priority == 0 {
@@ -267,9 +321,15 @@ func (tm *TaskManager) GetTask(ctx context.Context, taskID string) (*repository.
 	return tm.taskRepo.GetByID(ctx, taskID)
 }
 
-// ListTasks returns tasks for the corp with optional status filter.
+// ListTasks returns active (non-archived) tasks for the corp with optional
+// status filter.
 func (tm *TaskManager) ListTasks(ctx context.Context, status *repository.TaskStatus) ([]*repository.Task, error) {
-	return tm.taskRepo.ListByCorpID(ctx, tm.corpID, status)
+	return tm.taskRepo.ListByCorpID(ctx, tm.corpID, status, false)
+}
+
+// ListArchivedTasks returns the human owner's archived view (archived only).
+func (tm *TaskManager) ListArchivedTasks(ctx context.Context, status *repository.TaskStatus) ([]*repository.Task, error) {
+	return tm.taskRepo.ListByCorpID(ctx, tm.corpID, status, true)
 }
 
 // ListTasksByAssignee returns active tasks for a given agent.
@@ -280,6 +340,12 @@ func (tm *TaskManager) ListTasksByAssignee(ctx context.Context, agentID string) 
 // ListSubtasks returns direct children of a task.
 func (tm *TaskManager) ListSubtasks(ctx context.Context, taskID string) ([]*repository.Task, error) {
 	return tm.taskRepo.ListSubtasks(ctx, taskID)
+}
+
+// SubtasksCompleted reports whether every subtask of a task is completed
+// (true when it has none) — the same rule that gates completing the task.
+func (tm *TaskManager) SubtasksCompleted(ctx context.Context, taskID string) (bool, error) {
+	return tm.taskRepo.AllSubtasksCompleted(ctx, taskID)
 }
 
 // CreateArtifact attaches a work product to a task.

@@ -77,12 +77,23 @@ func TestTaskRepo_ListByCorpID(t *testing.T) {
 		}))
 	}
 
-	tasks, err := taskRepo.ListByCorpID(ctx, corp.ID, nil)
+	tasks, err := taskRepo.ListByCorpID(ctx, corp.ID, nil, false)
 	require.NoError(t, err)
 	assert.Len(t, tasks, 3)
 
+	// Archiving moves a task out of the active list and into the archived one.
+	require.NoError(t, taskRepo.UpdateArchived(ctx, tasks[0].ID, true))
+	active, err := taskRepo.ListByCorpID(ctx, corp.ID, nil, false)
+	require.NoError(t, err)
+	assert.Len(t, active, 2)
+	archived, err := taskRepo.ListByCorpID(ctx, corp.ID, nil, true)
+	require.NoError(t, err)
+	require.Len(t, archived, 1)
+	assert.NotNil(t, archived[0].ArchivedAt)
+	assert.Equal(t, tasks[0].ID, archived[0].ID)
+
 	status := repository.TaskStatusAssigned
-	tasks, err = taskRepo.ListByCorpID(ctx, corp.ID, &status)
+	tasks, err = taskRepo.ListByCorpID(ctx, corp.ID, &status, false)
 	require.NoError(t, err)
 	assert.Len(t, tasks, 0)
 }
@@ -96,6 +107,8 @@ func TestTaskRepo_StatusTransitions(t *testing.T) {
 		{repository.TaskStatusCreated, repository.TaskStatusAssigned, true},
 		{repository.TaskStatusCreated, repository.TaskStatusCompleted, false},
 		{repository.TaskStatusAssigned, repository.TaskStatusInProgress, true},
+		{repository.TaskStatusAssigned, repository.TaskStatusCompleted, true},
+		{repository.TaskStatusAssigned, repository.TaskStatusInReview, true},
 		{repository.TaskStatusInProgress, repository.TaskStatusCompleted, true},
 		{repository.TaskStatusInProgress, repository.TaskStatusBlocked, true},
 	}

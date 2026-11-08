@@ -39,6 +39,9 @@ var migrations = []Migration{
 	{Version: 23, SQL: ddlGlobalV6},                  // DSN_47: strip retired model key from provider_configs.config
 	{Version: 24, SQL: ddlCorpV20b},                  // DSN_47: scheduler_configs.skill_scan_source (persisted skill scan dir)
 	{Version: 25, SQL: ddlGlobalV7},                  // corp templates: corps.template_id
+	{Version: 26, SQL: ddlCorpV21},                   // task_runs: background work-cycle attempts
+	{Version: 27, SQL: ddlCorpV22},                   // task_steps: assignee's published plan
+	{Version: 28, SQL: ddlCorpV23},                   // P1b: step results + task archiving
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -73,6 +76,9 @@ var corpMigrations = []Migration{
 	{Version: 19, SQL: ddlCorpV18},                   // decision_records engine audit columns (DSN_44)
 	{Version: 20, SQL: ddlCorpV19},                   // DSN_45: retire claude_sdk / claude / claude-api
 	{Version: 21, SQL: ddlCorpV20b},                  // DSN_47: scheduler_configs.skill_scan_source (persisted skill scan dir)
+	{Version: 22, SQL: ddlCorpV21},                   // task_runs: background work-cycle attempts
+	{Version: 23, SQL: ddlCorpV22},                   // task_steps: assignee's published plan
+	{Version: 24, SQL: ddlCorpV23},                   // P1b: step results + task archiving
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -978,6 +984,57 @@ UPDATE agents SET provider = 'langchain' WHERE provider IN ('claude', 'claude-ap
 // no scheduler_configs table and needs no migration.
 const ddlCorpV20b = `
 ALTER TABLE scheduler_configs ADD COLUMN skill_scan_source TEXT NOT NULL DEFAULT '';
+`
+
+// ddlCorpV21 adds task_runs — one row per background work cycle on a task.
+// A run is written as 'running' when the cycle claims the task and closed as
+// succeeded / failed / interrupted when it ends, carrying the agent's report
+// or the error. It is the durable record pollers read (GET /tasks/:id, the
+// corpit_get_task_result tool) and the anchor of crash recovery: a fresh
+// process has no live cycles, so every 'running' row it finds is an orphan.
+// The partial unique index allows at most one running attempt per task — the
+// claim that keeps two cycles from working the same task.
+// Registered as corp V22 and single-DB V26; the global DB has no tasks table.
+const ddlCorpV21 = `
+CREATE TABLE IF NOT EXISTS task_runs (
+    id          TEXT PRIMARY KEY,
+    task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    agent_id    TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','succeeded','failed','interrupted')),
+    report      TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT '',
+    started_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_task_runs_task ON task_runs(task_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_runs_one_running ON task_runs(task_id) WHERE status = 'running';
+`
+
+// ddlCorpV22 adds task_steps — the assignee's published plan for a task.
+// Rows are written by the corpit_update_plan tool call itself (the call is
+// the persistence; there is no separate sync step) and replaced wholesale on
+// each call. Registered as corp V23 and single-DB V27.
+const ddlCorpV22 = `
+CREATE TABLE IF NOT EXISTS task_steps (
+    id         TEXT PRIMARY KEY,
+    task_id    TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    run_id     TEXT NOT NULL DEFAULT '',
+    idx        INTEGER NOT NULL,
+    title      TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','in_progress','done')),
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_task_steps_task ON task_steps(task_id);
+`
+
+// ddlCorpV23 (P1b) adds task_steps.result — the outcome text of a done step,
+// injected into the work prompt when a task resumes — and tasks.archived_at —
+// the human-only soft archive (NULL = active; archived tasks leave the board
+// but keep steps, runs and audit). Registered as corp V24 and single-DB V28.
+const ddlCorpV23 = `
+ALTER TABLE task_steps ADD COLUMN result TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN archived_at DATETIME;
 `
 
 // ddlGlobalV7 records which corp template a company was seeded from.

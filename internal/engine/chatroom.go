@@ -293,6 +293,11 @@ func (m *ChatRoomManager) ListMembers(ctx context.Context, roomID string) ([]*re
 	return m.roomRepo.ListMembers(ctx, roomID)
 }
 
+// IsMember reports whether the agent is an active member of the room.
+func (m *ChatRoomManager) IsMember(ctx context.Context, roomID, agentID string) (bool, error) {
+	return m.roomRepo.IsMember(ctx, roomID, agentID)
+}
+
 // ListRoomsByAgent returns rooms that an agent is a member of.
 func (m *ChatRoomManager) ListRoomsByAgent(ctx context.Context, agentID string) ([]*repository.ChatRoom, error) {
 	return m.roomRepo.ListRoomsByAgent(ctx, agentID)

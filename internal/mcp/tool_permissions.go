@@ -34,6 +34,9 @@ var toolPermissionMap = map[string]toolPermission{
 	"corpit_update_task_status": {Resource: engine.ResourceTask, Action: engine.ActionUpdate},
 	"corpit_assign_task":        {Resource: engine.ResourceTask, Action: engine.ActionAssign},
 	"corpit_list_my_tasks":      {Resource: engine.ResourceTask, Action: engine.ActionRead},
+	"corpit_get_task_result":    {Resource: engine.ResourceTask, Action: engine.ActionRead},
+	"corpit_update_plan":        {Resource: engine.ResourceTask, Action: engine.ActionUpdate},
+	"corpit_review_task":        {Resource: engine.ResourceTask, Action: engine.ActionUpdate},
 
 	// Memory tools
 	"corpit_store_memory":  {Resource: engine.ResourceMemory, Action: engine.ActionCreate},

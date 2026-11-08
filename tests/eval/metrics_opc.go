@@ -3,6 +3,7 @@
 package eval
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -357,4 +358,72 @@ func formatTaskEvents(trace *EvalTrace) string {
 		parts = append(parts, p)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// stepsPersistedMetric asserts a task's published plan exists on the board
+// with the expected number of steps — the sync guarantee: the tool call
+// itself persisted the plan.
+type stepsPersistedMetric struct {
+	env    *EvalEnv
+	taskID string
+	want   int
+}
+
+func StepsPersistedMetric(env *EvalEnv, taskID string, want int) Metric {
+	return &stepsPersistedMetric{env: env, taskID: taskID, want: want}
+}
+
+func (m *stepsPersistedMetric) Name() string {
+	return fmt.Sprintf("steps_persisted:%s:%d", shortTaskID(m.taskID), m.want)
+}
+
+func (m *stepsPersistedMetric) Evaluate(_ *EvalTrace) MetricResult {
+	steps, err := m.env.Engine.TaskManager.ListSteps(context.Background(), m.taskID)
+	if err != nil {
+		return MetricResult{Passed: false, Reason: fmt.Sprintf("list steps: %v", err)}
+	}
+	if len(steps) != m.want {
+		return MetricResult{Passed: false, Reason: fmt.Sprintf("task has %d steps, want %d", len(steps), m.want)}
+	}
+	return MetricResult{Passed: true, Score: 1}
+}
+
+// StepsProgressMetric asserts specific step statuses by index in a task's
+// published plan.
+type stepsProgressMetric struct {
+	env    *EvalEnv
+	taskID string
+	want   map[int]string
+}
+
+func StepsProgressMetric(env *EvalEnv, taskID string, want map[int]string) Metric {
+	return &stepsProgressMetric{env: env, taskID: taskID, want: want}
+}
+
+func (m *stepsProgressMetric) Name() string {
+	return fmt.Sprintf("steps_progress:%s:%v", shortTaskID(m.taskID), m.want)
+}
+
+func (m *stepsProgressMetric) Evaluate(_ *EvalTrace) MetricResult {
+	steps, err := m.env.Engine.TaskManager.ListSteps(context.Background(), m.taskID)
+	if err != nil {
+		return MetricResult{Passed: false, Reason: fmt.Sprintf("list steps: %v", err)}
+	}
+	for idx, status := range m.want {
+		if len(steps) <= idx {
+			return MetricResult{Passed: false, Reason: fmt.Sprintf("task has %d steps, need index %d", len(steps), idx)}
+		}
+		if string(steps[idx].Status) != status {
+			return MetricResult{Passed: false, Reason: fmt.Sprintf("step %d (%s) = %s, want %s", idx, steps[idx].Title, steps[idx].Status, status)}
+		}
+	}
+	return MetricResult{Passed: true, Score: 1}
+}
+
+// shortTaskID trims a task ID for metric names.
+func shortTaskID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }

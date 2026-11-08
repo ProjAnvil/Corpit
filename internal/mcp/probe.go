@@ -79,9 +79,10 @@ func probeStdio(ctx context.Context, command string, args []string, env map[stri
 		_, _ = cmd.Process.Wait()
 	}()
 
-	if _, err := stdin.Write([]byte(probeRequest + "\n")); err != nil {
-		return ProbeResult{OK: false, Message: fmt.Sprintf("写入请求失败：%v", err)}
-	}
+	// A one-shot server may answer and exit before reading stdin, turning
+	// the write into EPIPE while its reply is already on stdout — so the
+	// response decides, and the write error surfaces only without one.
+	_, writeErr := stdin.Write([]byte(probeRequest + "\n"))
 
 	type initResult struct {
 		Result struct {
@@ -118,6 +119,9 @@ func probeStdio(ctx context.Context, command string, args []string, env map[stri
 	case <-ctx.Done():
 		return ProbeResult{OK: false, Message: "连接超时（5s）"}
 	case err := <-errCh:
+		if writeErr != nil {
+			return ProbeResult{OK: false, Message: fmt.Sprintf("写入请求失败：%v", writeErr)}
+		}
 		return ProbeResult{OK: false, Message: fmt.Sprintf("服务未返回 initialize 响应：%v", err)}
 	case line := <-lineCh:
 		var resp initResult

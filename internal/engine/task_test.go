@@ -25,6 +25,7 @@ func setupTaskTest(t *testing.T) (*storage.DB, *repository.Corp, *engine.TaskMan
 		corp.ID,
 	)
 	taskMgr := engine.NewTaskManager(taskRepo, artifactRepo, chatMgr, eventBus, corp.ID)
+	taskMgr.SetAgentRepo(repository.NewAgentRepo(db.DB))
 
 	// Create a default room that tests can bind tasks to. The room-model
 	// refactor requires every task to carry a room_id; callers that don't

@@ -159,14 +159,23 @@ func TestMcToolUpdateTaskStatus(t *testing.T) {
 		roomID := mcSetupRoom(t, env, "upd-room", "CEO")
 		task, err := env.eng.TaskManager.CreateTask(context.Background(), "to-update", "", env.agents["CEO"].ID, 3, roomID)
 		require.NoError(t, err)
-		// created → assigned → in_progress is the valid state machine path.
 		require.NoError(t, env.eng.TaskManager.AssignTask(context.Background(), task.ID, env.agents["IC1"].ID))
+		// The system starts work; the agent reports the outcome.
+		require.NoError(t, env.eng.TaskManager.UpdateTaskStatusBy(context.Background(), task.ID, "in_progress", "system"))
 
 		res, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_update_task_status",
-			map[string]any{"task_id": task.ID, "status": "in_progress"})
+			map[string]any{"task_id": task.ID, "status": "blocked"})
 		require.NoError(t, err)
 		assert.Equal(t, task.ID, res["task_id"])
-		assert.Equal(t, "in_progress", res["status"])
+		assert.Equal(t, "blocked", res["status"])
+	})
+
+	t.Run("in_progress is system-managed", func(t *testing.T) {
+		env := mcNewEnv(t)
+		_, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_update_task_status",
+			map[string]any{"task_id": "t", "status": "in_progress"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "system-managed")
 	})
 }
 

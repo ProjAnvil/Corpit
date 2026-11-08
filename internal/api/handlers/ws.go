@@ -48,6 +48,12 @@ var sseForwardedEventTypes = []engine.EventType{
 	engine.EventTaskCreated,
 	engine.EventTaskUpdated,
 	engine.EventTaskCompleted,
+	// The task board refreshes on assignment (a requeued task leaves the
+	// blocked column), on every background run state change, and whenever
+	// the assignee republishes the step plan.
+	engine.EventTaskAssigned,
+	engine.EventTaskRunUpdated,
+	engine.EventTaskStepsUpdated,
 	engine.EventPermissionDenied,
 	engine.EventStreamDelta,
 	engine.EventStreamEnd,

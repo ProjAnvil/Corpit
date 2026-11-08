@@ -105,7 +105,8 @@ func TestExecuteWorkCycle_ArtifactsPresent_Completes(t *testing.T) {
 
 	got, err := eng.TaskManager.GetTask(ctx, task.ID)
 	require.NoError(t, err)
-	assert.Equal(t, repository.TaskStatusCompleted, got.Status)
+	assert.Equal(t, repository.TaskStatusInReview, got.Status,
+		"deliverables check out, but the claim awaits review by the chain of command")
 }
 
 // ResolveAgentScopeDir resolves an agent's working directory the same way

@@ -77,6 +77,16 @@ func setupScriptedEnv(t *testing.T, source *ScriptSource) *EvalEnv {
 	if env.Engine.TaskOrchestrator != nil {
 		env.Engine.TaskOrchestrator.Stop()
 	}
+	// Stop background task execution for the same reason: the cases drive
+	// task work through chat turns, but the WorkCycleScheduler starts every
+	// assigned task immediately — its work prompt (which carries the task
+	// title) would consume the Once rules meant for the chat turn, and its
+	// completion pass would settle tasks the cases expect to stay
+	// in_progress. Background execution is covered by the engine's own
+	// deterministic work-cycle tests; the real-LLM suite keeps it running.
+	if env.Engine.WorkCycleScheduler != nil {
+		env.Engine.WorkCycleScheduler.Stop()
+	}
 
 	return env
 }

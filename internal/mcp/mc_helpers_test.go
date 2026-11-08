@@ -91,6 +91,7 @@ func mcNewEnv(t *testing.T) *mcTestEnv {
 	eng.TaskManager = engine.NewTaskManager(
 		repository.NewTaskRepo(db.DB), repository.NewArtifactRepo(db.DB),
 		eng.ChatRoomManager, eng.EventBus, corp.ID)
+	eng.TaskManager.SetAgentRepo(agentRepo)
 	eng.AuditLogger = engine.NewAuditLogger(
 		repository.NewAuditLogRepo(db.DB), corp.ID, eng.EventBus)
 
@@ -176,7 +177,8 @@ var mcAllToolNames = []string{
 	"corpit_whoami", "corpit_list_colleagues", "corpit_get_agent_status",
 	// task
 	"corpit_create_task", "corpit_create_subtask", "corpit_update_task_status",
-	"corpit_assign_task", "corpit_list_my_tasks",
+	"corpit_assign_task", "corpit_list_my_tasks", "corpit_get_task_result",
+	"corpit_update_plan", "corpit_review_task",
 	// memory
 	"corpit_store_memory", "corpit_search_memory", "corpit_recall_memory",
 	// python

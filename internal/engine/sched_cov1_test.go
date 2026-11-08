@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -641,47 +640,6 @@ func TestScEventScheduler_DependencyResolvedUnregisteredAgent(t *testing.T) {
 		assert.NotEqual(t, dbAgent.ID, m.SenderID, "unregistered agent must not post a report")
 	}
 	assert.Equal(t, 0, sched.TurnCount())
-}
-
-// A failing WorkOnTask produces an error report posted back to the room.
-func TestScEventScheduler_WorkFailurePostsErrorReport(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "sc-workfail", "SC WorkFail", "system")
-	require.NoError(t, err)
-	ag, prov := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "unused")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag.ID))
-	prov.SetError(errors.New("sc: work exploded"))
-
-	task, err := taskMgr.CreateTask(ctx, "Broken task", "doomed work", "human", 2, room.ID)
-	require.NoError(t, err)
-
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	require.NoError(t, taskMgr.AssignTask(ctx, task.ID, ag.ID))
-
-	var found atomic.Bool
-	require.Eventually(t, func() bool {
-		msgs, err := chatMgr.GetMessages(ctx, room.ID, 20)
-		if err != nil {
-			return false
-		}
-		for _, m := range msgs {
-			if m.SenderID == ag.ID && strings.Contains(m.Content, "I encountered an error") {
-				found.Store(true)
-			}
-		}
-		return found.Load()
-	}, 5*time.Second, 100*time.Millisecond, "error report should be posted to the room")
-
-	assert.GreaterOrEqual(t, sched.TurnCount(), 1, "work-done turn should be counted")
 }
 
 // The provider-level retry callback surfaces as EventAgentRetry via the

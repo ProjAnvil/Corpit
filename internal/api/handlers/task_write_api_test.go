@@ -41,11 +41,11 @@ func TestUpdateTaskStatusEndpoint_ValidTransitions(t *testing.T) {
 	body := readBody(t, resp)
 	assert.Equal(t, "assigned", body["status"])
 
-	// assigned → in_progress
+	// assigned → in_progress is system-managed: the work cycle sets it.
 	resp = doPost(t, env.app, http.MethodPatch, "/api/v1/tasks/"+task.ID+"/status", `{"status":"in_progress"}`)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "humans assign; they do not claim work by hand")
 
-	// in_progress → completed (no expected artifacts → gate passes)
+	// assigned → completed (no expected artifacts → gate passes)
 	resp = doPost(t, env.app, http.MethodPatch, "/api/v1/tasks/"+task.ID+"/status", `{"status":"completed"}`)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	body = readBody(t, resp)

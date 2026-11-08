@@ -78,6 +78,27 @@ func TestProbeStdioJSONRPCError(t *testing.T) {
 	assert.Contains(t, res.Message, "boom")
 }
 
+func TestProbeStdioReplyBeforeReadingStdin_ReplyWins(t *testing.T) {
+	// The server closes stdin before replying, so the request write may hit
+	// EPIPE; the reply already on stdout must still decide the result.
+	for range 20 {
+		res := ProbeService(t.Context(), "stdio", "sh",
+			[]string{"-c", `exec 0<&-; printf '%s' '{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"boom"}}'`},
+			nil, "", nil)
+		assert.False(t, res.OK)
+		assert.Contains(t, res.Message, "boom")
+	}
+}
+
+func TestProbeStdioWriteFailsWithoutReply_ReportsWriteError(t *testing.T) {
+	// Closed stdin, no reply: the outcome is either the write error or the
+	// missing-response error, depending on which side of the race the write
+	// landed — never a success.
+	res := ProbeService(t.Context(), "stdio", "sh", []string{"-c", "exec 0<&-"}, nil, "", nil)
+	assert.False(t, res.OK)
+	assert.Regexp(t, "写入请求失败|未返回", res.Message)
+}
+
 func TestProbeStdioMissingServerInfo(t *testing.T) {
 	res := ProbeService(context.Background(), "stdio", "printf",
 		[]string{`{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}`}, nil, "", nil)

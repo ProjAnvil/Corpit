@@ -183,9 +183,9 @@ func TestRCScanErrors_Tasks(t *testing.T) {
 	_, err := repo.GetByID(ctx, task.ID)
 	require.Error(t, err)
 	st := repository.TaskStatusCreated
-	_, err = repo.ListByCorpID(ctx, corpID, &st)
+	_, err = repo.ListByCorpID(ctx, corpID, &st, false)
 	require.Error(t, err)
-	_, err = repo.ListByCorpID(ctx, corpID, nil)
+	_, err = repo.ListByCorpID(ctx, corpID, nil, false)
 	require.Error(t, err)
 	_, err = repo.ListByAssignee(ctx, assignee.ID)
 	require.Error(t, err)

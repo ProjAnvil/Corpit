@@ -193,13 +193,17 @@ func (s *EventDrivenScheduler) logCorp(level slog.Level, msg string, args ...any
 
 // Start subscribes to relevant events and begins the scheduler.
 //
+// Assigned tasks are not executed here: the engine-wide WorkCycleScheduler
+// owns background task execution for every room type, so this scheduler only
+// drives the conversation.
+//
 // Concurrency contract (audit C1): Start takes s.mu to write cancel/subs,
 // and closes done inside the lock in Stop — the lock totally orders the two,
 // so either Start's subscriptions are visible to a later Stop's snapshot
 // (clean teardown) or Stop's done-closing is visible to a later Start
 // (no-op). A Start arriving after Stop must not resurrect a scheduler that a
 // concurrent StopRoom already removed from the registry — that would leak
-// six subscriptions and an idle monitor forever (zombie scheduler).
+// its subscriptions and an idle monitor forever (zombie scheduler).
 func (s *EventDrivenScheduler) Start(ctx context.Context) {
 	s.mu.Lock()
 	select {
@@ -213,8 +217,6 @@ func (s *EventDrivenScheduler) Start(ctx context.Context) {
 
 	// Subscribe to events that can trigger agent invocations
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, s.onRoomMessage))
-	s.subs = append(s.subs, s.eventBus.Subscribe(EventTaskAssigned, s.onTaskAssigned))
-	s.subs = append(s.subs, s.eventBus.Subscribe(EventTaskDepResolved, s.onDependencyResolved))
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventAgentWorkDone, s.onAgentWorkDone))
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomPhaseChanged, s.onPhaseChanged))
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventAgentJoinedRoom, s.onAgentJoined))
@@ -301,64 +303,9 @@ func (s *EventDrivenScheduler) onRoomMessage(evt Event) {
 	}
 }
 
-func (s *EventDrivenScheduler) onTaskAssigned(evt Event) {
-	data, ok := evt.Data.(map[string]string)
-	if !ok {
-		return
-	}
-	agentID := data["agent_id"]
-	taskID := data["task_id"]
-	if agentID == "" || taskID == "" {
-		return
-	}
-
-	// Check if this task is associated with our room
-	ctx := context.Background()
-	task, err := s.taskMgr.GetTask(ctx, taskID)
-	if err != nil || task.RoomID != s.roomID {
-		return
-	}
-
-	s.logger.Info("task assigned to agent in room", "agent", agentID, "task", taskID)
-	s.logCorp(slog.LevelInfo, "task_assigned", "agent", agentID, "task", taskID)
-
-	// In execution phase, trigger agent to start working
-	phase, _ := s.chatMgr.GetRoomPhase(ctx, s.roomID)
-	if phase == repository.RoomPhaseExecution {
-		go s.triggerAgentWork(ctx, agentID, task)
-	}
-}
-
-func (s *EventDrivenScheduler) onDependencyResolved(evt Event) {
-	if evt.RoomID != s.roomID {
-		return
-	}
-	data, ok := evt.Data.(map[string]string)
-	if !ok {
-		return
-	}
-	agentID := data["agent_id"]
-	if agentID == "" {
-		return
-	}
-
-	ctx := context.Background()
-	s.logger.Info("dependency resolved, triggering agent", "agent", agentID)
-	s.logCorp(slog.LevelInfo, "dependency_resolved", "agent", agentID)
-
-	// Find the agent's pending task and trigger work
-	tasks, err := s.taskMgr.ListTasksByAssignee(ctx, agentID)
-	if err != nil {
-		return
-	}
-	for _, task := range tasks {
-		if task.RoomID == s.roomID && task.Status == repository.TaskStatusAssigned {
-			go s.triggerAgentWork(ctx, agentID, task)
-			break
-		}
-	}
-}
-
+// onAgentWorkDone counts a finished work cycle in this room as a turn. The
+// WorkCycleScheduler has already posted the report to the room; a cycle that
+// produced no report is not a turn.
 func (s *EventDrivenScheduler) onAgentWorkDone(evt Event) {
 	if evt.RoomID != s.roomID {
 		return
@@ -367,24 +314,13 @@ func (s *EventDrivenScheduler) onAgentWorkDone(evt Event) {
 	if !ok {
 		return
 	}
-	agentID := data["agent_id"]
-	report := data["report"]
-
+	agentID, report := data["agent_id"], data["report"]
 	if agentID == "" || report == "" {
 		return
 	}
 
-	ctx := context.Background()
-	s.logger.Info("agent work completed, posting report", "agent", agentID)
+	s.logger.Info("agent work completed", "agent", agentID)
 	s.logCorp(slog.LevelInfo, "agent_work_done", "agent", agentID, "report_len", len(report))
-
-	// Post the work report to the room
-	_, err := s.chatMgr.SendMessage(ctx, s.roomID, agentID, report, repository.MessageTypeText)
-	if err != nil {
-		s.logger.Error("failed to post work report", "agent", agentID, "error", err)
-	} else {
-		recordEpisodicReply(ctx, s.memMgr, s.chatMgr, s.logger, s.roomID, agentID, report)
-	}
 
 	s.mu.Lock()
 	s.turnCount++
@@ -402,11 +338,6 @@ func (s *EventDrivenScheduler) onPhaseChanged(evt Event) {
 	newPhase := data["to"]
 	s.logger.Info("room phase changed", "new_phase", newPhase)
 	s.logCorp(slog.LevelInfo, "phase_changed", "phase", newPhase)
-
-	if newPhase == string(repository.RoomPhaseExecution) {
-		// Trigger all assigned agents to start working
-		go s.triggerAllAssignedAgents()
-	}
 }
 
 // onAgentJoined triggers the newly joined agent to introduce themselves during
@@ -906,56 +837,6 @@ func (s *EventDrivenScheduler) handleAgentFailure(agentID, messageID string, err
 			"retryable":  info.Retryable,
 		},
 	})
-}
-
-func (s *EventDrivenScheduler) triggerAgentWork(ctx context.Context, agentID string, task *repository.Task) {
-	rt, ok := s.registry.Get(agentID)
-	if !ok {
-		s.logger.Error("agent not found for work", "agent", agentID)
-		return
-	}
-
-	s.logger.Info("triggering agent work", "agent", agentID, "task", task.Title)
-	s.logCorp(slog.LevelInfo, "trigger_work", "agent", agentID, "task", task.Title, "task_id", task.ID)
-
-	report, err := rt.WorkOnTask(ctx, task.ID, task.Title, task.Description)
-	if err != nil {
-		s.logger.Error("agent work failed", "agent", agentID, "error", err)
-		report = fmt.Sprintf("I encountered an error while working on '%s': %v", task.Title, err)
-	}
-
-	rt.SetStatus(agent.StatusIdle)
-
-	// Publish work done event — the onAgentWorkDone handler will post to room
-	s.eventBus.Publish(Event{
-		Type:    EventAgentWorkDone,
-		RoomID:  s.roomID,
-		AgentID: agentID,
-		Data:    map[string]string{"agent_id": agentID, "report": report, "task_id": task.ID},
-	})
-}
-
-func (s *EventDrivenScheduler) triggerAllAssignedAgents() {
-	ctx := context.Background()
-	members, err := s.chatMgr.ListMembers(ctx, s.roomID)
-	if err != nil {
-		return
-	}
-
-	for _, m := range members {
-		tasks, err := s.taskMgr.ListTasksByAssignee(ctx, m.AgentID)
-		if err != nil {
-			continue
-		}
-		for _, task := range tasks {
-			if task.RoomID == s.roomID && (task.Status == repository.TaskStatusAssigned || task.Status == repository.TaskStatusInProgress) {
-				t := task
-				aid := m.AgentID
-				go s.triggerAgentWork(ctx, aid, t)
-				break // one task per agent at a time
-			}
-		}
-	}
 }
 
 func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID string) (string, error) {

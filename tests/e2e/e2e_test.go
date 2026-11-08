@@ -142,10 +142,11 @@ func TestE2E_CreateTask_AssignToAgent_VerifyStatus(t *testing.T) {
 	err = env.Engine.TaskManager.AssignTask(ctx, task.ID, charlieID)
 	require.NoError(t, err, "assign task should succeed")
 
-	// Verify task status is "assigned"
+	// Assignment is a request to work: the background executor may have
+	// already claimed the task (assigned → in_progress), so accept both.
 	loaded, err := env.Engine.TaskManager.GetTask(ctx, task.ID)
 	require.NoError(t, err)
-	assert.Equal(t, repository.TaskStatusAssigned, loaded.Status)
+	assert.Contains(t, []repository.TaskStatus{repository.TaskStatusAssigned, repository.TaskStatusInProgress}, loaded.Status)
 	assert.Equal(t, charlieID, loaded.AssignedTo)
 
 	// Create subtask

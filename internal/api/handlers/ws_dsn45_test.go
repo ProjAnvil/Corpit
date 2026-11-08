@@ -33,6 +33,13 @@ var frontendConsumedEventTypes = []engine.EventType{
 	engine.EventToolApprovalResolved,
 	engine.EventParticipation,
 	engine.EventSocialGraphUpdated,
+	// web/src/views/TasksView.vue refetches the board on these.
+	engine.EventTaskCreated,
+	engine.EventTaskUpdated,
+	engine.EventTaskCompleted,
+	engine.EventTaskAssigned,
+	engine.EventTaskRunUpdated,
+	engine.EventTaskStepsUpdated,
 }
 
 // TestSSEWhitelist_CoversFrontendHandlers is the defense-in-depth guard for

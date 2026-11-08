@@ -151,7 +151,7 @@ func TestRCTaskRepo_CompletedAtInLists(t *testing.T) {
 
 	// The list scan populates CompletedAt for finished tasks.
 	st := repository.TaskStatusCompleted
-	tasks, err := taskRepo.ListByCorpID(ctx, corpID, &st)
+	tasks, err := taskRepo.ListByCorpID(ctx, corpID, &st, false)
 	require.NoError(t, err)
 	require.Len(t, tasks, 1)
 	require.NotNil(t, tasks[0].CompletedAt)

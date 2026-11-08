@@ -635,9 +635,9 @@ func TestRCClosedDB_SimpleRepos(t *testing.T) {
 	_, err = taskRepo.GetByID(ctx, "x")
 	require.Error(t, err)
 	st := repository.TaskStatusInProgress
-	_, err = taskRepo.ListByCorpID(ctx, "c", &st)
+	_, err = taskRepo.ListByCorpID(ctx, "c", &st, false)
 	require.Error(t, err)
-	_, err = taskRepo.ListByCorpID(ctx, "c", nil)
+	_, err = taskRepo.ListByCorpID(ctx, "c", nil, false)
 	require.Error(t, err)
 	_, err = taskRepo.ListByAssignee(ctx, "a")
 	require.Error(t, err)

@@ -176,6 +176,10 @@ type Engine struct {
 	// TaskOrchestrator manages complex task decomposition, team assembly, and execution.
 	TaskOrchestrator *TaskOrchestrator
 
+	// WorkCycleScheduler executes assigned tasks in the background and
+	// records each attempt as a task run.
+	WorkCycleScheduler *WorkCycleScheduler
+
 	schedReg    *SchedulerRegistry
 	corpID      string
 	corpName    string
@@ -431,6 +435,7 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.PermissionManager = NewPermissionManager(e.permPolicyRepo, e.agentRepo, e.EventBus)
 	e.SandboxManager = NewSandboxManager(e.sandboxRepo, e.EventBus)
 	e.TaskManager = NewTaskManager(e.taskRepo, e.artifactRepo, e.ChatRoomManager, e.EventBus, e.corpID)
+	e.TaskManager.SetAgentRepo(e.agentRepo)
 	e.AuditLogger = NewAuditLogger(e.auditLogRepo, e.corpID, e.EventBus)
 
 	// DSN_47 §9.4 (T32): restore the persisted external skill scan source so
@@ -513,6 +518,15 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 
 	e.status.Store(EngineStatusRunning)
 	e.logger.Info("corp engine started", "agents", e.AgentRegistry.Count())
+
+	// Background task execution. Recover first: this process has no live
+	// work cycles yet, so any run still marked running is an orphan of the
+	// previous one and its task must not stay in_progress forever.
+	if _, err := e.TaskManager.RecoverInterruptedRuns(ctx); err != nil {
+		e.logger.Error("work-cycle recovery failed", "error", err)
+	}
+	e.WorkCycleScheduler = NewWorkCycleScheduler(e, DefaultWorkCycleConfig())
+	e.WorkCycleScheduler.Start(ctx)
 
 	// Start background memory decay goroutine
 	e.startMemoryDecay()
@@ -1198,6 +1212,11 @@ func (e *Engine) Stop() error {
 	// the schedulers and closes providers, and a request admitted during that
 	// window would start a scheduler that StopAll has already forgotten about.
 	e.status.Store(EngineStatusStopped)
+	// Stop background task execution first: in-flight attempts record their
+	// interruption while the audit logger and repositories are still live.
+	if e.WorkCycleScheduler != nil {
+		e.WorkCycleScheduler.Stop()
+	}
 	// Stop memory decay
 	if e.decayCancel != nil {
 		e.decayCancel()
@@ -1882,6 +1901,7 @@ func (e *Engine) InitManagers() {
 		e.roomRepo, e.messageRepo, e.agentRepo, e.EventBus, e.corpID,
 	)
 	e.TaskManager = NewTaskManager(e.taskRepo, e.artifactRepo, e.ChatRoomManager, e.EventBus, e.corpID)
+	e.TaskManager.SetAgentRepo(e.agentRepo)
 	// DSN_41: close the previous instance first so re-init cannot leak its
 	// publisher goroutine. Schedulers/onboarders built before the rebuild
 	// keep stale pointers — InitManagers has no production callers, tests

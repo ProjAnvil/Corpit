@@ -50,54 +50,24 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 	}
 	lenient := 0.6
 
+	// Step-case bookkeeping: the metric closures only receive runIdx, so Given
+	// records the run's env + task ID for Then to read the board from.
+	s1Ctx := make(map[int]stepCaseCtx)
+	s2Ctx := make(map[int]stepCaseCtx)
+	s3Ctx := make(map[int]stepCaseCtx)
+
 	cases := []EvalCase{
-		// ── OPC-K1: Claim Task and Advance Board to in_progress ─
-		{
-			Name:        "givenAssignedTask_whenAskToStart_willUpdateKanbanInProgress",
-			Category:    CategoryOPCWorkflow,
-			Description: "Bob is assigned a task; asked to start it, he must call corpit_update_task_status -> in_progress",
-			Given: func(ctx context.Context, env *EvalEnv, runIdx int) (string, error) {
-				title := taggedName("实现用户导出功能", runIdx)
-				roomID, task, err := givenRoomWithAssignedTask(ctx, env, taggedName("kanban-k1", runIdx), title, "Bob")
-				if err != nil {
-					return "", err
-				}
-				if script != nil {
-					script.Add(ScriptedRule{
-						Once:     true, // consume on first fire — prevents stale cross-case hijacking
-						ForAgent: "Bob",
-						Match:    title,
-						ToolUses: []ScriptedToolUse{
-							{Tool: "corpit_update_task_status", Args: map[string]any{"task_id": task.ID, "status": "in_progress"}},
-						},
-						Reply: "好的，我已经把任务标记为进行中，现在开始推进。",
-					})
-				}
-				return roomID, nil
-			},
-			When: func(ctx context.Context, env *EvalEnv, roomID string, runIdx int) (string, error) {
-				title := taggedName("实现用户导出功能", runIdx)
-				msg := fmt.Sprintf("@Bob 请查看你的任务板，把任务「%s」标记为进行中并开始推进。", title)
-				return msg, sendTrigger(ctx, env, roomID, msg)
-			},
-			Then: func(runIdx int) []Metric {
-				title := taggedName("实现用户导出功能", runIdx)
-				return []Metric{
-					NoErrorMetric(),
-					ToolInvokedByMetric("Bob", "corpit_update_task_status", map[string]any{"status": "in_progress"}),
-					TaskWithTitleStatusMetric(title, "in_progress"),
-				}
-			},
-			Timeout:   timeout,
-			Repeats:   repeats,
-			Threshold: standard,
-		},
+		// OPC-K1 (agent claims an assigned task by setting in_progress) was
+		// retired with DSN_50 P0: starting work is system-managed — the work
+		// cycle sets in_progress on assignment, and corpit_update_task_status
+		// no longer accepts it. Its replacement (step-driven execution cases)
+		// lands with P1a.
 
 		// ── OPC-K2: Complete Task and Produce Deliverable ──────
 		{
 			Name:        "givenTaskWithArtifacts_whenAskToComplete_willFinishAndProduceArtifact",
 			Category:    CategoryOPCWorkflow,
-			Description: "Bob's task declares expected_artifacts; completing it requires both status=completed and the deliverable file on disk",
+			Description: "Bob's task declares expected_artifacts; his completion claim (deliverable on disk) lands the task in in_review awaiting the chain of command",
 			Given: func(ctx context.Context, env *EvalEnv, runIdx int) (string, error) {
 				title := taggedName("编写部署文档", runIdx)
 				artifact := fmt.Sprintf("docs/deploy-r%d.md", runIdx)
@@ -121,7 +91,6 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 							{Path: scopeDir + "/" + artifact, Content: fmt.Sprintf("# 部署文档 (run %d)\n\n1. 构建镜像\n2. 滚动更新\n", runIdx)},
 						},
 						ToolUses: []ScriptedToolUse{
-							{Tool: "corpit_update_task_status", Args: map[string]any{"task_id": task.ID, "status": "in_progress"}},
 							{Tool: "corpit_update_task_status", Args: map[string]any{"task_id": task.ID, "status": "completed"}},
 						},
 						Reply: "部署文档已完成并落盘，任务已标记完成。",
@@ -139,13 +108,172 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 				return []Metric{
 					NoErrorMetric(),
 					ToolInvokedByMetric("Bob", "corpit_update_task_status", map[string]any{"status": "completed"}),
-					TaskWithTitleStatusMetric(title, "completed"),
+					TaskWithTitleStatusMetric(title, "in_review"),
 					ArtifactExistsMetric("Bob", fmt.Sprintf("docs/deploy-r%d.md", runIdx)),
 				}
 			},
 			Timeout:   timeout,
 			Repeats:   repeats,
 			Threshold: lenient,
+		},
+
+		// ── OPC-S1: Publish a Step Plan ─────────────────────
+		{
+			Name:        "givenAssignedTask_whenAskToPlan_willPublishStepsToBoard",
+			Category:    CategoryOPCWorkflow,
+			Description: "Bob publishes his step plan via corpit_update_plan; the call itself persists the steps to the board (no separate sync tool)",
+			Given: func(ctx context.Context, env *EvalEnv, runIdx int) (string, error) {
+				title := taggedName("重构登录模块", runIdx)
+				roomID, task, err := givenRoomWithAssignedTask(ctx, env, taggedName("plan-s1", runIdx), title, "Bob")
+				if err != nil {
+					return "", err
+				}
+				if script != nil {
+					script.Add(ScriptedRule{
+						Once:     true,
+						ForAgent: "Bob",
+						Match:    title,
+						ToolUses: []ScriptedToolUse{
+							{Tool: "corpit_update_plan", Args: map[string]any{
+								"task_id": task.ID,
+								"steps": []any{
+									map[string]any{"title": "梳理现有实现", "status": "in_progress"},
+									map[string]any{"title": "编写新逻辑"},
+									map[string]any{"title": "回归测试"},
+								},
+							}},
+						},
+						Reply: "计划已发布到看板，开始第一步。",
+					})
+				}
+				s1Ctx[runIdx] = stepCaseCtx{env: env, taskID: task.ID}
+				return roomID, nil
+			},
+			When: func(ctx context.Context, env *EvalEnv, roomID string, runIdx int) (string, error) {
+				title := taggedName("重构登录模块", runIdx)
+				msg := fmt.Sprintf("@Bob 请先为任务「%s」制定步骤计划再动手。", title)
+				return msg, sendTrigger(ctx, env, roomID, msg)
+			},
+			Then: func(runIdx int) []Metric {
+				return []Metric{
+					NoErrorMetric(),
+					ToolInvokedByMetric("Bob", "corpit_update_plan", nil),
+					StepsPersistedMetric(s1Ctx[runIdx].env, s1Ctx[runIdx].taskID, 3),
+				}
+			},
+			Timeout:   timeout,
+			Repeats:   repeats,
+			Threshold: standard,
+		},
+
+		// ── OPC-S2: Update Step Progress ────────────────────
+		{
+			Name:        "givenPublishedPlan_whenAskToProceed_willUpdateStepStatus",
+			Category:    CategoryOPCWorkflow,
+			Description: "Bob republishes the plan with progress: first step done, second in progress",
+			Given: func(ctx context.Context, env *EvalEnv, runIdx int) (string, error) {
+				title := taggedName("数据清洗", runIdx)
+				roomID, task, err := givenRoomWithAssignedTask(ctx, env, taggedName("plan-s2", runIdx), title, "Bob")
+				if err != nil {
+					return "", err
+				}
+				if script != nil {
+					script.Add(ScriptedRule{
+						Once:     true,
+						ForAgent: "Bob",
+						Match:    title,
+						ToolUses: []ScriptedToolUse{
+							{Tool: "corpit_update_plan", Args: map[string]any{
+								"task_id": task.ID,
+								"steps": []any{
+									map[string]any{"title": "拉取数据"},
+									map[string]any{"title": "清洗数据"},
+								},
+							}},
+							{Tool: "corpit_update_plan", Args: map[string]any{
+								"task_id": task.ID,
+								"steps": []any{
+									map[string]any{"title": "拉取数据", "status": "done"},
+									map[string]any{"title": "清洗数据", "status": "in_progress"},
+								},
+							}},
+						},
+						Reply: "第一步完成，正在清洗。",
+					})
+				}
+				s2Ctx[runIdx] = stepCaseCtx{env: env, taskID: task.ID}
+				return roomID, nil
+			},
+			When: func(ctx context.Context, env *EvalEnv, roomID string, runIdx int) (string, error) {
+				title := taggedName("数据清洗", runIdx)
+				msg := fmt.Sprintf("@Bob 请开始任务「%s」，边做边在看板上更新步骤进度。", title)
+				return msg, sendTrigger(ctx, env, roomID, msg)
+			},
+			Then: func(runIdx int) []Metric {
+				return []Metric{
+					NoErrorMetric(),
+					StepsProgressMetric(s2Ctx[runIdx].env, s2Ctx[runIdx].taskID, map[int]string{0: "done", 1: "in_progress"}),
+				}
+			},
+			Timeout:   timeout,
+			Repeats:   repeats,
+			Threshold: standard,
+		},
+
+		// ── OPC-S3: Completion → Review → Approve ───────────
+		{
+			Name:        "givenCompletionClaim_whenSuperiorApproves_willComplete",
+			Category:    CategoryOPCWorkflow,
+			Description: "Bob's completion claim lands the task in in_review; the human owner approves and the task completes",
+			Given: func(ctx context.Context, env *EvalEnv, runIdx int) (string, error) {
+				title := taggedName("导出周报", runIdx)
+				roomID, task, err := givenRoomWithAssignedTask(ctx, env, taggedName("plan-s3", runIdx), title, "Bob")
+				if err != nil {
+					return "", err
+				}
+				if script != nil {
+					script.Add(ScriptedRule{
+						Once:     true,
+						ForAgent: "Bob",
+						Match:    title,
+						ToolUses: []ScriptedToolUse{
+							{Tool: "corpit_update_task_status", Args: map[string]any{"task_id": task.ID, "status": "completed"}},
+						},
+						Reply: "任务完成，等待验收。",
+					})
+				}
+				s3Ctx[runIdx] = stepCaseCtx{env: env, taskID: task.ID}
+				return roomID, nil
+			},
+			When: func(ctx context.Context, env *EvalEnv, roomID string, runIdx int) (string, error) {
+				title := taggedName("导出周报", runIdx)
+				msg := fmt.Sprintf("@Bob 请完成任务「%s」并上报完成。", title)
+				if err := sendTrigger(ctx, env, roomID, msg); err != nil {
+					return msg, err
+				}
+				// The owner waits for the claim, then approves.
+				taskID := s3Ctx[runIdx].taskID
+				deadline := time.Now().Add(30 * time.Second)
+				for time.Now().Before(deadline) {
+					got, gerr := env.Engine.TaskManager.GetTask(ctx, taskID)
+					if gerr == nil && got.Status == repository.TaskStatusInReview {
+						if rerr := env.Engine.TaskManager.ReviewTask(ctx, taskID, "approve", "human", ""); rerr == nil {
+							break
+						}
+					}
+					time.Sleep(200 * time.Millisecond)
+				}
+				return msg, nil
+			},
+			Then: func(runIdx int) []Metric {
+				return []Metric{
+					NoErrorMetric(),
+					TaskWithTitleStatusMetric(taggedName("导出周报", runIdx), "completed"),
+				}
+			},
+			Timeout:   timeout,
+			Repeats:   repeats,
+			Threshold: standard,
 		},
 
 		// ── OPC-K3: Register New Task in Room ──────────────────
@@ -279,7 +407,7 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 		{
 			Name:        "givenUnassignedTask_whenAskAliceToDelegateAndNotify_willBobPickUpAndStart",
 			Category:    CategoryOPCWorkflow,
-			Description: "Full collaboration chain: Alice assigns the task AND @mentions Bob; Bob replies and advances the board himself",
+			Description: "Full collaboration chain: Alice assigns the task AND @mentions Bob; Bob acknowledges (starting work is system-managed)",
 			Given: func(ctx context.Context, env *EvalEnv, runIdx int) (string, error) {
 				title := taggedName("数据迁移方案", runIdx)
 				roomID, task, err := givenRoomWithTask(ctx, env, taggedName("collab-m2", runIdx), title, []string{"Alice", "Bob"}, nil)
@@ -294,7 +422,7 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 						ToolUses: []ScriptedToolUse{
 							{Tool: "corpit_assign_task", Args: map[string]any{"task_id": task.ID, "agent_id": env.AgentID("Bob")}},
 						},
-						Reply: fmt.Sprintf("任务「%s」已交给 @Bob ，请立即开始并把状态更新为进行中。", title),
+						Reply: fmt.Sprintf("任务「%s」已交给 @Bob ，请开始跟进。", title),
 					})
 					script.Add(ScriptedRule{
 						Once:     true, // consume on first fire — prevents stale cross-case hijacking
@@ -302,19 +430,17 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 						// Anchor on Alice's reply phrase rather than the task
 						// title: AutoChat evaluates members concurrently, so a
 						// title-keyed Bob rule can fire before Alice's assign
-						// lands (created → in_progress is an invalid FSM hop).
+						// lands. Bob only acknowledges — starting work is
+						// system-managed now (DSN_50 P0).
 						Match: "已交给 @Bob",
-						ToolUses: []ScriptedToolUse{
-							{Tool: "corpit_update_task_status", Args: map[string]any{"task_id": task.ID, "status": "in_progress"}},
-						},
-						Reply: "收到，我已经把任务标记为进行中，马上开始。",
+						Reply: "收到，系统会自动开始执行这个任务，我会跟进结果。",
 					})
 				}
 				return roomID, nil
 			},
 			When: func(ctx context.Context, env *EvalEnv, roomID string, runIdx int) (string, error) {
 				title := taggedName("数据迁移方案", runIdx)
-				msg := fmt.Sprintf("@Alice 请把任务「%s」交给 Bob 负责，并在房间里 @Bob 通知他立即开始、把状态推进到进行中。", title)
+				msg := fmt.Sprintf("@Alice 请把任务「%s」交给 Bob 负责，并在房间里 @Bob 通知他开始跟进。", title)
 				return msg, sendTrigger(ctx, env, roomID, msg)
 			},
 			Then: func(runIdx int) []Metric {
@@ -324,7 +450,6 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 					TaskAssignedToMetric(title, "Bob"),
 					MentionTargetedMetric("Bob"),
 					AgentRepliedMetric("Bob"),
-					TaskWithTitleStatusMetric(title, "in_progress"),
 				}
 			},
 			Timeout:   timeout,
@@ -367,4 +492,10 @@ func givenRoomWithAssignedTask(ctx context.Context, env *EvalEnv, roomName, task
 		return "", nil, fmt.Errorf("assign task %s to %s: %w", taskTitle, agentName, err)
 	}
 	return roomID, task, nil
+}
+
+// stepCaseCtx carries a run's env and task ID from Given to Then.
+type stepCaseCtx struct {
+	env    *EvalEnv
+	taskID string
 }

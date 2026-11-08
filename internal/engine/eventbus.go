@@ -30,6 +30,15 @@ const (
 	EventTaskCompleted     EventType = "task.completed"
 	EventTaskAssigned      EventType = "task.assigned"
 	EventTaskDepResolved   EventType = "task.dependency_resolved"
+	// EventTaskRunUpdated is published whenever a background work-cycle run
+	// of a task changes state (started, finished, interrupted). SSE forwards
+	// it as the kanban's live-refresh trigger; pollers read the run itself.
+	// Data is map[string]string: run_id, task_id, agent_id, status.
+	EventTaskRunUpdated EventType = "task.run_updated"
+	// EventTaskStepsUpdated is published when the assignee replaces a task's
+	// step list (corpit_update_plan). Data is map[string]string: task_id,
+	// agent_id, steps (count).
+	EventTaskStepsUpdated  EventType = "task.steps_updated"
 	EventPermissionDenied  EventType = "permission.denied"
 	EventPermissionAllowed EventType = "permission.allowed"
 	EventTopicShifted      EventType = "room.topic_shifted"

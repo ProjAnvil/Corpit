@@ -22,6 +22,8 @@ import * as api from '@/api/client'
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'r1' } }),
+  // RoomLiveBar (rendered by ChatView) navigates to /tasks via useRouter
+  useRouter: () => ({ push: vi.fn() }),
 }))
 
 vi.mock('@/api/client', async (importOriginal) => {

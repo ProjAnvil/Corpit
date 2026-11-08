@@ -5,6 +5,7 @@ import type {
   Message,
   RoomMember,
   Task,
+  TaskRun,
   Department,
   Memory,
   AuditLog,
@@ -43,6 +44,8 @@ import type {
   PythonEnvStatus,
   PipPackage,
   CorpTemplate,
+  TaskActivity,
+  TaskReviewDecision,
 } from '@/types'
 
 const BASE = '/api/v1'
@@ -544,9 +547,19 @@ export function generateEncryptionKey(): Promise<{
 
 // --- Tasks ---
 
-export function listTasks(status?: string): Promise<PaginatedResponse<Task>> {
-  const qs = status ? `?status=${encodeURIComponent(status)}` : ''
-  return request<PaginatedResponse<Task>>(`/tasks${qs}`)
+/**
+ * List tasks. `opts.archived` selects the archived board (only tasks with
+ * archived_at); the default call lists the active board, which excludes them.
+ */
+export function listTasks(
+  status?: string,
+  opts?: { archived?: boolean },
+): Promise<PaginatedResponse<Task>> {
+  const params = new URLSearchParams()
+  if (status) params.set('status', status)
+  if (opts?.archived) params.set('archived', 'true')
+  const qs = params.toString()
+  return request<PaginatedResponse<Task>>(`/tasks${qs ? `?${qs}` : ''}`)
 }
 
 export function getTask(id: string): Promise<Task> {
@@ -555,6 +568,12 @@ export function getTask(id: string): Promise<Task> {
 
 export function listArtifacts(taskId: string): Promise<{ artifacts: Artifact[] }> {
   return request<{ artifacts: Artifact[] }>(`/tasks/${encodeURIComponent(taskId)}/artifacts`)
+}
+
+/** Run history of a task, newest first (GET /tasks/:id/runs?limit=N). */
+export function listTaskRuns(id: string, limit?: number): Promise<{ runs: TaskRun[] }> {
+  const qs = limit ? `?limit=${limit}` : ''
+  return request<{ runs: TaskRun[] }>(`/tasks/${encodeURIComponent(id)}/runs${qs}`)
 }
 
 // Human supervision endpoints (kanban board actions). The server attributes
@@ -580,6 +599,66 @@ export function assignTask(id: string, agentId: string): Promise<Task> {
 
 export function cancelTask(id: string): Promise<Task> {
   return request<Task>(`/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+/** Human review of a task in `in_review` (POST /tasks/:id/review):
+ *  approve → completed; reject (with an optional note) → requeued for redo.
+ *  400 when the decision is invalid or the task is not awaiting review. */
+export function reviewTask(id: string, decision: TaskReviewDecision, note?: string): Promise<Task> {
+  const body: { decision: TaskReviewDecision; note?: string } = { decision }
+  if (note) body.note = note
+  return request<Task>(`/tasks/${encodeURIComponent(id)}/review`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+/** Assignee's MCP tool calls since the latest run started (newest last; may be empty). */
+export function listTaskActivity(id: string): Promise<{ activity: TaskActivity[] }> {
+  return request<{ activity: TaskActivity[] }>(`/tasks/${encodeURIComponent(id)}/activity`)
+}
+
+// --- Blocked-task lifecycle (continue vs start over) ---
+//
+// Both endpoints act on `blocked` tasks only (400 otherwise):
+//   resume  — requeue the task; the next attempt replays done-step results
+//             instead of re-running those steps (继续)
+//   restart — reset step progress and requeue; the assignee re-plans and
+//             redoes every step (重新开始)
+
+export function resumeTask(id: string): Promise<Task> {
+  return request<Task>(`/tasks/${encodeURIComponent(id)}/resume`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function restartTask(id: string): Promise<Task> {
+  return request<Task>(`/tasks/${encodeURIComponent(id)}/restart`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+// --- Archive (归档 / 恢复) ---
+//
+// Settled tasks (completed/cancelled) archive directly; any other status is
+// rejected with 400 unless abandon=true (放弃并归档, which also cancels the
+// task and cascades to subtasks server-side). Unarchive restores the task to
+// its pre-archive column with the status unchanged.
+
+export function archiveTask(id: string, abandon?: boolean): Promise<Task> {
+  return request<Task>(`/tasks/${encodeURIComponent(id)}/archive`, {
+    method: 'POST',
+    body: JSON.stringify(abandon ? { abandon: true } : {}),
+  })
+}
+
+export function unarchiveTask(id: string): Promise<Task> {
+  return request<Task>(`/tasks/${encodeURIComponent(id)}/unarchive`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
 }
 
 // --- Decisions ---

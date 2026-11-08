@@ -13,6 +13,8 @@ import type {
   SkillLibraryItem,
   McpService,
   Task,
+  TaskActivity,
+  TaskReviewDecision,
 } from '../src/types'
 
 /**
@@ -50,6 +52,10 @@ export interface World {
   messages: Message[]
   roomMembers: Record<string, RoomMember[]>
   tasks: Task[]
+  /** taskId → assignee's MCP tool calls (GET /tasks/:id/activity) */
+  taskActivity: Record<string, TaskActivity[]>
+  /** Captured POST /tasks/:id/review bodies, keyed by task id (assertions) */
+  reviewRequests: Record<string, { decision: TaskReviewDecision; note?: string }[]>
   logs: AuditLog[]
   /** 捕获到的 POST /rooms 请求体，供创建流程断言 */
   createRoomRequests: Record<string, unknown>[]
@@ -228,6 +234,22 @@ export function makeWorld(): World {
         room_name: '产品讨论组',
         created_at: T0,
         updated_at: T0,
+        latest_run: {
+          id: 'run-1',
+          task_id: 'task-1',
+          agent_id: 'agent-xiao',
+          status: 'succeeded',
+          report: '已完成 v1 接口文档初稿：\n1. 认证与授权\n2. 任务与执行\n3. 房间消息\n详见附件。',
+          error: '',
+          started_at: '2026-09-01T09:10:00+08:00',
+          finished_at: '2026-09-01T09:20:00+08:00',
+        },
+        steps: [
+          { title: '梳理接口清单', status: 'done', updated_at: '2026-09-01T09:12:00+08:00', run_id: 'run-1' },
+          { title: '编写文档初稿', status: 'done', updated_at: '2026-09-01T09:16:00+08:00', run_id: 'run-1' },
+          { title: '补充示例', status: 'in_progress', updated_at: '2026-09-01T09:18:00+08:00', run_id: 'run-1' },
+          { title: '校对发布', status: 'pending', updated_at: '2026-09-01T09:10:00+08:00', run_id: 'run-1' },
+        ],
       },
       {
         id: 'task-2',
@@ -251,7 +273,41 @@ export function makeWorld(): World {
         updated_at: T0,
         completed_at: T0,
       },
+      {
+        id: 'task-review',
+        title: '整理竞品调研笔记',
+        description: '待验证任务',
+        assigned_to: 'agent-bella',
+        created_by: 'user',
+        status: 'in_review',
+        priority: 2,
+        room_id: 'room-general',
+        room_name: '产品讨论组',
+        created_at: T0,
+        updated_at: T0,
+        latest_run: {
+          id: 'run-r1',
+          task_id: 'task-review',
+          agent_id: 'agent-bella',
+          status: 'succeeded',
+          report: '已整理 3 篇竞品笔记，按功能维度归类。',
+          error: '',
+          started_at: '2026-09-01T09:30:00+08:00',
+          finished_at: '2026-09-01T09:35:00+08:00',
+        },
+        steps: [
+          { title: '收集资料', status: 'done', updated_at: '2026-09-01T09:31:00+08:00', run_id: 'run-r1' },
+          { title: '归类整理', status: 'done', updated_at: '2026-09-01T09:34:00+08:00', run_id: 'run-r1' },
+        ],
+      },
     ],
+    taskActivity: {
+      'task-1': [
+        { tool: 'Read', detail: '读取 internal/api/handler.go', created_at: '2026-09-01T09:12:00+08:00' },
+        { tool: 'Write', detail: '写入 docs/api-v1.md', created_at: '2026-09-01T09:16:00+08:00' },
+      ],
+    },
+    reviewRequests: {},
     logs: [
       { id: 'log-1', agent_id: 'agent-xiao', action: 'tool_call', detail: { tool: 'Read', path: 'README.md' }, created_at: '2026-09-01T10:00:00+08:00' },
       { id: 'log-2', agent_id: 'agent-ada', action: 'message_sent', detail: { room: 'room-general' }, created_at: '2026-09-01T11:00:00+08:00' },
@@ -607,16 +663,120 @@ function resolve(
   if (method === 'GET' && path === '/tools') return { body: { tools: [] } }
 
   // --- Tasks ---
-  if (method === 'GET' && path === '/tasks') return { body: page_(world.tasks) }
+  if (method === 'GET' && path === '/tasks') {
+    // status 过滤（RoomLiveBar 拉取 in_progress 子集等）；archived=true 只列
+    // 已归档任务，默认（活动看板）排除它们
+    const status = url.searchParams.get('status')
+    const archived = url.searchParams.get('archived')
+    let items = world.tasks
+    if (archived === 'true' || archived === '1') {
+      items = items.filter((t) => !!t.archived_at)
+    } else {
+      items = items.filter((t) => !t.archived_at)
+    }
+    if (status) items = items.filter((t) => t.status === status)
+    return { body: page_(items) }
+  }
   if ((m = path.match(/^\/tasks\/([^/]+)\/artifacts$/))) return { body: { artifacts: [] } }
+  if ((m = path.match(/^\/tasks\/([^/]+)\/activity$/)) && method === 'GET') {
+    return { body: { activity: world.taskActivity[m[1]!] ?? [] } }
+  }
+  if ((m = path.match(/^\/tasks\/([^/]+)\/runs$/)) && method === 'GET') {
+    // 执行历史：目前只有 latest_run 嵌在任务 DTO 里，历史回这一条
+    const task = world.tasks.find((t) => t.id === m![1])
+    return { body: { runs: task?.latest_run ? [task.latest_run] : [] } }
+  }
   if ((m = path.match(/^\/tasks\/([^/]+)\/status$/)) && method === 'PATCH') {
     const task = world.tasks.find((t) => t.id === m![1])
     if (task) task.status = String(requestBody().status ?? task.status)
     return { body: task ?? {} }
   }
+  if ((m = path.match(/^\/tasks\/([^/]+)\/review$/)) && method === 'POST') {
+    const task = world.tasks.find((t) => t.id === m![1])
+    if (!task) return { status: 404, body: { error: { code: 'not_found', message: 'task not found' } } }
+    const decision = requestBody().decision as TaskReviewDecision | undefined
+    if (decision !== 'approve' && decision !== 'reject' && decision !== 'reopen') {
+      return { status: 400, body: { error: { code: 'bad_request', message: 'decision must be approve, reject or reopen' } } }
+    }
+    const note = typeof requestBody().note === 'string' ? (requestBody().note as string) : undefined
+    if (decision === 'reopen') {
+      // 撤销验收：completed → in_review
+      if (task.status !== 'completed') {
+        return { status: 400, body: { error: { code: 'bad_request', message: 'only completed tasks can be reopened' } } }
+      }
+      ;(world.reviewRequests[task.id] ??= []).push({ decision })
+      task.status = 'in_review'
+      task.completed_at = undefined
+      return { body: task }
+    }
+    if (task.status !== 'in_review') {
+      return { status: 400, body: { error: { code: 'bad_request', message: 'task is not in review' } } }
+    }
+    ;(world.reviewRequests[task.id] ??= []).push({ decision, note })
+    // approve → 已完成；reject → 退回重做（回 assigned，由执行器再次运行）
+    if (decision === 'approve') {
+      task.status = 'completed'
+      task.completed_at = nowIso()
+    } else {
+      task.status = 'assigned'
+    }
+    return { body: task }
+  }
+  // 继续：blocked → assigned，下一次执行重放已完成步骤的结果
+  if ((m = path.match(/^\/tasks\/([^/]+)\/resume$/)) && method === 'POST') {
+    const task = world.tasks.find((t) => t.id === m![1])
+    if (!task) return { status: 404, body: { error: { code: 'not_found', message: 'task not found' } } }
+    if (task.status !== 'blocked') {
+      return { status: 400, body: { error: { code: 'bad_request', message: 'task is not blocked' } } }
+    }
+    task.status = 'assigned'
+    return { body: task }
+  }
+  // 重新开始：blocked → assigned，步骤进度清零（全部重做）
+  if ((m = path.match(/^\/tasks\/([^/]+)\/restart$/)) && method === 'POST') {
+    const task = world.tasks.find((t) => t.id === m![1])
+    if (!task) return { status: 404, body: { error: { code: 'not_found', message: 'task not found' } } }
+    if (task.status !== 'blocked') {
+      return { status: 400, body: { error: { code: 'bad_request', message: 'task is not blocked' } } }
+    }
+    task.status = 'assigned'
+    if (task.steps) {
+      task.steps = task.steps.map((s) => ({ ...s, status: 'pending' as const, result: undefined, updated_at: nowIso() }))
+    }
+    return { body: task }
+  }
+  // 归档：已完成/已取消直接归档；其他状态需 abandon=true（放弃并归档）
+  if ((m = path.match(/^\/tasks\/([^/]+)\/archive$/)) && method === 'POST') {
+    const task = world.tasks.find((t) => t.id === m![1])
+    if (!task) return { status: 404, body: { error: { code: 'not_found', message: 'task not found' } } }
+    const settled = task.status === 'completed' || task.status === 'cancelled'
+    const abandon = requestBody().abandon === true
+    if (!settled && !abandon) {
+      return {
+        status: 400,
+        body: { error: { code: 'bad_request', message: 'task is not completed or cancelled: pass abandon=true to archive anyway' } },
+      }
+    }
+    task.archived_at = nowIso()
+    return { body: task }
+  }
+  // 恢复：取消归档，任务状态不变（回到原列）
+  if ((m = path.match(/^\/tasks\/([^/]+)\/unarchive$/)) && method === 'POST') {
+    const task = world.tasks.find((t) => t.id === m![1])
+    if (!task) return { status: 404, body: { error: { code: 'not_found', message: 'task not found' } } }
+    if (!task.archived_at) {
+      return { status: 400, body: { error: { code: 'bad_request', message: 'task is not archived' } } }
+    }
+    task.archived_at = undefined
+    return { body: task }
+  }
   if ((m = path.match(/^\/tasks\/([^/]+)\/assign$/)) && method === 'POST') {
     const task = world.tasks.find((t) => t.id === m![1])
-    if (task) task.assigned_to = String(requestBody().agent_id ?? '')
+    if (task) {
+      task.assigned_to = String(requestBody().agent_id ?? '')
+      // 新契约：blocked / in_review 的重新入队 → 回到 assigned，执行器会再次运行
+      if (task.status === 'blocked' || task.status === 'in_review') task.status = 'assigned'
+    }
     return { body: task ?? {} }
   }
   if ((m = path.match(/^\/tasks\/([^/]+)$/))) {

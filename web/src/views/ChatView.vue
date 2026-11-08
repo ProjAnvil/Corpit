@@ -7,6 +7,7 @@ import { useToastStore } from '@/stores/toast'
 import ChatPanel from '@/components/ChatPanel.vue'
 import MembersPanel from '@/components/MembersPanel.vue'
 import AgentSettingsPanel from '@/components/AgentSettingsPanel.vue'
+import RoomLiveBar from '@/components/RoomLiveBar.vue'
 import { orchestrationLabel } from '@/utils/orchestration'
 import { MessageSquarePlus, UsersRound, Bot, Search, X, MoreVertical } from 'lucide-vue-next'
 import type { Component } from 'vue'
@@ -277,6 +278,9 @@ function headerColor(): string {
           </div>
         </div>
       </div>
+
+      <!-- Room live strip: running tasks of this room (hidden when none) -->
+      <RoomLiveBar :room-id="roomsStore.currentRoom.id" />
 
       <!-- Chat panel -->
       <ChatPanel :room-id="roomsStore.currentRoom.id" :jump-target="jumpTarget" class="flex-1 min-h-0" />

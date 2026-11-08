@@ -169,6 +169,48 @@ export interface RoomMember {
   joined_at: string
 }
 
+/**
+ * TaskRun is one background work attempt of the assignee on a task
+ * (GET /tasks/:id/runs lists them newest first). `report` is the agent's
+ * final summary on success; `error` explains failed / interrupted runs.
+ */
+export interface TaskRun {
+  id: string
+  task_id: string
+  agent_id: string
+  status: 'running' | 'succeeded' | 'failed' | 'interrupted'
+  report: string
+  error: string
+  started_at: string
+  finished_at?: string
+}
+
+/**
+ * TaskStep is one step of the assignee's plan for a task (display order).
+ * The `steps` list is omitted from the task DTO while the task has no steps.
+ * `result` is the done-step outcome (replayed on resume, shown in the drawer).
+ */
+export interface TaskStep {
+  title: string
+  status: 'pending' | 'in_progress' | 'done'
+  updated_at: string
+  run_id?: string
+  result?: string
+}
+
+/** One MCP tool call of the assignee since the latest run started (newest last). */
+export interface TaskActivity {
+  tool: string
+  detail: string
+  created_at: string
+}
+
+/**
+ * Human review decision for a task: approve/reject act on `in_review`;
+ * reopen (撤销验收) moves a `completed` task back to `in_review`.
+ */
+export type TaskReviewDecision = 'approve' | 'reject' | 'reopen'
+
 export interface Task {
   id: string
   parent_id?: string
@@ -186,6 +228,14 @@ export interface Task {
   created_at: string
   updated_at: string
   completed_at?: string
+  /** Latest run of the assignee, embedded in the task DTO; omitted when the
+   *  task has never run. */
+  latest_run?: TaskRun
+  /** Current plan steps (display order); omitted when the task has none. */
+  steps?: TaskStep[]
+  /** Set while the task is archived (GET /tasks?archived=true lists only
+   *  those; the active board excludes them). Omitted for active tasks. */
+  archived_at?: string
 }
 
 export interface Artifact {

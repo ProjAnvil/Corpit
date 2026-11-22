@@ -36,9 +36,12 @@ const (
 // auth, empty output) degrades to a bounded verbatim prefix so history
 // compression itself can never kill the reply.
 func newCorpitSummarizationMiddleware(chatModel language.ChatModel) *middleware.SummarizationMiddleware {
-	mw := middleware.NewSummarizationMiddleware(func(prompt string, msgs []messages.Message) (string, error) {
+	mw := middleware.NewSummarizationMiddleware(func(ctx context.Context, prompt string, msgs []messages.Message) (string, error) {
+		// Forward the given ctx: it is marked as a middleware-internal call
+		// (lc_source="summarization"), keeping summary tokens out of the
+		// messages stream projection, and ties the call to the run's cancellation.
 		input := append([]messages.Message{messages.Human(prompt)}, msgs...)
-		out, err := chatModel.Invoke(context.Background(), input)
+		out, err := chatModel.Invoke(ctx, input)
 		if err != nil {
 			if errors.Is(err, lcerrors.ErrModelContextOverflow) {
 				return "", err

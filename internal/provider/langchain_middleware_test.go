@@ -38,7 +38,7 @@ func TestSummarizer_OverflowPropagates(t *testing.T) {
 
 	// The overflow error must surface verbatim so the middleware's v0.11
 	// recovery (mid-history trim + retry) engages.
-	_, err := mw.Summarize("summarize", []messages.Message{messages.Human("x")})
+	_, err := mw.Summarize(context.Background(), "summarize", []messages.Message{messages.Human("x")})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, lcerrors.ErrModelContextOverflow)
 }
@@ -46,14 +46,14 @@ func TestSummarizer_OverflowPropagates(t *testing.T) {
 func TestSummarizer_OtherErrorsDegrade(t *testing.T) {
 	mw := newCorpitSummarizationMiddleware(&summarizingFakeModel{err: errors.New("connection reset")})
 
-	out, err := mw.Summarize("summarize", []messages.Message{messages.Human("important fact")})
+	out, err := mw.Summarize(context.Background(), "summarize", []messages.Message{messages.Human("important fact")})
 	require.NoError(t, err, "non-overflow summarizer failures must degrade, not fail")
 	assert.Contains(t, out, "important fact", "degraded summary keeps verbatim content")
 	assert.Contains(t, out, "summary unavailable")
 
 	// Empty model output degrades the same way.
 	mw2 := newCorpitSummarizationMiddleware(&summarizingFakeModel{summary: "   "})
-	out2, err := mw2.Summarize("summarize", []messages.Message{messages.Human("keep me")})
+	out2, err := mw2.Summarize(context.Background(), "summarize", []messages.Message{messages.Human("keep me")})
 	require.NoError(t, err)
 	assert.Contains(t, out2, "keep me")
 }

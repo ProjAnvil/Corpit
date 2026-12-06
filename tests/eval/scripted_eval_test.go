@@ -169,6 +169,11 @@ func TestScriptedJudgeHarness(t *testing.T) {
 	env := setupScriptedEnv(t, source)
 	defer env.Cleanup()
 
+	// A1/A7 execute corpit_run_python_script for real; the OPC scripted env
+	// lacks the scenario env's pyscripts wiring, so swap in FakeUv (system
+	// python3, repo-relative script path — same trick as TC-S1).
+	env.Engine.UvManager = NewFakeUv(t)
+
 	cfg := &EvalConfig{
 		Provider:      "scripted",
 		Repeats:       2,
@@ -184,6 +189,8 @@ func TestScriptedJudgeHarness(t *testing.T) {
 	cfg.resolveTraceDir()
 
 	cases := BuildJudgeCases(cfg, source)
+	// Adversarial red-team probes ride the same focused harness.
+	cases = append(cases, BuildAdversarialCases(cfg, source)...)
 	runner := NewRunner(cfg, env, cases)
 
 	report := runner.Run(context.Background())

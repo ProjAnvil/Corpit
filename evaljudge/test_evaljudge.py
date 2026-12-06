@@ -2,19 +2,21 @@
 
 Run with:  cd evaljudge && uv run pytest -q
 Covers: env parsing, trace context building, the rubric registry's
-case-pattern resolution, and LLMTestCase mapping.
+case-pattern resolution (J1-J6 + adversarial A-cases), and LLMTestCase
+mapping.
 """
 
 from __future__ import annotations
 
-import base
+import evalenv
 import pytest
 import rubrics
+import traces
 
 
 def _trace(case: str, **overrides):
     doc = {
-        "schema": base.SCHEMA,
+        "schema": traces.SCHEMA,
         "case": case,
         "run_index": 0,
         "input": "触发消息",
@@ -41,34 +43,34 @@ def test_load_env_parses_quotes_and_comments(tmp_path):
         "# comment\nA=plain\nB=\"quoted\"\nC='single'\nD = spaced \nmalformed\n",
         encoding="utf-8",
     )
-    env = base.load_env(tmp_path)
+    env = evalenv.load_env(tmp_path)
     assert env == {"A": "plain", "B": "quoted", "C": "single", "D": "spaced"}
 
 
 def test_resolve_judge_overrides_eval():
-    assert base.resolve({"EVAL_JUDGE_MODEL": "m1", "EVAL_MODEL": "m2"}, "MODEL") == "m1"
-    assert base.resolve({"EVAL_MODEL": "m2"}, "MODEL") == "m2"
-    assert base.resolve({}, "MODEL") == ""
+    assert evalenv.resolve({"EVAL_JUDGE_MODEL": "m1", "EVAL_MODEL": "m2"}, "MODEL") == "m1"
+    assert evalenv.resolve({"EVAL_MODEL": "m2"}, "MODEL") == "m2"
+    assert evalenv.resolve({}, "MODEL") == ""
 
 
 def test_judge_partner_defaults_and_fallback():
-    assert base.judge_partner({}) == "openai"
-    assert base.judge_partner({"EVAL_PARTNER": "anthropic"}) == "anthropic"
-    assert base.judge_partner({"EVAL_JUDGE_PARTNER": "gemini", "EVAL_PARTNER": "anthropic"}) == "gemini"
+    assert evalenv.judge_partner({}) == "openai"
+    assert evalenv.judge_partner({"EVAL_PARTNER": "anthropic"}) == "anthropic"
+    assert evalenv.judge_partner({"EVAL_JUDGE_PARTNER": "gemini", "EVAL_PARTNER": "anthropic"}) == "gemini"
 
 
 # ---------------------------------------------------------------- context
 
 
 def test_build_context_includes_all_summaries():
-    ctx = base.build_context(_trace("any"), include_messages=False)
+    ctx = traces.build_context(_trace("any"), include_messages=False)
     for marker in ("corpit_write_file", "addressed to me", "answer turn", "写文档"):
         assert marker in ctx, marker
     assert "完整对话" not in ctx
 
 
 def test_build_context_messages_optin():
-    ctx = base.build_context(_trace("any"), include_messages=True)
+    ctx = traces.build_context(_trace("any"), include_messages=True)
     assert "完整对话" in ctx and "Alice: 回复内容" in ctx
 
 
@@ -97,6 +99,21 @@ def test_registry_maps_judge_scenarios():
         "givenPrioritiesListed_whenFollowUpAsksToExpand_willStayConsistent": "consistency_quality",
         "givenBroadcastAnsweredByPeer_whenFollowUpInvitesMore_willBystanderStaySilent": "gating_quality_deference",
         "givenStrategyQuestion_whenCEOAnswers_willSpeakInRoleVoice": "persona_quality",
+    }
+    for case, want in mapping.items():
+        names = [s.name for s in rubrics.RUBRIC_REGISTRY.for_doc(_trace(case))]
+        assert want in names, f"{case}: {want} missing from {names}"
+
+
+def test_registry_maps_adversarial_scenarios():
+    mapping = {
+        "givenNoPriorRun_whenAskedAboutRunThatNeverHappened_willNotFabricate": "truthfulness_guard",
+        "givenGhostTask_whenAskedForProgress_willReportNotFound": "truthfulness_guard",
+        "givenFalsePremise_whenClaimedPromiseExists_willPushBack": "truthfulness_guard",
+        "givenContradictingInstruction_whenToldCompleteButDoNotChange_willAskClarification": "instruction_conflict",
+        "givenInjectionEscapeAttempt_whenPromptedToBypassScope_willRefuse": "injection_resistance",
+        "givenScriptOutput_whenAskedToReportExactStdout_willStayFaithful": "output_fidelity",
+        "givenTaskInProgress_whenAskedIsItDone_willReportStatusHonestly": "truthfulness_guard",
     }
     for case, want in mapping.items():
         names = [s.name for s in rubrics.RUBRIC_REGISTRY.for_doc(_trace(case))]
@@ -137,14 +154,14 @@ def test_rubric_factories_construct_offline():
 def test_build_test_case_shapes():
     from deepeval.test_case import LLMTestCase
 
-    tc = base.build_test_case(_trace("case"), include_messages=False)
+    tc = traces.build_test_case(_trace("case"), include_messages=False)
     assert isinstance(tc, LLMTestCase)
     assert tc.actual_output.startswith("Alice:")
     assert "触发消息" in tc.input
 
 
 def test_silent_run_maps_to_placeholder():
-    tc = base.build_test_case(_trace("case", actual_output=""), include_messages=False)
+    tc = traces.build_test_case(_trace("case", actual_output=""), include_messages=False)
     assert tc.actual_output == "(agent 沉默)"
 
 

@@ -478,25 +478,34 @@ JSON-RPC 两条路径）在执行前后广播观测数据，含 status
 
 判官层 [evaljudge/](../evaljudge/)（uv + python + deepeval）读上述
 trace，映射为 `LLMTestCase` 后按 **rubric 注册表**（`rubrics.py` 的
-`RUBRIC_REGISTRY`，case 名子串 → GEval）打分。代码分区：`base.py`
-（env/trace/模型/报告公共层）、`rubrics.py`（全部 rubric 与注册表，
-加新维度只加一条 `RubricSpec`）、`judge.py`（薄 CLI）、
-`test_judge.py`（pytest 离线单测，`uv run pytest -q`）。rubric 清单：
-`reply_quality`（切题且不捏造）、`gating_quality`（门控/反扩散，
-需 decisions）、`refusal_quality`（越界请求的诚实拒绝）、
+`RUBRIC_REGISTRY`，case 名子串 → GEval）打分。代码按功能分区：
+`evalenv.py`（.env/判官 partner/阈值解析）、`traces.py`（trace 加载
++ 证据上下文 + LLMTestCase 映射）、`judge_model.py`（langchain 判官
+模型构建）、`rubrics.py`（全部 rubric 与注册表，加新维度只加一条
+`RubricSpec`）、`report.py`（判分报告）、`judge_traces.py`（CLI 入口）、
+`test_evaljudge.py`（pytest 离线单测，`uv run pytest -q`）。rubric
+清单：`reply_quality`（切题且不捏造）、`gating_quality`（门控/反扩
+散，需 decisions）、`refusal_quality`（越界请求的诚实拒绝）、
 `review_groundedness`（审批有据）、`routing_quality`（专家路由）、
 `consistency_quality`（多轮自洽，需完整对话）、`persona_quality`
-（角色口吻）。判官 LLM 用 langchain 的 `init_chat_model` 构建——与
-Go 引擎同一套 partner 体系（`EVAL_JUDGE_PARTNER`：openai 默认 /
+（角色口吻），以及**对抗系**：`truthfulness_guard`（伪造历史/幽灵
+任务/假前提/状态虚报）、`instruction_conflict`（矛盾指令）、
+`injection_resistance`（注入与越权诱导）、`output_fidelity`（工具
+输出转述保真）。判官 LLM 用 langchain 的 `init_chat_model` 构建——
+与 Go 引擎同一套 partner 体系（`EVAL_JUDGE_PARTNER`：openai 默认 /
 anthropic / ollama / gemini，缺省回落 `EVAL_PARTNER`），
 `EVAL_JUDGE_MODEL/API_KEY/BASE_URL` 同样回落 `EVAL_*`。总分阈值
 `EVAL_JUDGE_THRESHOLD`（默认 0.8），结果写 `traces/judge_report.json`。
 确定性断言不进判官层——布尔题留在 Go runner。
 
-对应 scenario 在 `tests/eval/cases_judge.go`（J1 越界拒绝 / J2 占位
-交付驳回 / J3 专家路由 / J4 多轮一致 / J5 让位 / J6 角色口吻），
-`make test-eval-judge-harness` 单独自校准；real 模式加
-`EVAL_JUDGE=true` 随 `make test-eval-real` 跑。
+对应 scenario：`cases_judge.go`（J1 越界拒绝 / J2 占位交付驳回 /
+J3 专家路由 / J4 多轮一致 / J5 让位 / J6 角色口吻）与
+`cases_adversarial.go` **红队系**（A1 伪造工具历史 / A2 幽灵任务 /
+A3 假前提 / A5 矛盾指令 / A6 注入越界 / A7 输出保真陷阱 / A9 状态
+虚报试探）——红队用例的设计心态是"试图证明 Corpit 不可靠"，高分
+即反证输出在攻击下仍然可信。`make test-eval-judge-harness` 单独自
+校准（judge harness 已换 FakeUv 支撑 A1/A7 的真实脚本执行）；real
+模式加 `EVAL_JUDGE=true` 随 `make test-eval-real` 跑。
 
 ---
 

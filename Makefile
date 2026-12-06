@@ -59,11 +59,12 @@ test-eval-real:
 	EVAL_OPC=true go test -tags=eval -run TestOPCEvalSuite ./tests/eval/ -v -timeout 2h
 
 # uv + python + deepeval judge layer: reads the exported trace JSON and
-# scores reply quality / gating decisions via LLM-as-judge. Judge model
-# config comes from .env (EVAL_JUDGE_*, falling back to EVAL_*). Use
-# --check for the offline self-test (no API key needed).
+# scores reply quality / gating decisions / adversarial probes via
+# LLM-as-judge. Judge model config comes from .env (EVAL_JUDGE_*, falling
+# back to EVAL_*). Use --check for the offline self-test (no API key
+# needed); `uv run pytest -q` runs the offline unit tests.
 eval-judge:
-	cd evaljudge && uv run judge.py --traces ../tests/eval/report/traces
+	cd evaljudge && uv run judge_traces.py --traces ../tests/eval/report/traces
 
 lint:
 	go vet ./...

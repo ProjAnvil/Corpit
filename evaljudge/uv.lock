@@ -578,6 +578,11 @@ dependencies = [
     { name = "langchain-openai" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "deepeval", specifier = ">=1.6" },
@@ -587,6 +592,9 @@ requires-dist = [
     { name = "langchain-ollama", specifier = ">=0.3" },
     { name = "langchain-openai", specifier = ">=0.3" },
 ]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=9.2.0" }]
 
 [[package]]
 name = "cryptography"

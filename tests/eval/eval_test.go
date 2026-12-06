@@ -106,6 +106,12 @@ func TestOPCEvalSuite(t *testing.T) {
 	// Broadcast-gating cases: TC-D7 doubles as the reply-diffusion probe
 	// (exactly-one vs both-qualified-answering).
 	cases = append(cases, BuildDecisionCases(evalCfg, nil)...)
+	// Judge-layer scenarios (refusal / review / routing / consistency /
+	// deference / persona) — run them with the OPC suite when explicitly
+	// requested so a focused pass stays cheap by default.
+	if os.Getenv("EVAL_JUDGE") == "true" {
+		cases = append(cases, BuildJudgeCases(evalCfg, nil)...)
+	}
 	runner := NewRunner(evalCfg, env, cases)
 
 	report := runner.Run(context.Background())

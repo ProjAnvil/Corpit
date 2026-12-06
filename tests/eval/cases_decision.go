@@ -31,15 +31,26 @@ import (
 // 0.35 < the 0.40 default ConsiderThreshold — and a CJK broadcast against
 // English role keywords scores exactly 0 — a cold-start dead zone where
 // decide never fires. ConsiderThreshold=0 admits every broadcast into
-// CONSIDER; ReplyNowThreshold must stay NON-zero (0.95) or Perceive's
-// both-zero guard would restore the defaults, and high enough that nobody
-// bypasses decide via REPLY_NOW. The DECIDE stage, not the perception
-// arithmetic, becomes the gate under test. Eval-only: mutates the
-// in-memory runtimes (agents are already booted when Given runs).
+// CONSIDER. ReplyNowThreshold MUST stay below the mention override's
+// forced composite (0.85) — 0.8 keeps @mentions on the REPLY_NOW fast
+// path — while staying above the broadcast composite ceiling (0.35), so
+// broadcasts still cannot bypass the decide stage. It must also stay
+// NON-zero or Perceive's both-zero guard restores the defaults. The
+// DECIDE stage, not the perception arithmetic, becomes the broadcast gate
+// under test. Eval-only: mutates the in-memory runtimes (agents are
+// already booted when Given runs) — the mutation is registry-global and
+// intentionally persists across cases in one suite run.
 func relaxPerceptionGate(env *EvalEnv) {
 	for _, rt := range env.Engine.AgentRegistry.List() {
 		rt.Profile.Participation.ConsiderThreshold = 0
-		rt.Profile.Participation.ReplyNowThreshold = 0.95
+		rt.Profile.Participation.ReplyNowThreshold = 0.8
+		// bootAgent leaves Participation at the zero value, so
+		// MentionOverride is FALSE in eval runtimes — the @mention boost
+		// to 0.85 has never actually applied here (the both-zero default
+		// fallback masked it before this function set real thresholds).
+		// Restore the production default so mentions keep the REPLY_NOW
+		// fast path.
+		rt.Profile.Participation.MentionOverride = true
 	}
 }
 

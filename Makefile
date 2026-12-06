@@ -1,4 +1,4 @@
-.PHONY: build build-go dev prd web test test-integration test-integration-provider test-e2e test-eval-harness test-eval-real eval-judge lint init start stop restart status clean
+.PHONY: build build-go dev prd web test test-integration test-integration-provider test-e2e test-eval-harness test-eval-judge-harness test-eval-real eval-judge lint init start stop restart status clean
 
 BINARY := corpit
 BUILD_DIR := bin
@@ -43,6 +43,12 @@ test-e2e:
 #     python3 执行真实 hello_world.py（FakeUv 替身，无 uv/无网络）。
 test-eval-harness:
 	go test -tags=eval -run 'TestScripted(OPC|Scenario)Harness' ./tests/eval/ -v -timeout 600s
+
+# Scripted self-calibration for the judge-layer scenarios only (refusal /
+# review groundedness / routing / consistency / deference / persona) —
+# fast iteration without the full OPC suite.
+test-eval-judge-harness:
+	go test -tags=eval -run 'TestScriptedJudgeHarness' ./tests/eval/ -v -timeout 600s
 
 # Real-LLM OPC suite (.env needs EVAL_ENABLED=true + EVAL_OPC=true). Settle
 # delay x repeats dominates the wall clock — the default 10m go-test

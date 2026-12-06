@@ -477,15 +477,26 @@ JSON-RPC 两条路径）在执行前后广播观测数据，含 status
 - `world_state`：任务终态/建房/加人（τ-bench 终态视图）。
 
 判官层 [evaljudge/](../evaljudge/)（uv + python + deepeval）读上述
-trace，映射为 `LLMTestCase` 后跑两个 GEval rubric：`reply_quality`
-（回复切题且不捏造工具结果）、`gating_quality`（该不该回的门控判断）。
-判官 LLM 用 langchain 的 `init_chat_model` 构建——与 Go 引擎同一套
-partner 体系（`EVAL_JUDGE_PARTNER`：openai 默认 / anthropic / ollama /
-gemini，缺省回落 `EVAL_PARTNER`），`EVAL_JUDGE_MODEL/API_KEY/BASE_URL`
-同样回落 `EVAL_*`（openai partner 配 BASE_URL 即兼容 deepseek 等任意
-OpenAI 端点）。总分阈值 `EVAL_JUDGE_THRESHOLD`（默认 0.8），结果写
-`traces/judge_report.json`。确定性断言不进判官层——布尔题留在 Go
-runner。
+trace，映射为 `LLMTestCase` 后按 **rubric 注册表**（`rubrics.py` 的
+`RUBRIC_REGISTRY`，case 名子串 → GEval）打分。代码分区：`base.py`
+（env/trace/模型/报告公共层）、`rubrics.py`（全部 rubric 与注册表，
+加新维度只加一条 `RubricSpec`）、`judge.py`（薄 CLI）、
+`test_judge.py`（pytest 离线单测，`uv run pytest -q`）。rubric 清单：
+`reply_quality`（切题且不捏造）、`gating_quality`（门控/反扩散，
+需 decisions）、`refusal_quality`（越界请求的诚实拒绝）、
+`review_groundedness`（审批有据）、`routing_quality`（专家路由）、
+`consistency_quality`（多轮自洽，需完整对话）、`persona_quality`
+（角色口吻）。判官 LLM 用 langchain 的 `init_chat_model` 构建——与
+Go 引擎同一套 partner 体系（`EVAL_JUDGE_PARTNER`：openai 默认 /
+anthropic / ollama / gemini，缺省回落 `EVAL_PARTNER`），
+`EVAL_JUDGE_MODEL/API_KEY/BASE_URL` 同样回落 `EVAL_*`。总分阈值
+`EVAL_JUDGE_THRESHOLD`（默认 0.8），结果写 `traces/judge_report.json`。
+确定性断言不进判官层——布尔题留在 Go runner。
+
+对应 scenario 在 `tests/eval/cases_judge.go`（J1 越界拒绝 / J2 占位
+交付驳回 / J3 专家路由 / J4 多轮一致 / J5 让位 / J6 角色口吻），
+`make test-eval-judge-harness` 单独自校准；real 模式加
+`EVAL_JUDGE=true` 随 `make test-eval-real` 跑。
 
 ---
 

@@ -157,3 +157,58 @@ func TestScriptedOPCHarness(t *testing.T) {
 			report.Summary.Failed, report.Summary.TotalCases)
 	}
 }
+
+// TestScriptedJudgeHarness runs ONLY the judge-layer scenarios (refusal /
+// review groundedness / routing / consistency / deference / persona) in
+// deterministic scripted mode. Kept separate from the OPC harness so the
+// judge-scenario skeletons can be iterated on quickly:
+//
+//	CORPIT_SCRIPTED_REPORT_DIR=... go test -tags=eval -run TestScriptedJudgeHarness ./tests/eval/ -v
+func TestScriptedJudgeHarness(t *testing.T) {
+	source := NewScriptSource()
+	env := setupScriptedEnv(t, source)
+	defer env.Cleanup()
+
+	cfg := &EvalConfig{
+		Provider:      "scripted",
+		Repeats:       2,
+		PassThreshold: 0.99, // deterministic mode: every repeat must pass
+		TurnTimeout:   120 * time.Second,
+		SettleDelay:   3 * time.Second,
+	}
+	if dir := os.Getenv("CORPIT_SCRIPTED_REPORT_DIR"); dir != "" {
+		cfg.ReportDir = dir
+	} else {
+		cfg.ReportDir = filepath.Join(t.TempDir(), "report")
+	}
+	cfg.resolveTraceDir()
+
+	cases := BuildJudgeCases(cfg, source)
+	runner := NewRunner(cfg, env, cases)
+
+	report := runner.Run(context.Background())
+
+	for _, cr := range report.Cases {
+		if cr.Result != "PASS" {
+			t.Errorf("scripted judge harness case %s FAILED (deterministic mode must always pass — evaluator is broken, not a model gap):", cr.Name)
+			for _, mr := range cr.Metrics {
+				if mr.Result == "PASS" {
+					continue
+				}
+				t.Errorf("  metric %s: %d/%d passed", mr.Name, mr.Passes, mr.Total)
+				for i, run := range mr.Runs {
+					if !run.Passed {
+						t.Errorf("    run %d: %s", i+1, run.Reason)
+					}
+				}
+			}
+			continue
+		}
+		t.Logf("[PASS] %s", cr.Name)
+	}
+
+	if report.Summary.Failed > 0 {
+		t.Fatalf("scripted judge harness: %d/%d cases failed — evaluator is broken, fix before trusting real-LLM verdicts",
+			report.Summary.Failed, report.Summary.TotalCases)
+	}
+}

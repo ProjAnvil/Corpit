@@ -492,6 +492,12 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	// logged but never abort startup — agents just see an empty skill layer.
 	e.syncSkillRegistry(ctx, e.corpID)
 
+	// Validate and repair agent models BEFORE any boot: retired aliases are
+	// cleared, and with exactly one enabled provider config every model-less
+	// agent defaults to that service's model. The repairs persist — this is
+	// the data fix, not a compat shim.
+	e.normalizeAgentModels(ctx, agents)
+
 	for _, agentRec := range agents {
 		if err := e.bootAgent(ctx, agentRec); err != nil {
 			e.logger.Error("failed to boot agent", "name", agentRec.Name, "error", err)
@@ -559,6 +565,14 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	var agentCfg config.AgentConfig
 	json.Unmarshal([]byte(agentRec.Config), &agentCfg)
 
+	// Model validation: retired Claude CLI aliases (sonnet/opus/haiku) can
+	// never resolve on any partner — treat them as empty so the provider
+	// config's pinned model takes over instead of an upstream 400.
+	agentModel := strings.TrimSpace(agentRec.Model)
+	if provider.IsRetiredModelAlias(agentModel) {
+		agentModel = ""
+	}
+
 	profile := agent.Profile{
 		ID:         agentRec.ID,
 		Name:       agentRec.Name,
@@ -567,7 +581,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		Level:      agent.OrgLevel(agentRec.Level),
 		ReportsTo:  agentRec.ReportsTo,
 		Provider:   agentRec.Provider,
-		Model:      agentRec.Model,
+		Model:      agentModel,
 		Personality: agent.PersonalityConfig{
 			Persona:     agentCfg.Personality.Persona,
 			Temperament: agent.Temperament(agentCfg.Personality.Temperament),
@@ -727,7 +741,15 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 
 	maxTurns := profile.MaxTurns
 	if maxTurns <= 0 {
-		maxTurns = 10
+		// 40 (was 10): real multi-file work legitimately needs a dozen-plus
+		// tool rounds — scaffolding a Go project (list → read → write
+		// go.mod/main/tests/README/.gitignore, then a revision pass) hit the
+		// old cap of 10 and the whole turn died on GraphRecursionError,
+		// which is deliberately non-retryable ("increase max_turns" is the
+		// sanctioned remedy, langchain.go isRetryableLangChainError). 40
+		// stays well under the summarizer's own turn budget. Per-agent
+		// "max_turns" config still overrides.
+		maxTurns = 40
 	}
 
 	// workingDir was resolved above under workspace_scope rules (agent
@@ -746,7 +768,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 
 	opts := &provider.QueryOptions{
 		SystemPrompt: systemPrompt,
-		Model:        agentRec.Model,
+		Model:        agentModel,
 		MaxTurns:     maxTurns,
 		Tools:        tools,
 		WorkingDir:   workingDir,

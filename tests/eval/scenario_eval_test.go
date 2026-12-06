@@ -46,6 +46,9 @@ func TestScriptedScenarioHarness(t *testing.T) {
 	} else {
 		cfg.ReportDir = filepath.Join(t.TempDir(), "report")
 	}
+	// Same as the OPC harness: export traces so the judge-layer format is
+	// exercised by the deterministic gate too.
+	cfg.resolveTraceDir()
 
 	cases := BuildScenarioCases(cfg, source)
 	runner := NewRunner(cfg, env, cases)

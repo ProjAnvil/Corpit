@@ -191,4 +191,6 @@ var mcAllToolNames = []string{
 	// social graph queries (DSN_43) + agent search (DSN_49 C1/C2)
 	"corpit_social_query", "corpit_social_connections", "corpit_social_search",
 	"corpit_social_similar",
+	// file surface (scoped write/read — the Write-tool gap DSN_45 left)
+	"corpit_write_file", "corpit_read_file",
 }

@@ -36,8 +36,8 @@ type toolOutputContainsMetric struct {
 
 // ToolOutputContainsMetric creates a metric that passes when the named MCP
 // tool's recorded output contains substring (case-insensitive substring
-// match over the JSON-serialized handler result). Scripted mode only — the
-// recorder is wired by setupScriptedEnv / setupScenarioEnv.
+// match over the JSON-serialized handler result). The recorder is fed by
+// the mcp bridge aspect in both scripted and real-LLM modes.
 func ToolOutputContainsMetric(tool, substring string) Metric {
 	return &toolOutputContainsMetric{tool: tool, substring: substring}
 }
@@ -53,7 +53,7 @@ func (m *toolOutputContainsMetric) Evaluate(trace *EvalTrace) MetricResult {
 	if trace.Deps.ToolResults == nil {
 		return MetricResult{
 			Passed: false,
-			Reason: "no tool-result recorder wired (real-LLM mode does not record handler outputs; scripted mode only)",
+			Reason: "no tool-result recorder wired (environment built without the bridge aspect observer)",
 			Score:  0,
 		}
 	}

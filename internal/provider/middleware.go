@@ -39,6 +39,11 @@ func (l *LoggingProvider) Name() string        { return l.inner.Name() }
 func (l *LoggingProvider) SupportsTools() bool { return l.inner.SupportsTools() }
 func (l *LoggingProvider) Close() error        { return l.inner.Close() }
 
+// Unwrap exposes the wrapped provider so capability probes (ReplyDecider,
+// future optional interfaces) see through the middleware chain instead of
+// silently dropping the inner provider's capabilities.
+func (l *LoggingProvider) Unwrap() AIProvider { return l.inner }
+
 func (l *LoggingProvider) Ping(ctx context.Context) error {
 	return l.inner.Ping(ctx)
 }
@@ -212,6 +217,11 @@ func NewMetricsProvider(inner AIProvider, collector *MetricsCollector) *MetricsP
 func (mp *MetricsProvider) Name() string        { return mp.inner.Name() }
 func (mp *MetricsProvider) SupportsTools() bool { return mp.inner.SupportsTools() }
 func (mp *MetricsProvider) Close() error        { return mp.inner.Close() }
+
+// Unwrap exposes the wrapped provider so capability probes (ReplyDecider,
+// future optional interfaces) see through the middleware chain instead of
+// silently dropping the inner provider's capabilities.
+func (mp *MetricsProvider) Unwrap() AIProvider { return mp.inner }
 
 func (mp *MetricsProvider) Ping(ctx context.Context) error {
 	return mp.inner.Ping(ctx)

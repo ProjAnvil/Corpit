@@ -5,27 +5,35 @@ package eval
 import (
 	"sync"
 	"time"
+
+	"github.com/ProjAnvil/Corpit/internal/observer"
 )
 
-// RecordedToolResult captures the return value of ONE real MCP tool handler
-// invocation performed by the scripted provider. The result is exactly what
-// the production bridge returned to the agent (mcp.Server.bridgeHandler's
-// wrapped map) — recording it only adds observability, never content.
+// RecordedToolResult captures the outcome of ONE real MCP tool handler
+// invocation, observed by the mcp.Server bridge aspect. The result is
+// exactly what the production bridge returned to the agent
+// (mcp.Server.bridgeHandler's wrapped map) — recording it only adds
+// observability, never content.
 //
 // TC-S1 uses this to assert that corpit_run_python_script's output contains
 // the greeting produced by the real hello_world.py execution.
 type RecordedToolResult struct {
-	AgentName string // scripted provider identity ("" when unresolved)
+	CorpID    string
+	AgentID   string
+	AgentName string // bridge session identity (agent display name)
 	Tool      string
-	Args      map[string]any
+	Args      map[string]any // redacted copy (sensitive keys → "[REDACTED]")
 	Result    map[string]any
 	Err       string // handler error text, "" on success
+	Status    string // observer.ToolStatus* constant
+	Duration  time.Duration
 	At        time.Time
 }
 
 // ToolResultRecorder is a thread-safe, append-only log of recorded tool
-// results. It lives on the ScriptSource so every ScriptedProvider instance
-// (one per agent boot) writes into the same shared log; metrics filter by
+// results. It implements observer.ToolObserver so the mcp bridge aspect can
+// feed it directly — scripted AND real-LLM modes record identically, because
+// both invoke tools through the same bridgeHandler. Metrics filter by
 // timestamp to isolate a single repeat's entries.
 type ToolResultRecorder struct {
 	mu      sync.Mutex
@@ -85,4 +93,29 @@ func (r *ToolResultRecorder) Len() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.entries)
+}
+
+// OnToolStart satisfies observer.ToolObserver. The recorder only logs
+// settled outcomes, so starts are dropped.
+func (r *ToolResultRecorder) OnToolStart(observer.ToolCallStart) {}
+
+// OnToolEnd records one settled tool call. This is the single recording
+// path: the mcp bridge aspect fires for every invocation regardless of the
+// provider behind it (scripted or real LLM).
+func (r *ToolResultRecorder) OnToolEnd(end observer.ToolCallEnd) {
+	if r == nil {
+		return
+	}
+	r.Record(RecordedToolResult{
+		CorpID:    end.CorpID,
+		AgentID:   end.AgentID,
+		AgentName: end.AgentName,
+		Tool:      end.Tool,
+		Args:      end.Args,
+		Result:    end.Result,
+		Err:       end.Err,
+		Status:    end.Status,
+		Duration:  end.Duration,
+		At:        end.At,
+	})
 }

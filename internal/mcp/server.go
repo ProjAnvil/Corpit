@@ -17,6 +17,7 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/observer"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/rs/zerolog"
 	slogzerolog "github.com/samber/slog-zerolog/v2"
@@ -57,10 +58,31 @@ type Server struct {
 	// prior DM room" failure mode.
 	lastCreatedRoom map[string]lastRoomEntry
 	lastRoomMu      sync.Mutex
+
+	// toolObs fans tool-call trace aspects (AOP around advice) out to
+	// injected observers — before/after every invocation, both bridge
+	// paths. The server's own interception (permission, rate limit,
+	// execution) is unaffected; observers only receive data.
+	toolObs *observer.Composite
+}
+
+// ServerOption configures a Server at construction time.
+type ServerOption func(*Server)
+
+// WithToolObserver registers a tool-call trace aspect on the server.
+func WithToolObserver(o observer.ToolObserver) ServerOption {
+	return func(s *Server) { s.AddToolObserver(o) }
+}
+
+// AddToolObserver registers a tool-call trace aspect after construction.
+// Nil observers are ignored; aspects fire on both the in-process bridge and
+// the HTTP/SSE JSON-RPC path.
+func (s *Server) AddToolObserver(o observer.ToolObserver) {
+	s.toolObs.Add(o)
 }
 
 // NewServer creates a new MCP server backed by the engine.
-func NewServer(eng *engine.Engine) *Server {
+func NewServer(eng *engine.Engine, opts ...ServerOption) *Server {
 	s := &Server{
 		engine:          eng,
 		sessions:        NewSessionManager(),
@@ -68,9 +90,42 @@ func NewServer(eng *engine.Engine) *Server {
 		limiter:         NewRateLimiter(),
 		logger:          slog.With("component", "mcp"),
 		lastCreatedRoom: make(map[string]lastRoomEntry),
+		toolObs:         observer.NewComposite(),
+	}
+	for _, opt := range opts {
+		opt(s)
 	}
 	s.registerAllTools()
 	return s
+}
+
+// observeToolStart broadcasts the pre-execution aspect for a tool call.
+func (s *Server) observeToolStart(session *Session, tool string, args map[string]any) {
+	s.toolObs.OnToolStart(observer.ToolCallStart{
+		CorpID:    session.CorpID,
+		AgentID:   session.AgentID,
+		AgentName: session.AgentName,
+		Tool:      tool,
+		Args:      redactArgs(args),
+		At:        time.Now(),
+	})
+}
+
+// observeToolEnd broadcasts the settled-outcome aspect for a tool call.
+// result is the wrapped production result (agent-visible view) on ok.
+func (s *Server) observeToolEnd(session *Session, tool string, args map[string]any, status, errText string, result map[string]any, dur time.Duration) {
+	s.toolObs.OnToolEnd(observer.ToolCallEnd{
+		CorpID:    session.CorpID,
+		AgentID:   session.AgentID,
+		AgentName: session.AgentName,
+		Tool:      tool,
+		Args:      redactArgs(args),
+		Status:    status,
+		Result:    result,
+		Err:       errText,
+		Duration:  dur,
+		At:        time.Now(),
+	})
 }
 
 // ListTools returns the schemas of all registered tools.
@@ -245,6 +300,8 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 		}
 	}
 
+	s.observeToolStart(session, params.Name, params.Arguments)
+
 	// Permission check (RBAC)
 	if s.engine != nil && s.engine.PermissionManager != nil {
 		if err := checkToolPermission(ctx, s.engine.PermissionManager, session.AgentID, params.Name); err != nil {
@@ -252,6 +309,7 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 				"error": err.Error(),
 				"args":  redactArgs(params.Arguments),
 			})
+			s.observeToolEnd(session, params.Name, params.Arguments, observer.ToolStatusPermissionDenied, err.Error(), nil, 0)
 			return jsonrpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
@@ -266,6 +324,7 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 		s.logToolEvent(session, params.Name, "rate_limited", map[string]any{
 			"args": redactArgs(params.Arguments),
 		})
+		s.observeToolEnd(session, params.Name, params.Arguments, observer.ToolStatusRateLimited, "rate limit exceeded", nil, 0)
 		return jsonrpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -275,12 +334,15 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 
 	s.auditToolCall(ctx, session, params.Name, params.Arguments)
 
+	started := time.Now()
 	result, err := s.tools.Call(ctx, session, params.Name, params.Arguments)
+	dur := time.Since(started)
 	if err != nil {
 		s.logToolEvent(session, params.Name, "error", map[string]any{
 			"error": err.Error(),
 			"args":  redactArgs(params.Arguments),
 		})
+		s.observeToolEnd(session, params.Name, params.Arguments, observer.ToolStatusError, err.Error(), nil, dur)
 		return jsonrpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -292,6 +354,7 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 		"args":           redactArgs(params.Arguments),
 		"result_preview": truncateString(toJSON(result), 200),
 	})
+	s.observeToolEnd(session, params.Name, params.Arguments, observer.ToolStatusOK, "", wrapToolResult(result), dur)
 
 	return jsonrpcResponse{
 		JSONRPC: "2.0",
@@ -460,6 +523,7 @@ func (s *Server) registerAllTools() {
 	s.registerSkillTools()
 	s.registerWebTools()
 	s.registerSocialTools()
+	s.registerFileTools()
 }
 
 // toolRateCategory maps tool names to rate limit categories.
@@ -613,11 +677,13 @@ func (s *Server) AsProviderTools(agentID, agentName, corpID string) []provider.T
 }
 
 // bridgeHandler wraps an MCP tool handler as a provider.ToolHandler,
-// applying permission checks, rate limiting, auditing, and logging.
+// applying permission checks, rate limiting, auditing, logging, and tool-call
+// trace aspects (before/after every invocation, with handler latency).
 func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolHandler {
 	return func(ctx context.Context, args map[string]any) (map[string]any, error) {
 		redacted := redactArgs(args)
 		slog.Info("mcp bridge: tool called", "tool", toolName, "agent", session.AgentID, "args", redacted)
+		s.observeToolStart(session, toolName, args)
 
 		// Permission check (RBAC)
 		if s.engine != nil && s.engine.PermissionManager != nil {
@@ -627,6 +693,7 @@ func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolH
 					"error": err.Error(),
 					"args":  redacted,
 				})
+				s.observeToolEnd(session, toolName, args, observer.ToolStatusPermissionDenied, err.Error(), nil, 0)
 				return nil, err
 			}
 		}
@@ -635,6 +702,7 @@ func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolH
 		category := toolRateCategory(toolName)
 		if !s.limiter.Allow(session.AgentID, category) {
 			s.logToolEvent(session, toolName, "rate_limited", map[string]any{"args": redacted})
+			s.observeToolEnd(session, toolName, args, observer.ToolStatusRateLimited, "rate limit exceeded", nil, 0)
 			return nil, fmt.Errorf("rate limit exceeded for tool %s", toolName)
 		}
 
@@ -642,13 +710,16 @@ func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolH
 		s.auditToolCall(ctx, session, toolName, args)
 
 		// Execute
+		started := time.Now()
 		result, err := s.tools.Call(ctx, session, toolName, args)
+		dur := time.Since(started)
 		if err != nil {
 			slog.Error("mcp bridge: tool error", "tool", toolName, "error", err)
 			s.logToolEvent(session, toolName, "error", map[string]any{
 				"error": err.Error(),
 				"args":  redacted,
 			})
+			s.observeToolEnd(session, toolName, args, observer.ToolStatusError, err.Error(), nil, dur)
 			return nil, err
 		}
 
@@ -659,6 +730,7 @@ func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolH
 			"args":           redacted,
 			"result_preview": truncateString(resultJSON, 200),
 		})
+		s.observeToolEnd(session, toolName, args, observer.ToolStatusOK, "", wrapped, dur)
 		return wrapped, nil
 	}
 }

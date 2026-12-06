@@ -64,6 +64,26 @@ const (
 	// for the relationship page; it carries no edge payload so the page's
 	// active filters stay authoritative.
 	EventSocialGraphUpdated EventType = "social_graph.updated"
+	// EventToolCallStarted is published before a tool invocation is
+	// attempted (ahead of permission checks), fanned out from the MCP
+	// server's tool-call trace aspects. Data is observer.ToolCallStart.
+	EventToolCallStarted EventType = "tool.call_started"
+	// EventToolCallCompleted is published after a tool invocation settles
+	// (ok/error/permission_denied/rate_limited), including handler
+	// execution latency. Data is observer.ToolCallEnd.
+	EventToolCallCompleted EventType = "tool.call_completed"
+	// EventAgentDecided is published when an agent's explicit decide stage
+	// settles (reply vs silence, with the model's reason). Data is
+	// AgentDecision.
+	EventAgentDecided EventType = "agent.decided"
+	// EventLLMTurnStarted is published before each LLM call (answer or
+	// decide stage), fanned out from the runtime's LLM-turn aspects.
+	// Data is observer.LLMTurnStart.
+	EventLLMTurnStarted EventType = "llm.turn_started"
+	// EventLLMTurnCompleted is published after each LLM call settles,
+	// including the full provider round-trip latency. Data is
+	// observer.LLMTurnEnd.
+	EventLLMTurnCompleted EventType = "llm.turn_completed"
 )
 
 // Event carries data through the event bus.

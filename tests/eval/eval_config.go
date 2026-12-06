@@ -15,9 +15,14 @@ import (
 
 // defaultSettleDelay is the default quiet period waitForAgentActivity waits
 // after the last DB activity before considering the agent turn finished.
-// 45s covers the slowest observed LLM generation time (DeepSeek ~22s) with a
-// wide margin.  See EVAL_SETTLE_DELAY env var to override.
-const defaultSettleDelay = 45 * time.Second
+// 20s suits modern fast models (sub-10s generation) and is backstopped by
+// the in-flight status check, which keeps the runner waiting while any
+// agent is Thinking/Speaking/Working regardless of the quiet window.
+// Slow models (the old DeepSeek 12-22s generation window) need more:
+// set EVAL_SETTLE_DELAY=45s there — the quiet period MUST exceed the
+// model's max generation time or in-flight calls get cancelled (ctx
+// canceled) producing false FAILs.
+const defaultSettleDelay = 20 * time.Second
 
 // EvalConfig holds all configuration read from the .env file.
 type EvalConfig struct {
@@ -45,12 +50,16 @@ type EvalConfig struct {
 	PassThreshold float64
 	TurnTimeout   time.Duration
 	ReportDir     string
+	// TraceDir is where the deepeval-aligned per-repeat trace JSONs are
+	// written (corpit.eval.trace/v1) for the python judge layer.  Defaults
+	// to <ReportDir>/traces; override via EVAL_TRACE_DIR.
+	TraceDir string
 
 	// SettleDelay is the quiet period waitForAgentActivity waits after the
 	// last DB activity before considering the agent turn finished.  It is a
 	// safety net on top of the in-flight status check (see runner.go
-	// anyAgentInFlight).  Default 45s covers the slowest observed LLM
-	// generation (DeepSeek ~22s); override via EVAL_SETTLE_DELAY.
+	// anyAgentInFlight).  Default 20s (fast models); slow models need
+	// EVAL_SETTLE_DELAY=45s.  See defaultSettleDelay for the full rule.
 	SettleDelay time.Duration
 
 	// .env file path (for diagnostics).
@@ -96,6 +105,7 @@ func LoadEvalConfig() (*EvalConfig, error) {
 		// No .env file found — check environment variables as fallback.
 		cfg.loadFromEnv()
 		cfg.resolveReportDir()
+		cfg.resolveTraceDir()
 		return cfg, nil
 	}
 
@@ -103,6 +113,7 @@ func LoadEvalConfig() (*EvalConfig, error) {
 		return nil, err
 	}
 	cfg.resolveReportDir()
+	cfg.resolveTraceDir()
 	return cfg, nil
 }
 
@@ -124,6 +135,25 @@ func (c *EvalConfig) resolveReportDir() {
 		return // can't determine repo root — leave as-is
 	}
 	c.ReportDir = filepath.Join(root, c.ReportDir)
+}
+
+// resolveTraceDir pins TraceDir to an absolute path the same way
+// resolveReportDir does; when unset it defaults to <ReportDir>/traces.
+func (c *EvalConfig) resolveTraceDir() {
+	if c.TraceDir == "" {
+		if c.ReportDir == "" {
+			return
+		}
+		c.TraceDir = filepath.Join(c.ReportDir, "traces")
+	}
+	if filepath.IsAbs(c.TraceDir) {
+		return
+	}
+	root := findRepoRoot()
+	if root == "" {
+		return
+	}
+	c.TraceDir = filepath.Join(root, c.TraceDir)
 }
 
 // findRepoRoot locates the repository root by walking up from the current
@@ -248,6 +278,9 @@ func (c *EvalConfig) applyValues(kv map[string]string) {
 	}
 	if v := kv["EVAL_REPORT_DIR"]; v != "" {
 		c.ReportDir = v
+	}
+	if v := kv["EVAL_TRACE_DIR"]; v != "" {
+		c.TraceDir = v
 	}
 
 	// Parse per-agent overrides: EVAL_AGENT_{NAME}_{FIELD}

@@ -407,7 +407,7 @@ func TestAnyAgentInFlight_AllIdleReturnsFalse(t *testing.T) {
 }
 
 // TestSettleDelay_DefaultAndOverride verifies that EVAL_SETTLE_DELAY is
-// parsed correctly and that the default is 45s.
+// parsed correctly and that the default is 20s.
 func TestSettleDelay_DefaultAndOverride(t *testing.T) {
 	// Default value when EVAL_SETTLE_DELAY is absent.
 	cfg := &EvalConfig{}
@@ -417,8 +417,8 @@ func TestSettleDelay_DefaultAndOverride(t *testing.T) {
 
 	// The default is set in LoadEvalConfig, not applyValues.  Verify it.
 	cfg2 := &EvalConfig{SettleDelay: defaultSettleDelay}
-	assert.Equal(t, 45*time.Second, cfg2.SettleDelay,
-		"defaultSettleDelay should be 45s")
+	assert.Equal(t, 20*time.Second, cfg2.SettleDelay,
+		"defaultSettleDelay should be 20s")
 
 	// Override via EVAL_SETTLE_DELAY.
 	cfg3 := &EvalConfig{SettleDelay: defaultSettleDelay}

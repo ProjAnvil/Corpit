@@ -414,9 +414,10 @@ result-ignore、output-fabrication（谎称已产出）、unnecessary-tool-use�
 描撞上同事名单 → 锚定 `- **Name**: `）、陈旧规则跨 case 劫持。
 
 **已知能力边界**（真 LLM 模式的预期发现，非 bug）：
-- `workfolder/文件产出` W1/K2 的 ArtifactExists 预期 FAIL —— 这是工具面
-  缺口，评估报告会如实呈现（历史注：claude 后端曾独有 Write 工具，
-  已随 DSN_45 退役）。
+- ~~`workfolder/文件产出` W1/K2 的 ArtifactExists 预期 FAIL~~ —— 该工具面
+  缺口已闭合：`corpit_write_file` / `corpit_read_file` 落地（scope 内
+  写/读，与 Stop-hook 产物校验同一套路径权威），scripted 模式同样改走
+  真工具。
 - 生产未接线 WorkCycleScheduler（仅测试使用），"分配后自主执行"
   需人类 @mention 推动一步（M2 场景设计如此）。
 - TaskOrchestrator 的 auto-assign 会与 M1 的"未分配任务"前提竞
@@ -434,9 +435,57 @@ result-ignore、output-fabrication（谎称已产出）、unnecessary-tool-use�
 ### 8.6 运行
 
 ```bash
-make test-eval-harness        # 确定性自检（CI、无密钥）
+make test-eval-harness        # 确定性自检（CI、无密钥），同时导出 trace fixtures
+make test-eval-real           # 真 LLM OPC 套件（EVAL_ENABLED=true + EVAL_OPC=true，2h 超时）
 go test -tags=eval tests/eval/ -run TestEvalSuite -v   # 真 LLM 全套
+make eval-judge               # uv+python+deepeval 判官层（读 traces/，打分到 judge_report.json）
+cd evaljudge && uv run judge.py --check   # 判官层离线自检（无 API key）
 ```
+
+### 8.7 工具调用切面观测（tool-call aspects）
+
+MCP 桥接层内建 AOP 式切面：每次工具调用（in-process bridge 与
+JSON-RPC 两条路径）在执行前后广播观测数据，含 status
+（ok/error/permission_denied/rate_limited）、handler 返回值（agent
+视角的 wrapped 结果）、错误文本与执行耗时。切面不改变调用本身，
+拦截（权限/限流）仍归组件所有。
+
+- 接口与实现：[internal/observer/](../internal/observer/)——
+  `ToolObserver`（OnToolStart/OnToolEnd）、`Composite` 扇出、
+  `ToolStats` 聚合每工具延迟（mean/max/p95）与错误率。
+- 注入点：`mcp.NewServer(eng, mcp.WithToolObserver(o))` 或构造后
+  `server.AddToolObserver(o)`；生产 api 层自动挂 EventBus 适配器
+  （事件 `tool.call_started` / `tool.call_completed`，Data 为
+  `observer.ToolCallStart/End`）。
+- eval 侧：`ToolResultRecorder` 直接实现 `ToolObserver`，由
+  mcp bridge 喂入——**scripted 与真 LLM 模式走同一条记录路径**，
+  `ToolOutputContainsMetric` 在真 LLM 模式下同样可用（此前仅
+  scripted 可断工具输出）。敏感参数在进入切面前已 redact。
+
+### 8.8 trace 导出与判官层（deepeval）
+
+每次 repeat 结束，runner 把全部观测导出为一个 JSON（schema
+`corpit.eval.trace/v1`，默认 `tests/eval/report/traces/`，
+`EVAL_TRACE_DIR` 可覆盖）：
+
+- `input` / `actual_output` / `messages`：触发消息与 agent 回复终文；
+- `tools_called[]`：`{name, input_parameters, output, status, error,
+  duration_ms, agent}`——前三个键对齐 deepeval `LLMTestCase.tools_called`
+  的 `ToolCall` 形状；
+- `decisions[]`：decide 门控结果（reply/silence + 模型理由，事件
+  `agent.decided`）——群聊自我评估的判官输入；
+- `world_state`：任务终态/建房/加人（τ-bench 终态视图）。
+
+判官层 [evaljudge/](../evaljudge/)（uv + python + deepeval）读上述
+trace，映射为 `LLMTestCase` 后跑两个 GEval rubric：`reply_quality`
+（回复切题且不捏造工具结果）、`gating_quality`（该不该回的门控判断）。
+判官 LLM 用 langchain 的 `init_chat_model` 构建——与 Go 引擎同一套
+partner 体系（`EVAL_JUDGE_PARTNER`：openai 默认 / anthropic / ollama /
+gemini，缺省回落 `EVAL_PARTNER`），`EVAL_JUDGE_MODEL/API_KEY/BASE_URL`
+同样回落 `EVAL_*`（openai partner 配 BASE_URL 即兼容 deepseek 等任意
+OpenAI 端点）。总分阈值 `EVAL_JUDGE_THRESHOLD`（默认 0.8），结果写
+`traces/judge_report.json`。确定性断言不进判官层——布尔题留在 Go
+runner。
 
 ---
 

@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/ProjAnvil/Corpit/internal/observer"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 )
 
@@ -61,6 +63,14 @@ type ScriptedRule struct {
 	// Once consumes the rule after its first match (use for create-type
 	// tools whose re-execution is not idempotent).
 	Once bool
+	// Decision scripts the decide stage (broadcast gating): when set,
+	// DecideReply returns exactly this and the answer stage only runs when
+	// Reply is true.  When nil, a matched rule still defaults to SILENCE in
+	// the decide stage — broadcast behaviour stays identical to the
+	// pre-decider world (no rule → silence), so only rules that explicitly
+	// opt in can speak on broadcast messages.  Mention-path (REPLY_NOW)
+	// behaviour is unaffected by this field.
+	Decision *ScriptedDecision
 	// FileWrites execute before tool calls (mirrors an agent organising its
 	// work folder before updating the board).
 	FileWrites []ScriptedFileWrite
@@ -68,6 +78,12 @@ type ScriptedRule struct {
 	ToolUses []ScriptedToolUse
 	// Reply is the final text the agent sends back to the room.
 	Reply string
+}
+
+// ScriptedDecision scripts one decide-stage outcome.
+type ScriptedDecision struct {
+	Reply  bool
+	Reason string
 }
 
 // ScriptSource is the shared, thread-safe rule registry consulted by every
@@ -150,6 +166,24 @@ func (s *ScriptSource) match(agentName, prompt string) (ScriptedRule, bool) {
 	return ScriptedRule{}, false
 }
 
+// peek returns the first rule matching (agent, prompt) WITHOUT consuming it.
+// The decide stage uses this so a decide-REPLY leaves the rule in place for
+// the subsequent answer call (which executes FileWrites/ToolUses/Reply and
+// performs the normal Once consumption).
+func (s *ScriptSource) peek(agentName, prompt string) (ScriptedRule, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, rule := range s.rules {
+		if rule.ForAgent != "" && rule.ForAgent != agentName {
+			continue
+		}
+		if rule.Match != "" && strings.Contains(prompt, rule.Match) {
+			return rule, true
+		}
+	}
+	return ScriptedRule{}, false
+}
+
 // ScriptedProvider implements provider.AIProvider with rule-driven
 // deterministic behaviour.  Tool invocations go through the real handlers
 // injected at construction (the engine's MCP bridge tools), so side effects
@@ -191,10 +225,43 @@ func (p *ScriptedProvider) SupportsTools() bool { return true }
 // Close is a no-op.
 func (p *ScriptedProvider) Close() error { return nil }
 
+// DecideReply implements provider.ReplyDecider: it scripts the decide stage
+// (broadcast gating) from the same rules that drive the answer stage, using
+// a NON-consuming lookup so a decide-REPLY leaves the rule available to the
+// answer call.
+//
+// Semantics (deliberately conservative — broadcast must stay identical to
+// the pre-decider world unless a rule explicitly opts in):
+//
+//	rule matches, Decision set   → that decision verbatim
+//	rule matches, Decision nil   → SILENCE ("no explicit decision")
+//	no rule matches              → SILENCE ("no rule matched")
+//
+// It NEVER returns an error (ReplyDecider contract: the decide stage must
+// degrade to silence, never fail the pipeline).
+func (p *ScriptedProvider) DecideReply(_ context.Context, dc *provider.DecideContext) (*provider.ReplyDecision, error) {
+	if dc == nil {
+		return &provider.ReplyDecision{Reply: false, Reason: "scripted: no decide context"}, nil
+	}
+	rule, ok := p.source.peek(p.agentName, dc.TriggerMessage)
+	if !ok {
+		return &provider.ReplyDecision{Reply: false, Reason: "scripted: no rule matched"}, nil
+	}
+	if rule.Decision == nil {
+		return &provider.ReplyDecision{Reply: false, Reason: "scripted: rule matched but carries no explicit decision"}, nil
+	}
+	return &provider.ReplyDecision{Reply: rule.Decision.Reply, Reason: rule.Decision.Reason}, nil
+}
+
 // scriptedNoRuleReply is returned when no rule matches the prompt.  A text
 // reply (rather than an error) keeps the scheduler flow intact and makes the
 // miss visible in the eval report's agent-messages section.
 const scriptedNoRuleReply = "(scripted: no rule matched this prompt)"
+
+// scriptedFileWriteTool is the pseudo tool name recorded for deterministic
+// FileWrites so traces carry file-creation evidence (see the FileWrites
+// loop below). It never matches a real MCP tool name.
+const scriptedFileWriteTool = "script_file_write"
 
 // QuerySync applies the first matching rule: file writes, then tool calls
 // (through the real handlers), then the scripted reply text.
@@ -218,6 +285,9 @@ func (p *ScriptedProvider) QuerySync(ctx context.Context, prompt string, opts *p
 	}
 
 	// 1. File writes (deterministic stand-in for the CLI Write tool).
+	// Each write is recorded as a pseudo tool call so the trace/judge layer
+	// sees the same evidence a real Write tool call would leave — without
+	// this, output-based judging flags the scripted reply as fabricated.
 	for _, fw := range rule.FileWrites {
 		path := fw.Path
 		if !filepath.IsAbs(path) && effective != nil && effective.WorkingDir != "" {
@@ -229,6 +299,14 @@ func (p *ScriptedProvider) QuerySync(ctx context.Context, prompt string, opts *p
 		if err := os.WriteFile(path, []byte(fw.Content), 0o644); err != nil {
 			return nil, fmt.Errorf("scripted file write %s: %w", path, err)
 		}
+		p.source.results.Record(RecordedToolResult{
+			AgentName: p.agentName,
+			Tool:      scriptedFileWriteTool,
+			Args:      map[string]any{"path": path},
+			Result:    map[string]any{"content_bytes": len(fw.Content)},
+			Status:    observer.ToolStatusOK,
+			At:        time.Now(),
+		})
 	}
 
 	// 2. Tool calls through the real handlers (openai.go executeTool pattern).
@@ -245,16 +323,15 @@ func (p *ScriptedProvider) QuerySync(ctx context.Context, prompt string, opts *p
 			args = map[string]any{}
 		}
 		toolRes, err := handler(ctx, args)
+		_ = toolRes // recorded by the bridge aspect; only err gates the loop
 		if err != nil {
 			slog.Error("scripted tool call failed", "agent", p.agentName, "tool", tu.Tool, "args", args, "error", err)
-			// Record the failure too — an errored call must not silently look
-			// like success in output-based metrics.
-			p.source.results.RecordNow(p.agentName, tu.Tool, args, nil, err.Error())
+			// Outcome recording happens in the mcp bridge aspect (the
+			// handler IS the bridge), so failures are recorded there too.
 			return nil, fmt.Errorf("scripted tool call %s: %w", tu.Tool, err)
 		}
-		// Record what the REAL handler returned (agent-side view). This is
-		// observation only — the value comes from the production bridge.
-		p.source.results.RecordNow(p.agentName, tu.Tool, args, toolRes, "")
+		// The bridge aspect records the REAL handler return (agent-side
+		// view); this loop only assembles the trajectory blocks.
 		useBlocks = append(useBlocks, provider.ContentBlock{
 			Type:     provider.ContentToolUse,
 			ToolName: tu.Tool,

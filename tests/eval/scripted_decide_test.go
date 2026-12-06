@@ -1,0 +1,94 @@
+//go:build eval
+
+package eval
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/ProjAnvil/Corpit/internal/provider"
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
+)
+
+func newDecideCtx(trigger string) *provider.DecideContext {
+	return &provider.DecideContext{TriggerMessage: trigger}
+}
+
+func TestScriptedDecideExplicitDecision(t *testing.T) {
+	source := NewScriptSource()
+	source.AddAgent("Bob")
+	source.Add(ScriptedRule{
+		Once: true, ForAgent: "Bob", Match: "risk-review",
+		Decision: &ScriptedDecision{Reply: true, Reason: "my domain"},
+		Reply:    "answer",
+	})
+	p := NewScriptedProvider(source, nil, &provider.QueryOptions{SystemPrompt: "- **Name**: Bob"})
+
+	dec, err := p.DecideReply(context.Background(), newDecideCtx("风险盘点 risk-review 请回答"))
+	require.NoError(t, err)
+	require.NotNil(t, dec)
+	assert.True(t, dec.Reply)
+	assert.Equal(t, "my domain", dec.Reason)
+
+	// peek must not consume: the answer stage still matches the rule.
+	rule, ok := source.match("Bob", "…risk-review…")
+	require.True(t, ok, "decide must leave the rule for the answer stage")
+	assert.Equal(t, "answer", rule.Reply)
+}
+
+func TestScriptedDecideSilenceSemantics(t *testing.T) {
+	source := NewScriptSource()
+	source.AddAgent("Alice")
+	source.AddAgent("Diana")
+	// Matched rule WITHOUT explicit Decision → silence (conservative
+	// default keeps pre-decider broadcast behaviour; no opt-in, no voice).
+	source.Add(ScriptedRule{ForAgent: "Alice", Match: "risk", Reply: "would have replied"})
+	p := NewScriptedProvider(source, nil, &provider.QueryOptions{SystemPrompt: "- **Name**: Alice"})
+
+	dec, err := p.DecideReply(context.Background(), newDecideCtx("risk question"))
+	require.NoError(t, err)
+	require.NotNil(t, dec)
+	assert.False(t, dec.Reply)
+	assert.Contains(t, dec.Reason, "no explicit decision")
+
+	// No rule match at all → silence.
+	d2, err := NewScriptedProvider(source, nil, &provider.QueryOptions{SystemPrompt: "- **Name**: Diana"}).
+		DecideReply(context.Background(), newDecideCtx("risk question"))
+	require.NoError(t, err)
+	assert.False(t, d2.Reply)
+	assert.Contains(t, d2.Reason, "no rule matched")
+
+	// Nil context → silence, never an error (ReplyDecider contract).
+	dec3, err := p.DecideReply(context.Background(), nil)
+	require.NoError(t, err)
+	assert.False(t, dec3.Reply)
+}
+
+func TestExactlyOneReplierMetric(t *testing.T) {
+	deps := &EvalDeps{AgentNameToID: map[string]string{"Alice": "ag-1", "Bob": "ag-2"}}
+
+	one := &EvalTrace{
+		Deps: deps,
+		AgentMessages: []*repository.Message{
+			{SenderID: "ag-2", Content: "要点总结"},
+		},
+	}
+	res := ExactlyOneAgentRepliedMetric().Evaluate(one)
+	assert.True(t, res.Passed)
+	assert.Contains(t, res.Reason, "Bob(1 msgs)")
+
+	two := &EvalTrace{
+		Deps: deps,
+		AgentMessages: []*repository.Message{
+			{SenderID: "ag-1", Content: "我也来说"},
+			{SenderID: "ag-1", Content: "补充"},
+			{SenderID: "ag-2", Content: "要点总结"},
+		},
+	}
+	res2 := ExactlyOneAgentRepliedMetric().Evaluate(two)
+	assert.False(t, res2.Passed)
+	assert.Contains(t, res2.Reason, "diffusion")
+}

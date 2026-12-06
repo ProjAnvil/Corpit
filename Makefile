@@ -1,4 +1,4 @@
-.PHONY: build build-go dev prd web test test-integration test-integration-provider test-e2e test-eval-harness lint init start stop restart status clean
+.PHONY: build build-go dev prd web test test-integration test-integration-provider test-e2e test-eval-harness test-eval-real eval-judge lint init start stop restart status clean
 
 BINARY := corpit
 BUILD_DIR := bin
@@ -43,6 +43,21 @@ test-e2e:
 #     python3 执行真实 hello_world.py（FakeUv 替身，无 uv/无网络）。
 test-eval-harness:
 	go test -tags=eval -run 'TestScripted(OPC|Scenario)Harness' ./tests/eval/ -v -timeout 600s
+
+# Real-LLM OPC suite (.env needs EVAL_ENABLED=true + EVAL_OPC=true). Settle
+# delay x repeats dominates the wall clock — the default 10m go-test
+# timeout truncates tail cases into false failures, hence 2h. Also exports
+# deepeval-aligned trace JSON to tests/eval/report/traces/
+# (corpit.eval.trace/v1).
+test-eval-real:
+	EVAL_OPC=true go test -tags=eval -run TestOPCEvalSuite ./tests/eval/ -v -timeout 2h
+
+# uv + python + deepeval judge layer: reads the exported trace JSON and
+# scores reply quality / gating decisions via LLM-as-judge. Judge model
+# config comes from .env (EVAL_JUDGE_*, falling back to EVAL_*). Use
+# --check for the offline self-test (no API key needed).
+eval-judge:
+	cd evaljudge && uv run judge.py --traces ../tests/eval/report/traces
 
 lint:
 	go vet ./...

@@ -58,6 +58,13 @@ tests/eval/report/
 # DSN_35 eval generated reports (any path — ReportDir is CWD-relative)
 **/eval_report.json
 **/eval_report.md
+# Judge-layer verdicts (any path — TraceDir is overridable)
+**/judge_report.json
+
+# Python judge layer (evaljudge/) runtime artifacts; uv.lock is committed
+evaljudge/.venv/
+evaljudge/__pycache__/
+evaljudge/.deepeval/
 
 # Playwright E2E
 web/test-results/

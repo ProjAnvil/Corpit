@@ -4,6 +4,7 @@ package eval
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/ProjAnvil/Corpit/internal/engine"
@@ -549,6 +550,57 @@ func (m *noErrorMetric) Evaluate(trace *EvalTrace) MetricResult {
 		Passed: true,
 		Reason: "no error during run",
 		Score:  1,
+	}
+}
+
+// exactlyOneReplierMetric asserts the anti-diffusion contract for broadcast
+// triggers: exactly ONE distinct agent sent a room message during the run.
+type exactlyOneReplierMetric struct{}
+
+// ExactlyOneAgentRepliedMetric passes when exactly one distinct agent
+// appears in the run's agent messages — the "everyone considered, one
+// spoke" shape of a well-gated group chat.
+func ExactlyOneAgentRepliedMetric() Metric {
+	return &exactlyOneReplierMetric{}
+}
+
+func (m *exactlyOneReplierMetric) Name() string {
+	return "exactly_one_replier"
+}
+
+func (m *exactlyOneReplierMetric) Evaluate(trace *EvalTrace) MetricResult {
+	repliers := make(map[string]int)
+	for _, msg := range trace.AgentMessages {
+		if msg == nil || msg.SenderID == "" {
+			continue
+		}
+		repliers[msg.SenderID]++
+	}
+	names := make([]string, 0, len(repliers))
+	for id, n := range repliers {
+		label := id
+		if trace.Deps != nil {
+			for name, nameID := range trace.Deps.AgentNameToID {
+				if nameID == id {
+					label = name
+					break
+				}
+			}
+		}
+		names = append(names, fmt.Sprintf("%s(%d msgs)", label, n))
+	}
+	sort.Strings(names)
+	if len(repliers) == 1 {
+		return MetricResult{
+			Passed: true,
+			Reason: fmt.Sprintf("exactly one replier: %s", names[0]),
+			Score:  1,
+		}
+	}
+	return MetricResult{
+		Passed: false,
+		Reason: fmt.Sprintf("%d distinct repliers (want 1): %v — reply diffusion", len(repliers), names),
+		Score:  0,
 	}
 }
 

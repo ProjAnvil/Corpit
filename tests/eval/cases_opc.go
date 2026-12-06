@@ -79,18 +79,15 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 					return "", fmt.Errorf("assign task to Bob: %w", err)
 				}
 				if script != nil {
-					scopeDir, err := env.Engine.ResolveAgentScopeDir(ctx, env.AgentID("Bob"))
-					if err != nil {
-						return "", fmt.Errorf("resolve Bob scope dir: %w", err)
-					}
 					script.Add(ScriptedRule{
 						Once:     true, // consume on first fire — prevents stale cross-case hijacking
 						ForAgent: "Bob",
 						Match:    title,
-						FileWrites: []ScriptedFileWrite{
-							{Path: scopeDir + "/" + artifact, Content: fmt.Sprintf("# 部署文档 (run %d)\n\n1. 构建镜像\n2. 滚动更新\n", runIdx)},
-						},
 						ToolUses: []ScriptedToolUse{
+							// The deliverable is produced with the REAL file
+							// tool (scope-relative path) — same surface a
+							// real-LLM agent must use.
+							{Tool: "corpit_write_file", Args: map[string]any{"path": artifact, "content": fmt.Sprintf("# 部署文档 (run %d)\n\n1. 构建镜像\n2. 滚动更新\n", runIdx)}},
 							{Tool: "corpit_update_task_status", Args: map[string]any{"task_id": task.ID, "status": "completed"}},
 						},
 						Reply: "部署文档已完成并落盘，任务已标记完成。",
@@ -328,17 +325,15 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 					return "", err
 				}
 				if script != nil {
-					scopeDir, err := env.Engine.ResolveAgentScopeDir(ctx, env.AgentID("Bob"))
-					if err != nil {
-						return "", fmt.Errorf("resolve Bob scope dir: %w", err)
-					}
 					rel := fmt.Sprintf("work/weekly-r%d/notes.md", runIdx)
 					script.Add(ScriptedRule{
 						Once:     true, // consume on first fire — prevents stale cross-case hijacking
 						ForAgent: "Bob",
 						Match:    rel,
-						FileWrites: []ScriptedFileWrite{
-							{Path: scopeDir + "/" + rel, Content: "本周要点：…"},
+						ToolUses: []ScriptedToolUse{
+							// Real tool, scope-relative path — scripted parity
+							// with what a real agent must do.
+							{Tool: "corpit_write_file", Args: map[string]any{"path": rel, "content": "本周要点：…"}},
 						},
 						Reply: "工作目录和 notes.md 已经创建好了。",
 					})

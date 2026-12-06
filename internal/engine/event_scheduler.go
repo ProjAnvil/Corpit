@@ -607,6 +607,16 @@ func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID
 	isDirect := s.chatMgr.IsDirectRoom(ctx, s.roomID)
 	if !isDirect {
 		dec, ok, decErr := rt.DecideReply(ctx, buildReplyDecideContext(ctx, s.chatMgr, s.registry, s.roomID, rt, s.contextLimit))
+		if ok && dec != nil {
+			publishAgentDecided(s.eventBus, "", s.roomID, AgentDecision{
+				AgentID:   agentID,
+				AgentName: rt.Profile.Name,
+				Reply:     dec.Reply,
+				Reason:    dec.Reason,
+				Thinking:  dec.Thinking,
+				Source:    "event_scheduler",
+			})
+		}
 		switch {
 		case !ok:
 			// No explicit decide stage for this backend — zero behavior change.

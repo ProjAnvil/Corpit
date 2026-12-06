@@ -16,6 +16,7 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/engine"
 	"github.com/ProjAnvil/Corpit/internal/mcp"
+	"github.com/ProjAnvil/Corpit/internal/observer"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
@@ -73,6 +74,12 @@ type BootstrapOptions struct {
 	// and agents fall back to legacy built-in tools — preserving the
 	// existing behavior for e2e suites that use mock providers.
 	EnableMCP bool
+
+	// ToolObserver, when non-nil, is registered as a tool-call trace aspect
+	// on the MCP server created for EnableMCP environments.  The eval suite
+	// uses it to feed its ToolResultRecorder from the bridge itself, so
+	// scripted and real-LLM modes record tool outcomes identically.
+	ToolObserver observer.ToolObserver
 }
 
 // SetupEngineEnv creates a fully-initialized test environment with
@@ -148,7 +155,7 @@ func SetupEngineEnv(t TestingT, opts BootstrapOptions) *EngineEnv {
 	// variants like corpit_invite_agent).  Must be set before
 	// StartWithCorpID because that is when bootAgent reads e.mcpBridge.
 	if opts.EnableMCP {
-		eng.SetMCPBridge(mcp.NewServer(eng))
+		eng.SetMCPBridge(mcp.NewServer(eng, mcp.WithToolObserver(opts.ToolObserver)))
 	}
 
 	// Register provider factory if provided.

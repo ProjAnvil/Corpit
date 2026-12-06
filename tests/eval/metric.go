@@ -11,6 +11,7 @@ import (
 
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/observer"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -77,11 +78,11 @@ type EvalDeps struct {
 	AgentNameToID map[string]string // agent display name -> agent ID
 	Registry      *engine.AgentRegistry
 
-	// ToolResults, when non-nil, exposes the tool OUTPUT log recorded by the
-	// ScriptedProvider (what the real MCP handlers returned to the agent).
-	// Only scripted mode populates it; real-LLM mode leaves it nil and
-	// output-based metrics report a clear "not recorded" failure instead of a
-	// false pass. See ToolOutputContainsMetric (TC-S1).
+	// ToolResults, when non-nil, exposes the tool OUTCOME log recorded by
+	// the mcp bridge aspect (what the real handlers returned to the agent,
+	// with status and latency). Both scripted and real-LLM modes populate
+	// it — the bridge is the single recording path. See
+	// ToolOutputContainsMetric (TC-S1).
 	ToolResults *ToolResultRecorder
 }
 
@@ -112,6 +113,14 @@ type EvalTrace struct {
 	ToolCalls     []ToolCallRecord
 	Decisions     []*repository.DecisionRecord
 	MentionEvents []engine.Event
+	// AgentDecisions captures the explicit decide-stage outcomes (reply vs
+	// silence with reason, engine.EventAgentDecided) observed during this
+	// run — the group-chat gating signal for the judge layer.
+	AgentDecisions []engine.AgentDecision
+	// LLMTurns captures settled LLM calls (engine.EventLLMTurnCompleted):
+	// answer/decide stage, round-trip latency, error attribution, response
+	// size. Judge-layer signal for "which stage is slow / where it failed".
+	LLMTurns []observer.LLMTurnEnd
 	// RoomsCreated is the live-captured list of rooms created during this
 	// run (subscribed to engine.EventRoomCreated).  Used by
 	// RoomExistsMetric / ToolCalledMetric("corpit_create_room") instead of

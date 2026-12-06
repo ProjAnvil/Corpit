@@ -905,6 +905,11 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	// base_url above. Empty string keeps the auto mode (BaseURL heuristic).
 	opts.APIStyle = apiStyle
 
+	// External env injection (CORPIT_PROVIDER_*): explicit overrides on top
+	// of the resolved profile — see provider_env.go. Partner-scoped names
+	// beat global ones; unset variables change nothing.
+	applyProviderEnvOverrides(opts)
+
 	prov, err := e.ProviderRegistry.Create(providerName, tools, opts)
 	if err != nil {
 		return fmt.Errorf("create provider: %w", err)
@@ -918,6 +923,9 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 
 	rt := agent.NewRuntime(profile, aiProv, e.MemoryManager)
 	rt.WithWorkspace(agentRec.WorkspaceDir)
+	// LLM-turn trace aspects fan out onto the EventBus (answer + decide
+	// stages, with round-trip latency and error attribution).
+	rt.WithLLMObserver(NewEventBusLLMObserver(e.EventBus))
 	if e.agentLogger != nil {
 		rt.WithCorpLogger(e.agentLogger)
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/Corpit/internal/memory"
+	"github.com/ProjAnvil/Corpit/internal/observer"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 )
 
@@ -22,6 +23,11 @@ type Runtime struct {
 
 	// corpLogger is an optional corp-level file logger for persistent agent activity logs.
 	corpLogger *slog.Logger
+
+	// llmObs fans LLM-turn trace aspects (AOP around advice) out to
+	// injected observers — one start/end pair per model call (answer or
+	// decide stage). Injected via WithLLMObserver; nil absorbs.
+	llmObs *observer.LLMComposite
 
 	// Context fields — injected after construction via With* methods.
 	WorkspaceDir string
@@ -71,6 +77,50 @@ func NewRuntime(profile Profile, prov provider.AIProvider, memMgr *memory.Manage
 }
 
 // WithWorkspace sets the agent's workspace directory.
+// WithLLMObserver registers an LLM-turn trace aspect on this runtime.
+// Nil observers are ignored; aspects fire around every model call.
+func (r *Runtime) WithLLMObserver(o observer.LLMObserver) *Runtime {
+	if o == nil {
+		return r
+	}
+	if r.llmObs == nil {
+		r.llmObs = observer.NewLLMComposite()
+	}
+	r.llmObs.Add(o)
+	return r
+}
+
+// observeLLMTurnStart broadcasts the pre-call aspect for one LLM turn.
+func (r *Runtime) observeLLMTurnStart(purpose string) {
+	if r.llmObs == nil {
+		return
+	}
+	r.llmObs.OnLLMTurnStart(observer.LLMTurnStart{
+		AgentID:   r.Profile.ID,
+		AgentName: r.Profile.Name,
+		Purpose:   purpose,
+		At:        time.Now(),
+	})
+}
+
+// observeLLMTurnEnd broadcasts the settled-outcome aspect for one LLM turn.
+func (r *Runtime) observeLLMTurnEnd(purpose, status, errText string, dur time.Duration, inputLen, responseLen int) {
+	if r.llmObs == nil {
+		return
+	}
+	r.llmObs.OnLLMTurnEnd(observer.LLMTurnEnd{
+		AgentID:     r.Profile.ID,
+		AgentName:   r.Profile.Name,
+		Purpose:     purpose,
+		Status:      status,
+		Err:         errText,
+		Duration:    dur,
+		InputLen:    inputLen,
+		ResponseLen: responseLen,
+		At:          time.Now(),
+	})
+}
+
 func (r *Runtime) WithWorkspace(dir string) *Runtime {
 	r.WorkspaceDir = dir
 	return r
@@ -139,10 +189,12 @@ func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb Status
 		"message_len", len(message),
 		"status", "thinking")
 	start := time.Now()
+	r.observeLLMTurnStart(observer.LLMPurposeAnswer)
 
 	msgs, err := r.provider.QuerySync(ctx, message, r.buildQueryOptions())
 	if err != nil {
 		elapsed := time.Since(start)
+		r.observeLLMTurnEnd(observer.LLMPurposeAnswer, observer.LLMStatusError, err.Error(), elapsed, len(message), 0)
 		r.SetStatus(StatusIdle)
 		if cb != nil {
 			cb(StatusIdle, "")
@@ -186,6 +238,7 @@ func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb Status
 	}
 
 	elapsed := time.Since(start)
+	r.observeLLMTurnEnd(observer.LLMPurposeAnswer, observer.LLMStatusOK, "", elapsed, len(message), len(response))
 	r.SetStatus(StatusIdle)
 	if cb != nil {
 		cb(StatusIdle, "")
@@ -274,10 +327,12 @@ func (r *Runtime) runStream(ctx context.Context, message string, statusCB Status
 		"room", r.CurrentRoom(),
 		"message_len", len(message))
 	start := time.Now()
+	r.observeLLMTurnStart(observer.LLMPurposeAnswer)
 
 	msgs, err := query(ctx)
 	if err != nil {
 		elapsed := time.Since(start)
+		r.observeLLMTurnEnd(observer.LLMPurposeAnswer, observer.LLMStatusError, err.Error(), elapsed, len(message), 0)
 		r.SetStatus(StatusIdle)
 		if statusCB != nil {
 			statusCB(StatusIdle, "")
@@ -320,6 +375,7 @@ func (r *Runtime) runStream(ctx context.Context, message string, statusCB Status
 	}
 
 	elapsed := time.Since(start)
+	r.observeLLMTurnEnd(observer.LLMPurposeAnswer, observer.LLMStatusOK, "", elapsed, len(message), len(response))
 	r.SetStatus(StatusIdle)
 	if statusCB != nil {
 		statusCB(StatusIdle, "")
@@ -362,11 +418,36 @@ func (r *Runtime) GetProvider() provider.AIProvider {
 // a construction-level failure and callers decide their own fallback
 // (fail-open for gating paths, silence for the monologue-replacement path).
 func (r *Runtime) DecideReply(ctx context.Context, dc *provider.DecideContext) (dec *provider.ReplyDecision, ok bool, err error) {
-	decider, ok := r.provider.(provider.ReplyDecider)
-	if !ok {
+	// Capability probe walks the middleware chain (LoggingProvider /
+	// MetricsProvider implement Unwrap) so a wrapped provider's decide
+	// stage is not silently dropped by the wrapper. Depth-capped against
+	// pathological (cyclic) wrapper chains.
+	p := r.provider
+	var decider provider.ReplyDecider
+	for range 8 {
+		if d, ok := p.(provider.ReplyDecider); ok {
+			decider = d
+			break
+		}
+		u, ok := p.(interface{ Unwrap() provider.AIProvider })
+		if !ok {
+			return nil, false, nil
+		}
+		p = u.Unwrap()
+	}
+	if decider == nil {
 		return nil, false, nil
 	}
+	start := time.Now()
+	r.observeLLMTurnStart(observer.LLMPurposeDecide)
 	dec, err = decider.DecideReply(ctx, dc)
+	status := observer.LLMStatusOK
+	errText := ""
+	if err != nil {
+		status = observer.LLMStatusError
+		errText = err.Error()
+	}
+	r.observeLLMTurnEnd(observer.LLMPurposeDecide, status, errText, time.Since(start), len(dc.TriggerMessage), 0)
 	return dec, true, err
 }
 

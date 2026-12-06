@@ -103,6 +103,9 @@ func TestOPCEvalSuite(t *testing.T) {
 	// script=nil → real-LLM mode: the model itself decides whether/how to
 	// call the corpit_* tools; the τ-bench world-state metrics judge.
 	cases := BuildOPCCases(evalCfg, nil)
+	// Broadcast-gating cases: TC-D7 doubles as the reply-diffusion probe
+	// (exactly-one vs both-qualified-answering).
+	cases = append(cases, BuildDecisionCases(evalCfg, nil)...)
 	runner := NewRunner(evalCfg, env, cases)
 
 	report := runner.Run(context.Background())

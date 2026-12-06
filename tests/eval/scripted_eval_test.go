@@ -57,6 +57,9 @@ func setupScriptedEnv(t *testing.T, source *ScriptSource) *EvalEnv {
 			ProviderName:       "scripted",
 			ProviderConfigJSON: "{}",
 			EnableMCP:          true,
+			// The bridge aspect is the single recording path — the scripted
+			// provider no longer records tool results itself.
+			ToolObserver: source.Results(),
 		}),
 	}
 
@@ -67,6 +70,7 @@ func setupScriptedEnv(t *testing.T, source *ScriptSource) *EvalEnv {
 	env.Deps = &EvalDeps{
 		AgentNameToID: nameToID,
 		Registry:      env.Engine.AgentRegistry,
+		ToolResults:   source.Results(),
 	}
 
 	// Stop the task orchestrator in scripted mode: its auto-decompose /
@@ -113,8 +117,14 @@ func TestScriptedOPCHarness(t *testing.T) {
 	} else {
 		cfg.ReportDir = filepath.Join(t.TempDir(), "report")
 	}
+	// Traces export alongside the report — the scripted harness doubles as
+	// the end-to-end gate for the judge-layer trace format.
+	cfg.resolveTraceDir()
 
 	cases := BuildOPCCases(cfg, source)
+	// Broadcast-gating cases: scripted decide rules exercise the explicit
+	// decide stage (mention-mode cases never reach it).
+	cases = append(cases, BuildDecisionCases(cfg, source)...)
 	runner := NewRunner(cfg, env, cases)
 
 	report := runner.Run(context.Background())

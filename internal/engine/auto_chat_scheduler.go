@@ -587,6 +587,14 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 				s.logger.Warn("decide stage failed, treating as silence", "agent", rt.Profile.Name, "error", decErr)
 				dec = &provider.ReplyDecision{Reply: false, Reason: fmt.Sprintf("decide stage error: %v", decErr)}
 			}
+			publishAgentDecided(s.eventBus, "", s.roomID, AgentDecision{
+				AgentID:   agentID,
+				AgentName: rt.Profile.Name,
+				Reply:     dec.Reply,
+				Reason:    dec.Reason,
+				Thinking:  dec.Thinking,
+				Source:    "auto_chat_scheduler",
+			})
 			s.logger.Info("langchain decide decision", "agent", rt.Profile.Name, "agent_id", agentID, "reply", dec.Reply, "reason", dec.Reason)
 			s.logCorp(slog.LevelInfo, "monologue_done",
 				"agent", rt.Profile.Name,

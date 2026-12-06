@@ -27,6 +27,11 @@ func init() {
 }
 
 func main() {
+	// Best-effort .env load (provider credentials etc.) before any command
+	// runs. Real environment variables always win over the file; a missing
+	// or malformed .env is ignored. See internal/config/dotenv.go.
+	config.LoadDotEnv()
+
 	rootCmd.AddCommand(initCmd, statusCmd, startCmd, stopCmd, restartCmd, pruneSkillsCmd, templatesCmd)
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)

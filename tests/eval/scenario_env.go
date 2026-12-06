@@ -116,7 +116,9 @@ func setupScenarioEnv(t *testing.T, source *ScriptSource) *EvalEnv {
 	cfg := config.DefaultConfig()
 	eng := engine.NewEngine(cfg, globalDB.DB, corpDB.DB)
 	eng.WorkspaceManager = engine.NewWorkspaceManager(filepath.Join(tmpDir, "corps"))
-	eng.SetMCPBridge(mcp.NewServer(eng))
+	// The bridge aspect feeds the recorder — the scripted provider itself
+	// no longer records tool results.
+	eng.SetMCPBridge(mcp.NewServer(eng, mcp.WithToolObserver(source.Results())))
 	eng.ProviderRegistry.Register("scripted", factory)
 
 	// Provider config row so resolveProviderCredentials finds an enabled

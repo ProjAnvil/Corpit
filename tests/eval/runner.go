@@ -17,6 +17,7 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/config"
 	"github.com/ProjAnvil/Corpit/internal/engine"
+	"github.com/ProjAnvil/Corpit/internal/observer"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -131,6 +132,16 @@ func (r *Runner) runCase(parentCtx context.Context, ec EvalCase) CaseReport {
 	for i := 0; i < ec.Repeats; i++ {
 		r.logger.Info("repeat", "case", ec.Name, "run", i+1, "of", ec.Repeats)
 		trace := r.runSingleRepeat(parentCtx, ec, i)
+
+		// Export the deepeval-aligned trace JSON for the python judge
+		// layer.  Failure to export is logged, never fatal — the Go
+		// metric suite remains the primary gate.
+		if path, err := writeTraceDocument(r.cfg.TraceDir, buildTraceDocument(ec.Name, i, trace)); err != nil {
+			r.logger.Warn("trace export failed", "case", ec.Name, "run", i, "error", err)
+		} else if path != "" {
+			r.logger.Info("trace exported", "case", ec.Name, "run", i, "path", path)
+		}
+
 		agentMsgs := extractAgentMessages(trace)
 
 		metrics := ec.Then(i)
@@ -251,6 +262,10 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	// the FinalTasks end-of-run snapshot.
 	var liveTaskEvents []TaskEventRecord
 
+	// liveAgentDecisions captures decide-stage outcomes (EventAgentDecided)
+	// for the trace export — judge-layer signal for gating behaviour.
+	var liveAgentDecisions []engine.AgentDecision
+
 	mentionSub := r.env.Engine.EventBus.Subscribe(engine.EventAgentMentioned, func(evt engine.Event) {
 		mu.Lock()
 		mentionEvents = append(mentionEvents, evt)
@@ -368,6 +383,28 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	})
 	defer r.env.Engine.EventBus.Unsubscribe(taskAssignedSub)
 
+	agentDecidedSub := r.env.Engine.EventBus.Subscribe(engine.EventAgentDecided, func(evt engine.Event) {
+		if dec, ok := evt.Data.(engine.AgentDecision); ok {
+			mu.Lock()
+			liveAgentDecisions = append(liveAgentDecisions, dec)
+			lastActivity = time.Now()
+			mu.Unlock()
+		}
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(agentDecidedSub)
+
+	// liveLLMTurns captures settled model calls (answer/decide) with
+	// round-trip latency — trace-export signal for stage-level performance.
+	var liveLLMTurns []observer.LLMTurnEnd
+	llmTurnSub := r.env.Engine.EventBus.Subscribe(engine.EventLLMTurnCompleted, func(evt engine.Event) {
+		if turn, ok := evt.Data.(observer.LLMTurnEnd); ok {
+			mu.Lock()
+			liveLLMTurns = append(liveLLMTurns, turn)
+			mu.Unlock()
+		}
+	})
+	defer r.env.Engine.EventBus.Unsubscribe(llmTurnSub)
+
 	// ── Apply feature overrides (DSN_36 Batch D) ──
 
 	// Each case may need different FeaturesConfig flags (context assembler,
@@ -445,6 +482,8 @@ func (r *Runner) runSingleRepeat(parentCtx context.Context, ec EvalCase, runIdx 
 	trace.RoomsCreated = liveRoomsCreated
 	trace.MembersJoined = liveMembersJoined
 	trace.TaskEvents = liveTaskEvents
+	trace.AgentDecisions = liveAgentDecisions
+	trace.LLMTurns = liveLLMTurns
 	mu.Unlock()
 
 	// ── World-state snapshot (τ-bench: judge the end state) ──

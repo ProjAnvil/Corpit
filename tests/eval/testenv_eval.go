@@ -56,6 +56,11 @@ func SetupEvalEnv(t *testing.T, cfg *EvalConfig) *EvalEnv {
 
 	factory := makeProviderFactory(registry, prov, model, apiKey, baseURL)
 
+	// The tool-result recorder is fed by the mcp bridge aspect, exactly as
+	// in scripted mode — real-LLM tool calls flow through the same
+	// bridgeHandler, so output-based metrics now observe them too.
+	recorder := NewToolResultRecorder()
+
 	env := &EvalEnv{
 		EngineEnv: share.SetupEngineEnv(t, share.BootstrapOptions{
 			ProviderFactory:    factory,
@@ -64,6 +69,7 @@ func SetupEvalEnv(t *testing.T, cfg *EvalConfig) *EvalEnv {
 			ProviderModel:      model,
 			Partner:            partner,
 			EnableMCP:          true,
+			ToolObserver:       recorder,
 		}),
 	}
 
@@ -77,6 +83,7 @@ func SetupEvalEnv(t *testing.T, cfg *EvalConfig) *EvalEnv {
 	env.Deps = &EvalDeps{
 		AgentNameToID: nameToID,
 		Registry:      env.Engine.AgentRegistry,
+		ToolResults:   recorder,
 	}
 
 	return env

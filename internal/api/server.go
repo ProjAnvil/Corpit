@@ -53,6 +53,10 @@ func NewServer(eng *engine.Engine, addr string, mcpSrv *mcp.Server) *Server {
 	} else {
 		s.mcpServer = mcp.NewServer(eng)
 	}
+	// Tool-call trace aspects fan out onto the EventBus (both bridge paths),
+	// so any subscriber sees every invocation with status and handler
+	// latency. AddToolObserver also covers a provided server.
+	s.mcpServer.AddToolObserver(engine.NewEventBusToolObserver(eng.EventBus))
 
 	s.setupMiddleware()
 	s.setupRoutes()

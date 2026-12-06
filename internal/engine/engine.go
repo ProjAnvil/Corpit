@@ -743,15 +743,15 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 
 	maxTurns := profile.MaxTurns
 	if maxTurns <= 0 {
-		// 40 (was 10): real multi-file work legitimately needs a dozen-plus
+		// 50 (was 10): real multi-file work legitimately needs a dozen-plus
 		// tool rounds — scaffolding a Go project (list → read → write
 		// go.mod/main/tests/README/.gitignore, then a revision pass) hit the
 		// old cap of 10 and the whole turn died on GraphRecursionError,
 		// which is deliberately non-retryable ("increase max_turns" is the
-		// sanctioned remedy, langchain.go isRetryableLangChainError). 40
+		// sanctioned remedy, langchain.go isRetryableLangChainError). 50
 		// stays well under the summarizer's own turn budget. Per-agent
 		// "max_turns" config still overrides.
-		maxTurns = 40
+		maxTurns = 50
 	}
 
 	// workingDir was resolved above under workspace_scope rules (agent

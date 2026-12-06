@@ -575,6 +575,10 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		AllowedTools: agentCfg.AllowedTools,
 		MaxTurns:     agentCfg.MaxTurns,
 		Aliases:      agentCfg.Aliases,
+		// Participation defaults (or the config JSON's "participation"
+		// override) — never the zero struct: MentionOverride=false would
+		// silently disable the @mention boost. See participationConfig.go.
+		Participation: participationFromConfig(agentRec.Config),
 	}
 
 	// Build system prompt. DSN_45: no WithToolPrefix — the "mcp__<server>__"

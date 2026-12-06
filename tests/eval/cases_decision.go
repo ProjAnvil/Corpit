@@ -26,20 +26,20 @@ import (
 // =====================================================================
 
 // relaxPerceptionGate widens the CONSIDER zone for every live runtime so
-// broadcast messages reach the explicit decide stage. Production weights
-// (graph .45 / semantic .35 / topic .20) cap a fresh room's composite at
-// 0.35 < the 0.40 default ConsiderThreshold — and a CJK broadcast against
-// English role keywords scores exactly 0 — a cold-start dead zone where
-// decide never fires. ConsiderThreshold=0 admits every broadcast into
-// CONSIDER. ReplyNowThreshold MUST stay below the mention override's
-// forced composite (0.85) — 0.8 keeps @mentions on the REPLY_NOW fast
-// path — while staying above the broadcast composite ceiling (0.35), so
+// broadcast messages reach the explicit decide stage. Even with the 0.30
+// default ConsiderThreshold (see agent.DefaultParticipationConfig), a CJK
+// broadcast against English role keywords scores exactly 0 — below any
+// positive threshold — so the eval case must open the gate to put the
+// DECIDE stage, not the perception arithmetic, under test.
+// ConsiderThreshold=0 admits every broadcast into CONSIDER.
+// ReplyNowThreshold MUST stay below the mention override's forced
+// composite (0.85) — 0.8 keeps @mentions on the REPLY_NOW fast path —
+// while staying above the broadcast composite ceiling (0.35), so
 // broadcasts still cannot bypass the decide stage. It must also stay
-// NON-zero or Perceive's both-zero guard restores the defaults. The
-// DECIDE stage, not the perception arithmetic, becomes the broadcast gate
-// under test. Eval-only: mutates the in-memory runtimes (agents are
-// already booted when Given runs) — the mutation is registry-global and
-// intentionally persists across cases in one suite run.
+// NON-zero or Perceive's both-zero guard restores the defaults. Eval-only:
+// mutates the in-memory runtimes (agents are already booted when Given
+// runs) — the mutation is registry-global and intentionally persists
+// across cases in one suite run.
 func relaxPerceptionGate(env *EvalEnv) {
 	for _, rt := range env.Engine.AgentRegistry.List() {
 		rt.Profile.Participation.ConsiderThreshold = 0

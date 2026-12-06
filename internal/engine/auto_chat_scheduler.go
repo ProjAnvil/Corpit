@@ -506,18 +506,23 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 			isAssigned = true
 		}
 	}
-	typeBoost := MessageTypeBoost(msg.Type, rt.Profile.Role, isAssigned)
-	if typeBoost > 0 {
-		result.CompositeScore += typeBoost
-		// Re-evaluate decision if boosted score crosses threshold
-		considerThreshold := rt.Profile.Participation.ConsiderThreshold
-		if considerThreshold == 0 {
-			considerThreshold = 0.40
+		typeBoost := MessageTypeBoost(msg.Type, rt.Profile.Role, isAssigned)
+		if typeBoost > 0 {
+			result.CompositeScore += typeBoost
+			// Re-evaluate decision if boosted score crosses threshold.
+			// Keep this local fallback in sync with
+			// agent.DefaultParticipationConfig (0.30 — see the cold-start
+			// note there); ConsiderThreshold==0 here means the eval harness
+			// relaxed the gate, and the silence→consider upgrade is inert
+			// in that mode anyway.
+			considerThreshold := rt.Profile.Participation.ConsiderThreshold
+			if considerThreshold == 0 {
+				considerThreshold = 0.30
+			}
+			if result.Decision == agent.DecisionSilence && result.CompositeScore >= considerThreshold {
+				result.Decision = agent.DecisionConsider
+			}
 		}
-		if result.Decision == agent.DecisionSilence && result.CompositeScore >= considerThreshold {
-			result.Decision = agent.DecisionConsider
-		}
-	}
 
 	// Log the decision
 	s.logger.Debug("perception result",

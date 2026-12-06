@@ -61,7 +61,9 @@ func TestRoleMatch(t *testing.T) {
 func TestDefaultParticipationConfig(t *testing.T) {
 	cfg := agent.DefaultParticipationConfig()
 	assert.InDelta(t, 0.75, cfg.ReplyNowThreshold, 0.001)
-	assert.InDelta(t, 0.40, cfg.ConsiderThreshold, 0.001)
+	// 0.30 keeps the fresh-room semantic-only ceiling (.35) above the
+	// CONSIDER threshold — the decide stage stays reachable on cold start.
+	assert.InDelta(t, 0.30, cfg.ConsiderThreshold, 0.001)
 	assert.True(t, cfg.MentionOverride)
 	assert.Equal(t, 3, cfg.MaxRepliesPerMinute)
 	assert.True(t, cfg.ProactiveEnabled)

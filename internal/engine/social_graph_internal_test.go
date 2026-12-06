@@ -44,11 +44,6 @@ func newInternalSocialGraph(t *testing.T, deps SocialGraphDeps) *SocialGraph {
 	return sg
 }
 
-func snapshotPathOf(t *testing.T, corp string) string {
-	t.Helper()
-	return filepath.Join(config.CorpDir(corp), "social_graph.snapshot")
-}
-
 // seedLegacyRow inserts directly into the frozen social_edges table: the
 // repo is read-only since DSN_41, so tests seed migration sources via SQL.
 func seedLegacyRow(t *testing.T, db *sql.DB, from, to, edgeType string, weight float64) {

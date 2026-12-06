@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"cmp"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -611,7 +611,7 @@ func (g *SocialGraph) SearchByName(substr string, limit int) (results []AgentCar
 		})
 	}
 	total = len(results)
-	sort.Slice(results, func(i, j int) bool { return results[i].Name < results[j].Name })
+	slices.SortFunc(results, func(a, b AgentCard) int { return cmp.Compare(a.Name, b.Name) })
 	if total > limit {
 		results = results[:limit]
 		return results, total, true

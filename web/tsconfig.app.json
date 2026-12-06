@@ -6,6 +6,11 @@
     // Extra safety for array and object lookups, but may have false positives.
     "noUncheckedIndexedAccess": true,
 
+    // ES2023 adds Array.prototype.toSorted/toReversed/with for the
+    // copy-on-write sort call sites; runtime is modern evergreen browsers
+    // (the same set Vite's default build target serves).
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+
     // Path mapping for cleaner imports.
     "paths": {
       "@/*": ["./src/*"]

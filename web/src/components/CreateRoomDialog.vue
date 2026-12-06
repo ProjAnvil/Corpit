@@ -86,7 +86,7 @@ watch(
 // When switching to sequential mode with an empty order, rebuild it from selectedAgents
 watch(orchestrationMode, (mode) => {
   if (mode === 'sequential' && seqAgentOrder.value.length === 0 && selectedAgents.value.length > 0) {
-    seqAgentOrder.value = [...selectedAgents.value].sort((a, b) => {
+    seqAgentOrder.value = selectedAgents.value.toSorted((a, b) => {
       const ra = levelRank(corpStore.getAgent(a)?.level ?? '')
       const rb = levelRank(corpStore.getAgent(b)?.level ?? '')
       if (ra !== rb) return ra - rb

@@ -397,13 +397,12 @@ func (s *AutoChatScheduler) onMessage(ctx context.Context, event Event) {
 		if member.AgentID == msg.SenderID {
 			continue
 		}
-		wg.Add(1)
-		go func(agentID string) {
-			defer wg.Done()
+		agentID := member.AgentID
+		wg.Go(func() {
 			evalCtx, evalCancel := context.WithTimeout(ctx, s.config.ThinkTimeout)
 			defer evalCancel()
 			s.evaluateAgent(evalCtx, agentID, msg, mentionedIDs)
-		}(member.AgentID)
+		})
 	}
 	wg.Wait()
 }

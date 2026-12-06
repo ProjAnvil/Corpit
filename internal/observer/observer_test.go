@@ -6,25 +6,6 @@ import (
 	"time"
 )
 
-// recordingObserver captures every callback for assertions.
-type recordingObserver struct {
-	mu     sync.Mutex
-	starts []ToolCallStart
-	ends   []ToolCallEnd
-}
-
-func (r *recordingObserver) OnToolStart(s ToolCallStart) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.starts = append(r.starts, s)
-}
-
-func (r *recordingObserver) OnToolEnd(e ToolCallEnd) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.ends = append(r.ends, e)
-}
-
 func TestCompositeNilAbsorbsCalls(t *testing.T) {
 	var c *Composite
 	c.Add(nil)
@@ -38,7 +19,7 @@ func TestCompositeNilAbsorbsCalls(t *testing.T) {
 func TestCompositeAddIgnoresNilObserver(t *testing.T) {
 	c := NewComposite()
 	c.Add(nil)
-	if c.Len() != 1-1 {
+	if c.Len() != 0 {
 		t.Fatalf("Len = %d, want 0", c.Len())
 	}
 }

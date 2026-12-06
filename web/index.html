@@ -4,6 +4,18 @@
     <meta charset="UTF-8">
     <link rel="icon" href="/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <script>
+      // FOUC prevention only (modern-web-guidance dark-mode-toggle): apply
+      // the stored theme override before first paint. Non-module on purpose.
+      try {
+        var m = localStorage.getItem('corpit-theme')
+        var pinned = m === 'light' || m === 'dark' ? m : null
+        var resolved = pinned || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        document.documentElement.setAttribute('data-theme', resolved)
+        document.querySelector('meta[name="color-scheme"]').content = pinned || 'light dark'
+      } catch (e) {}
+    </script>
     <title>Corpit</title>
   </head>
   <body>

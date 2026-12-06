@@ -12,7 +12,14 @@ export const useThemeStore = defineStore('theme', () => {
   }
 
   function apply() {
-    document.documentElement.setAttribute('data-theme', resolvedTheme())
+    const resolved = resolvedTheme()
+    document.documentElement.setAttribute('data-theme', resolved)
+    // Keep <meta name="color-scheme"> in sync so native UI, form controls,
+    // and light-dark() follow the override instead of the OS preference
+    // (modern-web-guidance dark-mode-toggle). "light dark" = follow system.
+    document
+      .querySelector('meta[name="color-scheme"]')
+      ?.setAttribute('content', mode.value === 'auto' ? 'light dark' : resolved)
   }
 
   function setMode(m: ThemeMode) {

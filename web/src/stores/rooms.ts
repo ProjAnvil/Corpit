@@ -228,7 +228,7 @@ export const useRoomsStore = defineStore('rooms', () => {
    * rooms that were "created earlier" toward the top.
    */
   const sortedRooms = computed(() =>
-    [...rooms.value].sort((a, b) => {
+    rooms.value.toSorted((a, b) => {
       const aTime = new Date(lastMessages.value.get(a.id)?.created_at ?? a.created_at).getTime()
       const bTime = new Date(lastMessages.value.get(b.id)?.created_at ?? b.created_at).getTime()
       return bTime - aTime

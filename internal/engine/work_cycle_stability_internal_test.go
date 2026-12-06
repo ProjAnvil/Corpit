@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
@@ -135,6 +136,6 @@ func TestResolveAgentScopeDir_RespectsAgentWorkspaceScope(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.NotEqual(t, realRoot, dir, "agent-level workspace_scope must narrow the scope dir")
-	assert.True(t, filepath.HasPrefix(dir, realRoot+string(filepath.Separator)),
+	assert.True(t, strings.HasPrefix(dir, realRoot+string(filepath.Separator)),
 		"narrowed scope %s must stay under the corp workspace %s", dir, realRoot)
 }

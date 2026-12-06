@@ -274,7 +274,7 @@ func (t *TopicTracker) extractWithHeuristic(content string) []string {
 	}
 
 	var keywords []string
-	for i := 0; i < len(sorted) && i < 5; i++ {
+	for i := range min(len(sorted), 5) {
 		keywords = append(keywords, sorted[i].key)
 	}
 	return keywords

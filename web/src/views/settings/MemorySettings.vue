@@ -130,7 +130,7 @@ const probedModels = ref<EmbeddingModelInfo[]>([])
 
 // Sort probed models so recommended ones surface first.
 const sortedProbedModels = computed(() =>
-  [...probedModels.value].sort((a, b) => {
+  probedModels.value.toSorted((a, b) => {
     if (a.recommended !== b.recommended) return a.recommended ? -1 : 1
     return a.name.localeCompare(b.name)
   }),

@@ -170,7 +170,7 @@ func resolveWithin(root, sub string) (string, error) {
 	if strings.HasPrefix(sub, "~") {
 		return "", fmt.Errorf("workspace_scope %q must not start with \"~\"", sub)
 	}
-	for _, el := range strings.Split(filepath.ToSlash(sub), "/") {
+	for el := range strings.SplitSeq(filepath.ToSlash(sub), "/") {
 		if el == ".." {
 			return "", fmt.Errorf("workspace_scope %q must not contain \"..\"", sub)
 		}

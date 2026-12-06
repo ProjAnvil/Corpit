@@ -207,9 +207,7 @@ async function loadPackages(corpId: string) {
   packagesError.value = ''
   try {
     const res = await listPythonPackages(corpId)
-    packages.value = (res.packages ?? []).slice().sort((a, b) =>
-      a.name.localeCompare(b.name),
-    )
+    packages.value = res.packages.toSorted((a: PipPackage, b: PipPackage) => a.name.localeCompare(b.name))
   } catch (err: unknown) {
     packagesError.value = err instanceof Error ? err.message : String(err)
   } finally {

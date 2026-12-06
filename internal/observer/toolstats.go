@@ -1,7 +1,8 @@
 package observer
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"sync"
 	"time"
 )
@@ -118,7 +119,7 @@ func (t *ToolStats) Snapshot() []ToolStatsSnapshot {
 		snap.P95 = percentile(acc.samples, 0.95)
 		out = append(out, snap)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Tool < out[j].Tool })
+	slices.SortFunc(out, func(a, b ToolStatsSnapshot) int { return cmp.Compare(a.Tool, b.Tool) })
 	return out
 }
 
@@ -128,9 +129,8 @@ func percentile(ds []time.Duration, q float64) time.Duration {
 	if len(ds) == 0 {
 		return 0
 	}
-	sorted := make([]time.Duration, len(ds))
-	copy(sorted, ds)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	sorted := slices.Clone(ds)
+	slices.Sort(sorted)
 	rank := int(q * float64(len(sorted)))
 	if rank >= len(sorted) {
 		rank = len(sorted) - 1

@@ -71,6 +71,11 @@ watch(input, (text) => {
 const TEXTAREA_MAX_HEIGHT = 140
 
 function autoResizeTextarea() {
+  // field-sizing: content (in the class list) sizes modern browsers
+  // declaratively — min-h/max-h bound the growth. The scrollHeight path
+  // below is only the fallback for browsers without field-sizing support
+  // (modern-web-guidance form-fields-automatically-fit-contents).
+  if (typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content')) return
   const el = textareaRef.value
   if (!el) return
   el.style.height = 'auto'
@@ -673,7 +678,7 @@ async function handleStreamingRetry(agentId: string) {
           <textarea
             ref="textareaRef"
             v-model="input"
-            class="textarea textarea-bordered w-full min-h-[42px] max-h-[140px] resize-none text-sm leading-relaxed bg-base-200 focus:bg-base-100"
+            class="textarea textarea-bordered w-full min-h-[42px] max-h-[140px] [field-sizing:content] resize-none text-sm leading-relaxed bg-base-200 focus:bg-base-100"
             placeholder="输入消息... (Enter 发送, Shift+Enter 换行)"
             rows="1"
             @keydown="handleKeydown"

@@ -91,10 +91,6 @@ func TestRCDecisionRecordRepo_List(t *testing.T) {
 }
 
 // ptrTime boxes a time for the DateFrom/DateTo filters.
-//
-//go:fix inline
-func ptrTime(t time.Time) *time.Time { return new(t) }
-
 func TestRCDecisionRecordRepo_CountByDecision(t *testing.T) {
 	db := setupTestDB(t)
 	repo := repository.NewDecisionRecordRepo(db.DB)

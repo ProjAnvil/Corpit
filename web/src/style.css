@@ -9,6 +9,21 @@ html, body, #app {
   margin: 0;
 }
 
+/* Color-scheme follows the <meta name="color-scheme"> override set by the
+   theme store / the FOUC-prevention inline script; CSS declarations beat
+   the meta hint, so the mapping keeps native UI and light-dark() in sync
+   (modern-web-guidance dark-mode-toggle). Base stays "light dark". */
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+}
+
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

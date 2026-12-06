@@ -1687,6 +1687,14 @@ func (e *Engine) restartScheduler(ctx context.Context, roomID string) {
 
 // StartEventDrivenConversation creates and starts an event-driven scheduler for a room.
 func (e *Engine) StartEventDrivenConversation(ctx context.Context, roomID string, cfg EventDrivenConfig) *EventDrivenScheduler {
+	// Scheduler lifetime belongs to the ENGINE, never to the triggering
+	// request: the lazy restart path (EnsureSchedulerForRoom via the
+	// SendMessage handler) passes an HTTP request context, and a scheduler
+	// bound to it died the moment that request completed — mid-generation
+	// "langchain stream: context canceled". WithoutCancel keeps context
+	// values, drops the request's cancellation; Stop still works through
+	// the scheduler's own cancel.
+	ctx = context.WithoutCancel(ctx)
 	sched := NewEventDrivenScheduler(roomID, cfg, e.ChatRoomManager, e.TaskManager, e.AgentRegistry, e.EventBus)
 	// Memory hook (PROD memory roadmap task A P1): episodic writes with
 	// chat:/speaker: attribution on every conversational surface.
@@ -2250,6 +2258,8 @@ func (e *Engine) StartAutoGroupChat(ctx context.Context, name, purpose string, a
 
 // StartAutoConversation creates and starts an auto-chat scheduler for a room.
 func (e *Engine) StartAutoConversation(ctx context.Context, roomID string, cfg AutoChatConfig) *AutoChatScheduler {
+	// Same detachment rule as StartEventDrivenConversation above.
+	ctx = context.WithoutCancel(ctx)
 	coordCfg := SpeakingCoordinatorConfig{
 		BatchWindow:   cfg.BatchWindow,
 		MaxPerTrigger: cfg.MaxRepliesPerTrigger,
@@ -2508,6 +2518,9 @@ func (e *Engine) ResolveSchedulerForRoom(ctx context.Context, roomID string) str
 // startOrchestration builds and starts an OrchestrationScheduler for the room based on
 // its persisted mode + config. Returns an error if the scheduler cannot be constructed.
 func (e *Engine) startOrchestration(ctx context.Context, roomID string) error {
+	// Same detachment rule as StartEventDrivenConversation: the scheduler
+	// outlives whichever request triggered its (re)start.
+	ctx = context.WithoutCancel(ctx)
 	room, err := e.ChatRoomManager.GetRoom(ctx, roomID)
 	if err != nil {
 		return fmt.Errorf("get room for orchestration: %w", err)

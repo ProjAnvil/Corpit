@@ -4,6 +4,8 @@ defineProps<{
   roomName: string
   triggerContent?: string
   startedAt: string
+  /** Live reasoning preview accumulated from thinking stream deltas. */
+  thinkingText?: string
 }>()
 </script>
 
@@ -20,5 +22,6 @@ defineProps<{
       </div>
     </div>
     <p v-if="triggerContent" class="mt-2 text-xs text-base-content/60 line-clamp-2">{{ triggerContent }}</p>
+    <p v-if="thinkingText" class="mt-1.5 text-xs text-base-content/45 line-clamp-4 font-mono whitespace-pre-wrap">{{ thinkingText }}</p>
   </div>
 </template>

@@ -8,7 +8,7 @@ defineProps<{
   selectedId?: string
   loading: boolean
   hasMore: boolean
-  liveItems: Array<{ key: string; agent_name: string; room_name: string; trigger_content: string; started_at: string }>
+  liveItems: Array<{ key: string; agent_name: string; room_name: string; trigger_content: string; started_at: string; thinking_text?: string }>
   agentName: (id: string) => string
   roomName: (id: string) => string
 }>()
@@ -26,6 +26,7 @@ const emit = defineEmits<{ select: [id: string]; more: [] }>()
         :room-name="item.room_name"
         :trigger-content="item.trigger_content"
         :started-at="item.started_at"
+        :thinking-text="item.thinking_text"
       />
 
       <ThinkingFeedCard

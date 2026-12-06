@@ -537,10 +537,33 @@ func (wcs *WorkCycleScheduler) executeWorkCycle(ctx context.Context, agentID str
 		"agent", rt.Profile.Name, "agent_id", agentID,
 		"task", task.Title, "task_id", task.ID, "run", run.ID)
 
+	// Surface background work on the thinking page: the same agent.thinking
+	// event the chat schedulers publish, with the task title as the trigger
+	// context. The idle statusChange below clears the live bubble.
+	if wcs.engine.EventBus != nil && task.RoomID != "" {
+		wcs.engine.EventBus.Publish(Event{
+			Type:    EventAgentThinking,
+			RoomID:  task.RoomID,
+			AgentID: agentID,
+			Data:    map[string]string{"agent_id": agentID, "room_id": task.RoomID, "trigger_content": task.Title},
+		})
+	}
+
 	report, err := rt.WorkOnTask(workCtx, task.ID, task.Title, task.Description, notes)
 	unregister()
-	// WorkOnTask leaves a successful agent in "reporting"; release it.
-	rt.CompareAndSwapStatus(agent.StatusReporting, agent.StatusIdle)
+	// WorkOnTask leaves a successful agent in "reporting"; release it — and
+	// publish the idle transition so the thinking page's live bubble ends
+	// with the attempt instead of lingering to its 2-minute timeout.
+	if rt.CompareAndSwapStatus(agent.StatusReporting, agent.StatusIdle) || rt.CompareAndSwapStatus(agent.StatusWorking, agent.StatusIdle) {
+		if wcs.engine.EventBus != nil {
+			wcs.engine.EventBus.Publish(Event{
+				Type:    EventAgentStatusChange,
+				RoomID:  task.RoomID,
+				AgentID: agentID,
+				Data:    agent.StatusIdle,
+			})
+		}
+	}
 
 	bookCtx := context.WithoutCancel(ctx)
 	switch {

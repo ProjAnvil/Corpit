@@ -21,6 +21,8 @@ interface LiveThinkingItem {
   room_name: string
   trigger_content: string
   started_at: string
+  /** Live reasoning text accumulated from stream.delta (block_type=thinking). */
+  thinking_text: string
 }
 
 export const useThinkingStore = defineStore('thinking', () => {
@@ -106,6 +108,7 @@ export const useThinkingStore = defineStore('thinking', () => {
         room_name: roomName(roomId),
         trigger_content: valueAsString(data?.trigger_content ?? data?.content ?? ''),
         started_at: new Date().toISOString(),
+        thinking_text: liveThinking.value.get(key)?.thinking_text ?? '',
       })
       liveThinking.value = next
       window.setTimeout(() => {
@@ -113,6 +116,39 @@ export const useThinkingStore = defineStore('thinking', () => {
         current.delete(key)
         liveThinking.value = current
       }, 120_000)
+      return
+    }
+
+    // Live reasoning content: the model's thinking blocks stream through
+    // stream.delta (block_type=thinking). Accumulate them into the live
+    // item so the thinking page shows the actual process, not just a pulse.
+    if (evt.type === 'stream.delta' && data?.block_type === 'thinking') {
+      const agentId = valueAsString(evt.agent_id ?? data?.agent_id)
+      if (!agentId) return
+      const roomId = valueAsString(evt.room_id ?? data?.room_id)
+      const key = `${agentId}:${roomId || 'unknown'}`
+      const delta = valueAsString(data?.delta)
+      if (!delta) return
+      const next = new Map(liveThinking.value)
+      const existing = next.get(key)
+      if (existing) {
+        // Cap at 16 KiB so a runaway reasoning stream cannot grow the
+        // store unbounded; the head is what matters for a live preview.
+        const merged = (existing.thinking_text + delta).slice(-16384)
+        next.set(key, { ...existing, thinking_text: merged })
+      } else {
+        next.set(key, {
+          key,
+          agent_id: agentId,
+          agent_name: corpStore.agentName(agentId),
+          room_id: roomId,
+          room_name: roomName(roomId),
+          trigger_content: '',
+          started_at: new Date().toISOString(),
+          thinking_text: delta.slice(-16384),
+        })
+      }
+      liveThinking.value = next
       return
     }
 

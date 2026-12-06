@@ -15,7 +15,7 @@ import * as api from '@/api/client'
 
 // Mutable route stub so tests can drive ?tab= deep links (DSN_47 T22) and
 // the permission-tier cases (T23).
-const routeMock = vi.hoisted(() => ({ params: { id: 'a1' }, query: {} as Record<string, string> }))
+const routeMock = vi.hoisted(() => ({ params: { id: 'a1' } as { id?: string }, query: {} as Record<string, string> }))
 
 vi.mock('vue-router', () => ({
   useRoute: () => routeMock,
@@ -333,5 +333,96 @@ describe('AgentsView handleSave does not touch the MCP slice (DSN_47 T34)', () =
     const payload = vi.mocked(api.updateAgentSettings).mock.calls[0]![1] as Record<string, unknown>
     expect(Object.keys(payload)).not.toContain('mcp_services')
     expect(Object.keys(payload)).not.toContain('allow_all_mcp')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Model overview (P2) + model tab service selector (P1)
+// ---------------------------------------------------------------------------
+
+describe('AgentsView team model overview (P2)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    routeMock.params = {} as { id?: string } // no agent selected
+  })
+  afterEach(() => {
+    routeMock.params = { id: 'a1' }
+  })
+
+  it('renders services grouped with member chips and the unassigned group', async () => {
+    vi.mocked(api.listProviders).mockResolvedValue({
+      available_types: ['langchain'],
+      providers: [
+        { id: 's1', name: 'deepseek', type: 'langchain', enabled: true, partner: 'openai', model: 'deepseek-v4-flash', is_default: true, has_api_key: true, created_at: '' },
+        { id: 's2', name: 'local', type: 'langchain', enabled: true, partner: 'ollama', model: 'llama3', has_api_key: false, base_url: 'http://x:11434', created_at: '' },
+      ] as never,
+    })
+    vi.mocked(api.listAgents).mockResolvedValue({
+      items: [
+        makeAgent({ id: 'a1', name: 'Alice', provider_profile: 'deepseek' }),
+        makeAgent({ id: 'a2', name: 'Bob', provider_profile: 'local', model: 'qwen2.5:0.5b' }),
+        makeAgent({ id: 'a3', name: 'Carol' }),
+      ],
+      next_cursor: null,
+    } as never)
+    const corpStore = useCorpStore()
+    corpStore.agents = []
+    vi.spyOn(corpStore, 'fetchAgents').mockImplementation(async () => {
+      corpStore.agents = [
+        makeAgent({ id: 'a1', name: 'Alice', provider_profile: 'deepseek' }),
+        makeAgent({ id: 'a2', name: 'Bob', provider_profile: 'local', model: 'qwen2.5:0.5b' }),
+        makeAgent({ id: 'a3', name: 'Carol' }),
+      ]
+    })
+
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('团队模型总览')
+    expect(wrapper.text()).toContain('全司默认')
+    expect(wrapper.text()).toContain('未分配服务（1）')
+    expect(wrapper.text()).toContain('⚡qwen2.5:0.5b')
+  })
+
+  it('shows the create-first-service empty state when no services exist', async () => {
+    vi.mocked(api.listProviders).mockResolvedValue({ available_types: [], providers: [] })
+    vi.mocked(api.listAgents).mockResolvedValue({ items: [], next_cursor: null } as never)
+    const corpStore = useCorpStore()
+    corpStore.agents = []
+    vi.spyOn(corpStore, 'fetchAgents').mockResolvedValue()
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('还没有模型服务')
+  })
+})
+
+describe('AgentsView model tab service selector (P1)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    routeMock.params = { id: 'a1' }
+    vi.mocked(api.listProviders).mockResolvedValue({
+      available_types: ['langchain'],
+      providers: [
+        { id: 's1', name: 'deepseek', type: 'langchain', enabled: true, partner: 'openai', model: 'deepseek-v4-flash', is_default: true, has_api_key: true, created_at: '' },
+      ] as never,
+    })
+  })
+
+  it('warns on retired alias input with the fix-up button', async () => {
+    const wrapper = await mountAgentDetail({ model: 'sonnet', provider_profile: 'deepseek' })
+    const modelTab = wrapper.findAll('button').find((b) => b.text() === '模型设置')
+    expect(modelTab).toBeDefined()
+    await modelTab!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('已退役的别名')
+    // The effective chain shows the service default under an alias model.
+    expect(wrapper.text()).toContain('服务默认模型')
+  })
+
+  it('dirty-check disables save until a model field changes', async () => {
+    const wrapper = await mountAgentDetail({ provider_profile: 'deepseek', max_turns: 10 })
+    const modelTab = wrapper.findAll('button').find((b) => b.text() === '模型设置')
+    await modelTab!.trigger('click')
+    await flushPromises()
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存模型设置') || b.text() === '未更改')
+    expect(saveBtn).toBeDefined()
+    expect(saveBtn!.text()).toBe('未更改')
   })
 })

@@ -9,12 +9,13 @@ import {
   createAgent, deleteAgent, batchDeleteAgents, listRoleTemplates,
   updateAgentBasic,
   listApprovalRules,
+  pingProvider,
 } from '@/api/client'
 import type { AgentSettings, Temperament, ToolMode, ToolInfo, RoleTemplate, SessionRule, ProviderConfig, PermissionTier } from '@/types'
 import AgentSkillsReadonly from '@/components/skills/AgentSkillsReadonly.vue'
 import AgentMcpReadonly from '@/components/mcp/AgentMcpReadonly.vue'
 import { agentColor, roleIcon } from '@/utils/agentColor'
-import { PARTNER_MODEL_HINTS } from '@/constants/models'
+import { PARTNER_MODEL_CANDIDATES, PARTNER_MODEL_HINTS, RETIRED_MODEL_ALIASES } from '@/constants/models'
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
   Users, Brain, Wrench, Bot, Thermometer, Save, Check,
@@ -121,6 +122,102 @@ const effectiveModelInfo = computed(() => {
   if (roleTemplateDefaultModel.value) return { model: roleTemplateDefaultModel.value, source: t('agents.sourceRoleTemplate') }
   return { model: PARTNER_MODEL_HINTS[effectivePartner.value] || '—', source: t('agents.sourceEngineDefault') }
 })
+
+// ── Model service layer (Phase 1 UX) ─────────────────────────────
+// One user-facing concept: a "model service" is an enabled langchain
+// provider config (name + partner + pinned model + endpoint). The agent
+// binds by profile name; '' means unassigned (legacy partner fallback).
+const modelService = computed({
+  get: () => (provider.value === 'langchain' ? providerProfile.value : ''),
+  set: (name: string) => {
+    provider.value = 'langchain'
+    providerProfile.value = name
+    partner.value = name ? (providerConfigs.value.find((c) => c.name === name)?.partner ?? '') : ''
+  },
+})
+
+const selectedService = computed(() =>
+  providerConfigs.value.find((c) => c.name === modelService.value),
+)
+const servicePinnedModel = computed(() => selectedService.value?.model ?? '')
+const servicePartner = computed(() =>
+  selectedService.value?.partner ?? (provider.value === 'langchain' ? partner.value : ''),
+)
+
+// Two-state model: follow the service default (empty model — the backend
+// resolution chain takes over) or pin an explicit id.
+const modelOverride = computed({
+  get: () => !!model.value,
+  set: (on: boolean) => {
+    if (!on) model.value = ''
+  },
+})
+
+const retiredAliasWarning = computed(() =>
+  RETIRED_MODEL_ALIASES.has(model.value.trim().toLowerCase()),
+)
+
+const partnerMismatchWarning = computed(() => {
+  const m = model.value.trim().toLowerCase()
+  if (!m) return false
+  const p = servicePartner.value
+  if (p === 'anthropic') return m.startsWith('gpt-') || m.startsWith('gemini-')
+  if (p === 'openai') return m.startsWith('claude-') || m.startsWith('gemini-')
+  if (p === 'gemini') return m.startsWith('claude-') || m.startsWith('gpt-')
+  return false
+})
+
+const modelCandidates = computed(() => {
+  const list = [...(PARTNER_MODEL_CANDIDATES[servicePartner.value] ?? [])]
+  const pinned = servicePinnedModel.value
+  if (pinned && !list.includes(pinned)) list.unshift(pinned)
+  const tmpl = roleTemplateDefaultModel.value
+  if (tmpl && !list.includes(tmpl)) list.push(tmpl)
+  return list
+})
+
+// Runtime-effective chain (mirrors the engine boot precedence):
+// member-pinned > selected service's pinned model > partner default table.
+const effectiveChain = computed(() => [
+  { label: '成员指定模型', value: model.value, hit: !!model.value },
+  { label: '服务默认模型', value: servicePinnedModel.value, hit: !model.value && !!servicePinnedModel.value },
+  { label: 'partner 默认', value: PARTNER_MODEL_HINTS[servicePartner.value] ?? '', hit: !model.value && !servicePinnedModel.value },
+])
+
+const effectiveModel = computed(() =>
+  effectiveChain.value.find((l) => l.hit)?.value ?? '',
+)
+
+// Dirty check for the model tab only.
+const modelTabSnapshot = ref('')
+function snapshotModelTab() {
+  modelTabSnapshot.value = JSON.stringify([modelService.value, model.value, maxTurns.value])
+}
+const modelTabDirty = computed(
+  () => JSON.stringify([modelService.value, model.value, maxTurns.value]) !== modelTabSnapshot.value,
+)
+
+// Saved-config connectivity test for the selected service.
+const modelTabPinging = ref(false)
+const modelTabPingResult = ref<{ ok: boolean; error?: string } | null>(null)
+async function pingSelectedService() {
+  const svc = selectedService.value
+  if (!svc) return
+  modelTabPinging.value = true
+  modelTabPingResult.value = null
+  try {
+    modelTabPingResult.value = await pingProvider(svc.id)
+  } catch (e) {
+    modelTabPingResult.value = { ok: false, error: (e as Error).message }
+  } finally {
+    modelTabPinging.value = false
+  }
+}
+
+async function handleSaveModelTab() {
+  await handleSave()
+  snapshotModelTab()
+}
 
 // providerConfigLabel renders a human-readable label for a provider config
 // instance, annotating type (and partner for langchain), e.g.
@@ -269,6 +366,7 @@ async function loadSettings() {
       storedMode === 'open' ? 'open'
       : storedMode === 'supervised' ? 'supervised'
       : 'restricted'
+    snapshotModelTab()
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -542,6 +640,66 @@ function clearTemplate() {
   newAgent.value.temperament = 'balanced'
 }
 
+// ── Create-dialog service selection (Phase 1 UX) ──────────────────
+// Services available to a new member: enabled langchain configs (keyed or
+// keyless with a base_url). Single service → preselected + collapsed.
+const createServices = computed(() =>
+  providerConfigs.value.filter((c) => c.type === 'langchain' && c.enabled && (c.has_api_key || c.base_url)),
+)
+const createServiceCollapsed = ref(true)
+
+// Recommendation: template default_model partner prefix → pinned model
+// equality → level heuristic (executive tiers bias to stronger models).
+const recommendedCreateService = computed(() => {
+  const services = createServices.value
+  if (services.length <= 1) return undefined
+  const tmplModel = newAgent.value.model
+    || roleTemplates.value.find((t) => t.name === newAgent.value.templateName)?.default_model
+    || ''
+  const prefix = tmplModel.startsWith('claude-') ? 'anthropic'
+    : tmplModel.startsWith('gpt-') || tmplModel.startsWith('o') ? 'openai'
+    : tmplModel.startsWith('gemini-') ? 'gemini' : ''
+  let candidates = prefix ? services.filter((c) => c.partner === prefix) : []
+  if (candidates.length > 1) {
+    const exact = candidates.filter((c) => c.model && c.model === tmplModel)
+    if (exact.length) candidates = exact
+  }
+  if (!candidates.length && tmplModel) return undefined
+  if (!candidates.length) candidates = services
+  const isExec = newAgent.value.level === 'CEO' || newAgent.value.level === 'VP'
+  const strong = (m?: string) => /opus|pro|max/i.test(m ?? '')
+  const light = (m?: string) => /flash|mini|haiku/i.test(m ?? '')
+  if (isExec) {
+    const s = candidates.find((c) => strong(c.model))
+    if (s) return { service: s, reason: '匹配高管层级的强模型配置' }
+  } else {
+    const s = candidates.find((c) => light(c.model))
+    if (s) return { service: s, reason: '匹配执行层级的轻量模型配置' }
+  }
+  return { service: candidates[0], reason: tmplModel ? '匹配角色模板的默认模型' : '' }
+})
+
+// Prefill the service selection whenever the dialog opens or the template
+// changes: recommended first, otherwise the single/corp-default service.
+watch([() => newAgent.value.templateName, () => showCreateModal.value], () => {
+  if (!showCreateModal.value) return
+  const rec = recommendedCreateService.value
+  if (rec?.service) {
+    newAgent.value.providerConfigId = rec.service.id
+    newAgent.value.partner = rec.service.partner ?? ''
+    return
+  }
+  if (createServices.value.length === 1) {
+    const only = createServices.value[0]!
+    newAgent.value.providerConfigId = only.id
+    newAgent.value.partner = only.partner ?? ''
+  }
+}, { immediate: true })
+
+const selectedCreateService = computed(() =>
+  createServices.value.find((c) => c.id === newAgent.value.providerConfigId),
+)
+
 async function handleCreate() {
   if (!newAgent.value.name.trim() || !newAgent.value.role.trim()) return
   creating.value = true
@@ -665,18 +823,160 @@ watch(agentId, () => {
 watch(activeSettingsTab, (tab) => {
   if (tab === 'permissions') loadApprovalRules()
 })
+
+// ── Team model overview (P2): the no-agent-selected empty state becomes
+// the corp-wide model map — agents grouped by their bound service, an
+// unassigned group, and an invert hint for odd assignments.
+const overviewServices = computed(() =>
+  providerConfigs.value.filter((c) => c.type === 'langchain' && c.enabled),
+)
+
+const overviewGroups = computed(() => {
+  const byProfile = new Map<string, typeof corpStore.agents>()
+  for (const a of corpStore.agents) {
+    const key = a.provider === 'langchain' ? (a.provider_profile ?? '') : ''
+    if (!byProfile.has(key)) byProfile.set(key, [])
+    byProfile.get(key)!.push(a)
+  }
+  return byProfile
+})
+
+const overviewUnassigned = computed(() => overviewGroups.value.get('') ?? [])
+
+// Invert hint (dismissible nudge): executives on light models or ICs alone
+// on strong ones. Suggestion only — never blocks.
+const overviewHintDismissed = ref(false)
+const overviewInvertHint = computed(() => {
+  for (const [name, members] of overviewGroups.value) {
+    if (!name) continue
+    const svc = overviewServices.value.find((c) => c.name === name)
+    const strong = /opus|pro|max/i.test(svc?.model ?? '')
+    const light = /flash|mini|haiku/i.test(svc?.model ?? '')
+    const exec = members.some((m) => m.level === 'CEO' || m.level === 'VP')
+    if (light && exec && members.every((m) => m.level === 'CEO' || m.level === 'VP')) {
+      return `高管成员都在轻量服务 ${name} 上，建议检查是否需要更强的配置`
+    }
+    if (strong && !exec && members.length === 1 && members[0]!.level === 'IC') {
+      return `IC 成员独占强模型服务 ${name}，建议确认这是有意为之`
+    }
+  }
+  return ''
+})
+
+async function loadOverviewData() {
+  try {
+    const res = await listProviders()
+    providerConfigs.value = res.providers ?? []
+    availableTypes.value = res.available_types ?? []
+  } catch { /* overview degrades to unassigned-only */ }
+  await corpStore.fetchAgents()
+}
+onMounted(loadOverviewData)
+
+// ── Batch rebind (P2): rebind the batch-selected agents to another
+// service, or back to the corp default (clear the override). Reuses the
+// existing batch-select interaction.
+const batchRebindTarget = ref('')
+const batchRebinding = ref(false)
+async function confirmBatchRebind() {
+  if (selectedForDelete.value.size === 0) return
+  batchRebinding.value = true
+  try {
+    const target = overviewServices.value.find((c) => c.id === batchRebindTarget.value)
+    for (const id of [...selectedForDelete.value]) {
+      await updateAgentSettings(id, {
+        provider: 'langchain',
+        partner: target?.partner ?? '',
+        provider_profile: target?.name ?? '',
+      })
+    }
+    exitBatchDelete()
+    batchRebindTarget.value = ''
+    await corpStore.fetchAgents()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    batchRebinding.value = false
+  }
+}
 </script>
 
 <template>
-  <!-- Empty state -->
-  <div v-if="!agentId" class="flex flex-col items-center justify-center h-full text-base-content/20">
-    <Users class="w-16 h-16 mb-4" />
-    <p class="text-lg font-medium">选择一位成员</p>
-    <p class="text-sm mt-1">从左侧选择一位 Agent 查看详情和设置</p>
-    <button class="btn btn-primary btn-sm mt-4 gap-2" @click="openCreateModalFresh">
-      <Plus class="w-4 h-4" />
-      新增成员
-    </button>
+  <!-- Team model overview (was the empty state) -->
+  <div v-if="!agentId" class="p-6 max-w-4xl mx-auto w-full overflow-y-auto h-full">
+    <div class="flex items-center justify-between mb-4">
+      <div>
+        <h2 class="text-lg font-semibold flex items-center gap-2">
+          <Bot class="w-5 h-5 text-info" />
+          团队模型总览
+        </h2>
+        <p class="text-xs text-base-content/40 mt-0.5">
+          {{ overviewServices.length }} 个模型服务 · {{ corpStore.agents.length }} 位成员
+        </p>
+      </div>
+      <button class="btn btn-primary btn-sm gap-2" @click="openCreateModalFresh">
+        <Plus class="w-4 h-4" />
+        新增成员
+      </button>
+    </div>
+
+    <div
+      v-if="overviewInvertHint && !overviewHintDismissed"
+      class="mb-4 p-2.5 rounded-lg bg-warning/10 border border-warning/30 flex items-start gap-2"
+    >
+      <p class="text-xs text-warning flex-1">💡 {{ overviewInvertHint }}</p>
+      <button class="btn btn-ghost btn-xs" @click="overviewHintDismissed = true">知道了</button>
+    </div>
+
+    <div v-if="overviewServices.length === 0" class="bg-base-200 rounded-xl p-8 text-center">
+      <p class="text-sm text-base-content/40">还没有模型服务</p>
+      <p class="text-xs text-base-content/30 mt-1">创建服务 → 分配成员 → 开始协作</p>
+      <router-link to="/settings/providers" class="btn btn-primary btn-sm mt-4">去创建第一个服务</router-link>
+    </div>
+
+    <div v-else class="flex flex-col gap-4">
+      <div v-for="svc in overviewServices" :key="svc.id" class="bg-base-200 rounded-xl p-4">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="w-2 h-2 rounded-full" :class="svc.partner === 'anthropic' ? 'bg-orange-400' : svc.partner === 'openai' ? 'bg-green-500' : svc.partner === 'gemini' ? 'bg-blue-400' : 'bg-purple-400'"></span>
+          <span class="text-sm font-semibold">{{ svc.name }}</span>
+          <span class="badge badge-xs badge-outline">{{ svc.partner }}</span>
+          <span v-if="svc.is_default" class="badge badge-xs badge-primary badge-outline">全司默认</span>
+          <span class="text-xs text-base-content/40 font-mono">{{ svc.model || '未固定模型' }}</span>
+          <span class="text-xs text-base-content/40">· {{ svc.base_url ? '自定义端点' : '官方端点' }}</span>
+        </div>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button
+            v-for="a in overviewGroups.get(svc.name) ?? []"
+            :key="a.id"
+            class="btn btn-ghost btn-sm gap-1.5 normal-case font-normal"
+            @click="router.push(`/agents/${a.id}?tab=model`)"
+          >
+            {{ a.name }}
+            <span v-if="a.model && a.model !== svc.model" class="badge badge-xs badge-accent font-mono">⚡{{ a.model }}</span>
+          </button>
+          <span v-if="(overviewGroups.get(svc.name) ?? []).length === 0" class="text-xs text-base-content/25 py-1.5">
+            暂无成员
+          </span>
+        </div>
+      </div>
+
+      <div v-if="overviewUnassigned.length > 0" class="rounded-xl p-4 border border-dashed border-warning/40">
+        <div class="flex items-center gap-2">
+          <span class="text-sm font-semibold text-warning">未分配服务（{{ overviewUnassigned.length }}）</span>
+        </div>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button
+            v-for="a in overviewUnassigned"
+            :key="a.id"
+            class="btn btn-ghost btn-sm normal-case font-normal"
+            @click="router.push(`/agents/${a.id}?tab=model`)"
+          >
+            {{ a.name }}
+          </button>
+        </div>
+        <p class="text-xs text-warning/70 mt-2">这些成员按 partner 默认模型运行，建议逐一分配服务。</p>
+      </div>
+    </div>
   </div>
 
   <!-- Loading -->
@@ -1004,53 +1304,123 @@ watch(activeSettingsTab, (tab) => {
               <Bot class="w-5 h-5 text-info" />
               <h3 class="font-semibold">模型设置</h3>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+
+            <!-- 模型服务：一个用户概念（启用的 langchain 配置 = 服务） -->
+            <div class="flex flex-col gap-4 max-w-xl">
               <div>
-                <label class="text-xs text-base-content/40 mb-1 block">Provider</label>
-                <select v-model="provider" class="select select-bordered input-sm w-full text-sm">
-                  <option value="" disabled>选择 provider…</option>
-                  <option v-for="t in availableTypes" :key="t" :value="t">
-                    {{ providerLabel(t) }}{{ isProviderConfigured(t) ? '' : ' (未配置)' }}
+                <label class="text-xs text-base-content/40 mb-1 block">模型服务</label>
+                <select v-model="modelService" class="select select-bordered select-sm w-full text-sm">
+                  <option value="">未分配（回退引擎默认）</option>
+                  <option
+                    v-if="providerProfileMissing"
+                    :value="providerProfile"
+                    class="text-error"
+                  >
+                    {{ providerProfile }}（已失效）
                   </option>
-                </select>
-              </div>
-              <div v-if="provider === 'langchain'">
-                <label class="text-xs text-base-content/40 mb-1 block">{{ t('agents.profileLabel') }}</label>
-                <select v-model="providerProfile" class="select select-bordered input-sm w-full text-sm">
-                  <option value="">{{ t('agents.profileUnspecified') }}</option>
                   <option v-for="c in selectableProfiles" :key="c.id" :value="c.name">
-                    {{ c.partner ? `${c.name} (${c.partner})` : c.name }}
+                    {{ c.name }} · {{ c.partner }}{{ c.model ? ` · 默认 ${c.model}` : '' }}{{ c.is_default ? ' · 全司默认' : '' }}{{ !c.has_api_key && c.base_url ? ' · 本地/代理' : '' }}
                   </option>
                 </select>
+                <p v-if="modelService && selectedService" class="text-[11px] text-base-content/40 mt-1">
+                  端点：{{ selectedService.base_url || '官方默认' }}
+                  <button
+                    class="btn btn-ghost btn-xs ml-1 gap-1"
+                    :disabled="modelTabPinging"
+                    @click="pingSelectedService"
+                  >
+                    <span v-if="modelTabPinging" class="loading loading-spinner loading-xs"></span>
+                    测试连接
+                  </button>
+                  <span v-if="modelTabPingResult" :class="modelTabPingResult.ok ? 'text-success' : 'text-error'" class="ml-1">
+                    {{ modelTabPingResult.ok ? '✓ 连接正常' : `✗ ${modelTabPingResult.error ?? '连接失败'}` }}
+                  </span>
+                </p>
+                <p v-if="!modelService && selectableProfiles.length > 0" class="text-[11px] text-warning mt-1">
+                  未分配服务：该成员将按 partner 默认模型运行，建议选择一个服务。
+                </p>
+                <p v-if="selectableProfiles.length === 0" class="text-xs text-warning mt-2">
+                  尚未配置任何模型服务，请先到
+                  <router-link to="/settings/providers" class="link link-hover">模型服务设置</router-link>
+                  创建一条（选 partner 后保存即可）。
+                </p>
               </div>
-              <div v-if="provider === 'langchain' && providerProfile && profileDerivedPartner">
-                <label class="text-xs text-base-content/40 mb-1 block">{{ t('agents.profileDerivedPartner') }}</label>
-                <input :value="profileDerivedPartner" readonly class="input input-bordered input-sm w-full text-sm bg-base-200/50" />
-              </div>
+
+              <!-- 模型：跟随服务默认 / 指定 -->
               <div>
-                <label class="text-xs text-base-content/40 mb-1 block">Model</label>
-                <input v-model="model" type="text" class="input input-bordered input-sm w-full text-sm" :placeholder="PARTNER_MODEL_HINTS[effectivePartner] || PARTNER_MODEL_HINTS['anthropic']" />
+                <label class="text-xs text-base-content/40 mb-1 block">模型</label>
+                <div class="flex flex-col gap-1.5">
+                  <label class="flex items-center gap-2 cursor-pointer text-sm">
+                    <input v-model="modelOverride" :value="false" type="radio" name="model-override" class="radio radio-primary radio-xs" />
+                    <span>跟随服务默认<span v-if="servicePinnedModel" class="text-base-content/40 font-mono text-xs ml-1">{{ servicePinnedModel }}</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 cursor-pointer text-sm">
+                    <input v-model="modelOverride" :value="true" type="radio" name="model-override" class="radio radio-primary radio-xs" />
+                    <span>指定模型</span>
+                  </label>
+                  <div v-if="modelOverride" class="pl-6">
+                    <input
+                      v-model="model"
+                      type="text"
+                      list="model-candidates"
+                      class="input input-bordered input-sm w-full text-sm font-mono"
+                      :placeholder="servicePinnedModel || PARTNER_MODEL_HINTS[servicePartner] || '自定义模型 ID'"
+                    />
+                    <datalist id="model-candidates">
+                      <option v-for="m in modelCandidates" :key="m" :value="m" />
+                    </datalist>
+                    <p v-if="retiredAliasWarning" class="text-xs text-warning mt-1 flex items-center gap-2">
+                      ⚠ 「{{ model.trim() }}」是已退役的别名，保存后将回退为服务默认模型。
+                      <button
+                        v-if="servicePinnedModel"
+                        class="btn btn-warning btn-xs"
+                        @click="model = servicePinnedModel"
+                      >使用完整模型名</button>
+                    </p>
+                    <p v-else-if="partnerMismatchWarning" class="text-xs text-warning mt-1">
+                      ⚠ 「{{ model.trim() }}」可能不在 {{ servicePartner || '当前' }} 服务的端点上，建议先测试连接。
+                    </p>
+                    <p v-else-if="model && !modelCandidates.includes(model.trim())" class="text-[11px] text-base-content/40 mt-1">
+                      自定义模型 ID（兼容端点），建议先测试连接。
+                    </p>
+                  </div>
+                </div>
               </div>
-              <div>
+
+              <div class="w-40">
                 <label class="text-xs text-base-content/40 mb-1 block">最大回合数</label>
                 <input v-model.number="maxTurns" type="number" min="1" max="100" class="input input-bordered input-sm w-full text-sm" />
               </div>
+
+              <!-- 生效预览：运行时真实链（成员指定 > 服务默认 > partner 默认表） -->
+              <div class="bg-base-200 rounded-lg p-3">
+                <p class="text-xs text-base-content/40 mb-1.5">此成员实际运行在</p>
+                <p class="text-sm font-mono">{{ effectiveModel || '—' }}</p>
+                <ul class="mt-2 flex flex-col gap-0.5">
+                  <li
+                    v-for="(layer, i) in effectiveChain"
+                    :key="i"
+                    class="text-[11px] flex items-center gap-1.5"
+                    :class="layer.hit ? 'text-success font-medium' : 'text-base-content/30'"
+                  >
+                    <span>{{ layer.hit ? '●' : '○' }}</span>
+                    <span>{{ layer.label }}：</span>
+                    <span class="font-mono">{{ layer.value || '—' }}</span>
+                  </li>
+                </ul>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <button
+                  class="btn btn-primary btn-sm"
+                  :disabled="saving || !modelTabDirty"
+                  @click="handleSaveModelTab"
+                >
+                  <span v-if="saving" class="loading loading-spinner loading-xs"></span>
+                  {{ modelTabDirty ? '保存模型设置' : '未更改' }}
+                </button>
+              </div>
             </div>
-            <p v-if="providerProfileMissing" class="text-xs text-warning mt-2">
-              {{ t('agents.profileMissingWarning', { name: providerProfile }) }}
-            </p>
-            <p v-if="provider === 'langchain' && selectableProfiles.length === 0" class="text-xs text-warning mt-2">
-              尚未配置任何 langchain partner，请先到
-              <router-link to="/settings/providers" class="link link-hover">Provider 设置页</router-link>
-              为 anthropic / openai / ollama 各创建一条 langchain config。
-            </p>
-            <p class="text-xs text-base-content/50 mt-4">
-              {{ t('agents.effectiveLine', {
-                profile: providerProfile || t('agents.profileUnspecified'),
-                model: effectiveModelInfo.model,
-                source: effectiveModelInfo.source,
-              }) }}
-            </p>
           </template>
 
           <!-- Permission approval rules -->
@@ -1142,6 +1512,16 @@ watch(activeSettingsTab, (tab) => {
       class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-base-200 border border-error/30 rounded-xl px-6 py-3 shadow-xl flex items-center gap-4"
     >
       <span class="text-sm font-medium">已选择 {{ selectedForDelete.size }} 位成员</span>
+      <select v-model="batchRebindTarget" class="select select-bordered select-sm">
+        <option value="">改绑到…</option>
+        <option v-for="c in overviewServices" :key="c.id" :value="c.id">
+          {{ c.name }} · {{ c.partner }}{{ c.model ? ` · ${c.model}` : '' }}
+        </option>
+      </select>
+      <button class="btn btn-primary btn-sm" :disabled="!batchRebindTarget || batchRebinding" @click="confirmBatchRebind">
+        <span v-if="batchRebinding" class="loading loading-spinner loading-xs"></span>
+        改绑
+      </button>
       <button class="btn btn-error btn-sm gap-2" @click="confirmBatchDelete">
         <Trash2 class="w-4 h-4" />
         确认删除
@@ -1346,44 +1726,56 @@ watch(activeSettingsTab, (tab) => {
               </div>
             </div>
           </div>
-          <!-- Provider config selector: bind to a pre-configured provider
-               instance (has_api_key). provider/model/partner are inherited
-               from the chosen config — model is read-only. -->
-          <div v-if="configuredProviderConfigs.length === 0" class="mb-3 p-2 rounded-lg bg-warning/10 border border-warning/30">
+          <!-- 模型服务：一个用户概念。单服务→折叠摘要；多服务→推荐置顶。
+               provider/model/partner 从所选服务继承，模型默认跟随服务。 -->
+          <div v-if="createServices.length === 0" class="mb-3 p-2 rounded-lg bg-warning/10 border border-warning/30">
             <p class="text-xs text-warning">
-              尚未配置任何可用的 Provider（带 API key）。请先到
-              <router-link to="/settings/providers" class="link link-hover" @click="closeCreate">Provider 设置页</router-link>
-              配置一个 provider。
+              尚未配置任何模型服务。请先到
+              <router-link to="/settings/providers" class="link link-hover" @click="closeCreate">模型服务设置</router-link>
+              创建一条（选 partner 后保存即可）。
             </p>
           </div>
-          <div class="grid grid-cols-2 gap-3">
+          <div v-else-if="createServices.length === 1 && createServiceCollapsed" class="mb-3 p-2.5 rounded-lg bg-base-200 flex items-center justify-between">
+            <div class="text-xs">
+              <span class="text-base-content/40">模型：</span>
+              <span class="font-medium">{{ createServices[0]!.name }}</span>
+              <span class="text-base-content/40"> · {{ createServices[0]!.partner }}{{ createServices[0]!.model ? ` · ${createServices[0]!.model}` : '' }} · 跟随服务默认</span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-xs" @click="createServiceCollapsed = false">更改</button>
+          </div>
+          <div v-else class="grid grid-cols-2 gap-3">
             <div>
-              <label class="text-xs text-base-content/40 mb-1 block">Provider 配置</label>
+              <label class="text-xs text-base-content/40 mb-1 block">模型服务</label>
               <select
                 v-model="newAgent.providerConfigId"
                 class="select select-bordered input-sm w-full"
-                :disabled="configuredProviderConfigs.length === 0"
                 @change="onProviderConfigChange(newAgent.providerConfigId)"
               >
-                <option value="" disabled>选择已配置的 provider…</option>
-                <option v-for="c in configuredProviderConfigs" :key="c.id" :value="c.id">
-                  {{ providerConfigLabel(c) }}
+                <option value="" disabled>选择模型服务…</option>
+                <option v-for="c in createServices" :key="c.id" :value="c.id">
+                  {{ c.name }} · {{ c.partner }}{{ c.model ? ` · ${c.model}` : '' }}{{ c.is_default ? ' · 全司默认' : '' }}
                 </option>
               </select>
-              <p v-if="newAgent.provider === 'langchain' && newAgent.partner" class="text-[10px] text-base-content/40 mt-1">
-                partner: {{ newAgent.partner }}（来自 provider 配置）
+              <p v-if="recommendedCreateService?.service && recommendedCreateService.service.id === newAgent.providerConfigId && recommendedCreateService.reason" class="text-[10px] text-success mt-1">
+                ★ 推荐：{{ recommendedCreateService.reason }}
+              </p>
+              <p v-else-if="selectedCreateService" class="text-[10px] text-base-content/40 mt-1">
+                partner: {{ selectedCreateService.partner }}（来自所选服务）
               </p>
             </div>
             <div>
-              <label class="text-xs text-base-content/40 mb-1 block">Model</label>
-              <!-- DSN_47 T12: editable — prefilled from the role template,
-                   no longer locked to the provider config. -->
+              <label class="text-xs text-base-content/40 mb-1 block">模型（可选）</label>
+              <!-- 留空 = 跟随服务默认；模板 default_model 仅作预填建议。 -->
               <input
                 v-model="newAgent.model"
                 type="text"
-                class="input input-bordered input-sm w-full"
-                placeholder="选模板后自动填入，可修改"
+                list="create-model-candidates"
+                class="input input-bordered input-sm w-full font-mono"
+                :placeholder="selectedCreateService?.model || '跟随服务默认'"
               />
+              <datalist id="create-model-candidates">
+                <option v-for="m in PARTNER_MODEL_CANDIDATES[selectedCreateService?.partner ?? ''] ?? []" :key="m" :value="m" />
+              </datalist>
             </div>
           </div>
         </div>

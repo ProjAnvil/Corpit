@@ -492,10 +492,12 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	// logged but never abort startup — agents just see an empty skill layer.
 	e.syncSkillRegistry(ctx, e.corpID)
 
-	// Validate and repair agent models BEFORE any boot: retired aliases are
-	// cleared, and with exactly one enabled provider config every model-less
-	// agent defaults to that service's model. The repairs persist — this is
-	// the data fix, not a compat shim.
+	// Seed the explicit default-service mark (pre-flag rows created by the
+	// "single enabled service" rule get persisted as the default), then
+	// validate and repair agent models BEFORE any boot: retired aliases are
+	// cleared, and model-less agents default to the marked service's model.
+	// The repairs persist — this is the data fix, not a compat shim.
+	e.ensureDefaultServiceMarked(ctx)
 	e.normalizeAgentModels(ctx, agents)
 
 	for _, agentRec := range agents {

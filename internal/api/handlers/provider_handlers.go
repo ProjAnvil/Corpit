@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -23,29 +24,32 @@ type providerConfigDTO struct {
 	Partner   string `json:"partner,omitempty"`
 	APIStyle  string `json:"api_style,omitempty"`
 	Model     string `json:"model,omitempty"` // optional pinned model id; empty = partner default
+	IsDefault bool   `json:"is_default"`      // exactly-one corp default service (model-less agents inherit its model)
 	APIKey    string `json:"api_key,omitempty"` // masked by default
 	HasAPIKey bool   `json:"has_api_key"`
 	CreatedAt string `json:"created_at"`
 }
 
 type createProviderRequest struct {
-	Name     string  `json:"name"`
-	Type     string  `json:"type"`
-	APIKey   string  `json:"api_key"`
-	BaseURL  string  `json:"base_url,omitempty"`
-	Partner  string  `json:"partner,omitempty"`
-	Model    string  `json:"model,omitempty"`
-	APIStyle *string `json:"api_style,omitempty"`
-	Enabled  *bool   `json:"enabled,omitempty"`
+	Name      string  `json:"name"`
+	Type      string  `json:"type"`
+	APIKey    string  `json:"api_key"`
+	BaseURL   string  `json:"base_url,omitempty"`
+	Partner   string  `json:"partner,omitempty"`
+	Model     string  `json:"model,omitempty"`
+	APIStyle  *string `json:"api_style,omitempty"`
+	Enabled   *bool   `json:"enabled,omitempty"`
+	IsDefault *bool   `json:"is_default,omitempty"`
 }
 
 type updateProviderRequest struct {
-	APIKey   *string `json:"api_key,omitempty"`
-	BaseURL  *string `json:"base_url,omitempty"`
-	Partner  *string `json:"partner,omitempty"`
-	Model    *string `json:"model,omitempty"`
-	APIStyle *string `json:"api_style,omitempty"`
-	Enabled  *bool   `json:"enabled,omitempty"`
+	APIKey    *string `json:"api_key,omitempty"`
+	BaseURL   *string `json:"base_url,omitempty"`
+	Partner   *string `json:"partner,omitempty"`
+	Model     *string `json:"model,omitempty"`
+	APIStyle  *string `json:"api_style,omitempty"`
+	Enabled   *bool   `json:"enabled,omitempty"`
+	IsDefault *bool   `json:"is_default,omitempty"`
 }
 
 // validateAPIStyle enforces the DSN_47 §3.1 api_style contract: the option
@@ -84,6 +88,7 @@ func toProviderDTO(pc *repository.ProviderConfig) providerConfigDTO {
 		dto.Partner = configMap["partner"]
 		dto.APIStyle = configMap["api_style"]
 		dto.Model = configMap["model"]
+		dto.IsDefault = configMap["default"] == "true"
 		if _, ok := configMap["api_key_encrypted"]; ok {
 			dto.HasAPIKey = true
 		}
@@ -140,6 +145,28 @@ func (h *Handler) GetProvider(c fiber.Ctx) error {
 	})
 }
 
+// clearDefaultFlag removes the "default" mark from every provider config
+// except the given id ("" clears all). Mutations are best-effort per row.
+func (h *Handler) clearDefaultFlag(ctx context.Context, exceptID string) {
+	configs, err := h.eng.ProviderRegistry.ListConfigs(ctx)
+	if err != nil {
+		return
+	}
+	for _, pc := range configs {
+		if pc.ID == exceptID {
+			continue
+		}
+		var configData map[string]string
+		if json.Unmarshal([]byte(pc.Config), &configData) != nil || configData["default"] != "true" {
+			continue
+		}
+		delete(configData, "default")
+		raw, _ := json.Marshal(configData)
+		pc.Config = string(raw)
+		_ = h.eng.ProviderRegistry.UpdateConfig(ctx, pc)
+	}
+}
+
 // CreateProvider adds a new provider configuration.
 func (h *Handler) CreateProvider(c fiber.Ctx) error {
 	var req createProviderRequest
@@ -190,6 +217,16 @@ func (h *Handler) CreateProvider(c fiber.Ctx) error {
 	if apiStyle != "" {
 		configData["api_style"] = apiStyle
 	}
+	if req.IsDefault != nil && *req.IsDefault {
+		// Marking the default requires the config to be enabled — a disabled
+		// default is a contradiction model-less agents cannot resolve.
+		if req.Enabled != nil && !*req.Enabled {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": fiber.Map{"message": "a disabled config cannot be the default service"},
+			})
+		}
+		configData["default"] = "true"
+	}
 
 	if req.APIKey != "" {
 		encKey, err := h.eng.EncryptionKeyRepo.Get(ctx)
@@ -225,6 +262,9 @@ func (h *Handler) CreateProvider(c fiber.Ctx) error {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 			"error": fiber.Map{"message": err.Error()},
 		})
+	}
+	if configData["default"] == "true" {
+		h.clearDefaultFlag(ctx, pc.ID)
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(toProviderDTO(pc))
@@ -302,6 +342,20 @@ func (h *Handler) UpdateProvider(c fiber.Ctx) error {
 	if req.Enabled != nil {
 		existing.Enabled = *req.Enabled
 	}
+	if req.IsDefault != nil {
+		if *req.IsDefault {
+			// Same enabled-only rule as create; consults the (possibly just
+			// updated) enabled state.
+			if !existing.Enabled && (req.Enabled == nil || !*req.Enabled) {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+					"error": fiber.Map{"message": "a disabled config cannot be the default service"},
+				})
+			}
+			configData["default"] = "true"
+		} else {
+			delete(configData, "default")
+		}
+	}
 	if req.APIKey != nil && *req.APIKey != "" {
 		encKey, err := h.eng.EncryptionKeyRepo.Get(ctx)
 		if err != nil {
@@ -325,6 +379,9 @@ func (h *Handler) UpdateProvider(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": fiber.Map{"message": err.Error()},
 		})
+	}
+	if configData["default"] == "true" {
+		h.clearDefaultFlag(ctx, existing.ID)
 	}
 
 	return c.JSON(toProviderDTO(existing))

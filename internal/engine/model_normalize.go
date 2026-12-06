@@ -16,16 +16,15 @@ import (
 //  1. A retired Claude CLI alias (sonnet / opus / haiku) can never resolve
 //     on any partner, so it is cleared. With it empty the provider
 //     config's pinned model takes over at boot.
-//  2. When exactly ONE provider config is enabled, it IS the corp-wide
-//     model service — agents left without a model default to that
-//     service's model (the config's model is part of the service
-//     definition). With zero or 2+ enabled configs there is no unambiguous
-//     default and empty models stay empty (partner default table).
+//  2. Agents left without a model default to the corp default service's
+//     model (the config explicitly marked "default"; its model is part of
+//     the service definition). With no marked default, empty models stay
+//     empty (partner default table).
 //
 // Repairs are persisted; a nil error policy — normalization never aborts
 // startup, it logs and leaves the row untouched.
 func (e *Engine) normalizeAgentModels(ctx context.Context, agents []*repository.Agent) {
-	singleModel, singleName := e.singleEnabledServiceModel(ctx)
+	singleModel, singleName := e.defaultServiceModel(ctx)
 
 	for _, a := range agents {
 		if a == nil {
@@ -57,27 +56,73 @@ func (e *Engine) normalizeAgentModels(ctx context.Context, agents []*repository.
 	}
 }
 
-// singleEnabledServiceModel returns the pinned model of the one enabled
-// provider config when exactly one exists ("" when zero, 2+, or the single
-// config pins no model — the partner default table applies then).
-func (e *Engine) singleEnabledServiceModel(ctx context.Context) (model, name string) {
+// defaultServiceModel returns the pinned model of the provider config
+// explicitly marked as the corp default ("" when none is marked, the marked
+// one is disabled, or it pins no model — the partner default table applies
+// then). Marking is managed by the provider API; ensureDefaultServiceMarked
+// seeds the mark for rows created before the flag existed.
+func (e *Engine) defaultServiceModel(ctx context.Context) (model, name string) {
 	configs, err := e.ProviderRegistry.ListConfigs(ctx)
 	if err != nil {
 		e.logger.Warn("normalize agent model: list provider configs failed", "error", err)
 		return "", ""
 	}
-	var enabled []*repository.ProviderConfig
 	for i := range configs {
-		if configs[i].Enabled {
-			enabled = append(enabled, configs[i])
+		pc := configs[i]
+		if !pc.Enabled {
+			continue
+		}
+		var configData map[string]string
+		if err := json.Unmarshal([]byte(pc.Config), &configData); err != nil {
+			continue
+		}
+		if configData["default"] == "true" {
+			return strings.TrimSpace(configData["model"]), pc.Name
 		}
 	}
-	if len(enabled) != 1 {
-		return "", ""
+	return "", ""
+}
+
+// ensureDefaultServiceMarked seeds the explicit default mark once: when no
+// enabled config carries it and exactly one enabled config exists, that
+// config becomes the default (the pre-flag "single enabled service" rule,
+// persisted so enabling a second service no longer silently drops the
+// default). With 2+ enabled configs and no mark it only warns — the UI
+// surfaces the choice, the engine never guesses.
+func (e *Engine) ensureDefaultServiceMarked(ctx context.Context) {
+	configs, err := e.ProviderRegistry.ListConfigs(ctx)
+	if err != nil {
+		return
 	}
-	var configData map[string]string
-	if err := json.Unmarshal([]byte(enabled[0].Config), &configData); err != nil {
-		return "", ""
+	var enabled []*repository.ProviderConfig
+	for i := range configs {
+		if !configs[i].Enabled {
+			continue
+		}
+		var configData map[string]string
+		if json.Unmarshal([]byte(configs[i].Config), &configData) == nil && configData["default"] == "true" {
+			return // a mark exists
+		}
+		enabled = append(enabled, configs[i])
 	}
-	return strings.TrimSpace(configData["model"]), enabled[0].Name
+	switch len(enabled) {
+	case 1:
+		var configData map[string]string
+		if json.Unmarshal([]byte(enabled[0].Config), &configData) != nil {
+			configData = map[string]string{}
+		}
+		configData["default"] = "true"
+		raw, _ := json.Marshal(configData)
+		enabled[0].Config = string(raw)
+		if err := e.ProviderRegistry.UpdateConfig(ctx, enabled[0]); err != nil {
+			e.logger.Warn("default service mark: persist failed", "name", enabled[0].Name, "error", err)
+			return
+		}
+		e.logger.Info("default service mark: seeded the single enabled service", "name", enabled[0].Name)
+	case 0:
+		// nothing to mark
+	default:
+		e.logger.Warn("no default model service is marked and 2+ are enabled — model-less agents fall back to the partner default table; mark one in the provider settings",
+			"enabled", len(enabled))
+	}
 }

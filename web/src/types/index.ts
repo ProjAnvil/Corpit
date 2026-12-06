@@ -34,6 +34,8 @@ export interface Agent {
   provider: string
   model: string
   status: string
+  /** Credential-profile (model service) name; empty = unassigned (legacy partner fallback). */
+  provider_profile?: string
   created_at: string
   /** Explicit skill attachments (pinned defaults included) — assembly bench roster badge (DSN_39). */
   skills_count?: number
@@ -513,6 +515,8 @@ export interface ProviderConfig {
   partner?: string
   /** Optional pinned model id (custom models on OpenAI-compatible endpoints); absent = partner default */
   model?: string
+  /** True for the one corp default service model-less agents inherit from */
+  is_default?: boolean
   /** openai partner only: "responses" | "chat_completions"; absent = auto */
   api_style?: string
   api_key?: string

@@ -11,14 +11,36 @@ import {
   pingProvider,
   pingTestProvider,
   getEncryptionStatus,
+  listAgents,
+  updateAgentSettings,
 } from '@/api/client'
-import type { ProviderConfig } from '@/types'
+import type { Agent, ProviderConfig } from '@/types'
 
 const router = useRouter()
 
 const providers = ref<ProviderConfig[]>([])
 const availableTypes = ref<string[]>([])
 const loading = ref(false)
+// Agents for service usage counts ("使用中：N") and the delete-migration
+// flow — loaded once with the providers.
+const agents = ref<Agent[]>([])
+
+// usageCount: how many agents bind this service by profile name.
+function usageCount(p: ProviderConfig): number {
+  return agents.value.filter((a) => a.provider_profile === p.name).length
+}
+
+// settingDefault guards the "设为默认" action.
+const settingDefault = ref(false)
+async function setDefault(p: ProviderConfig) {
+  settingDefault.value = true
+  try {
+    await updateProvider(p.id, { is_default: true })
+    await load()
+  } finally {
+    settingDefault.value = false
+  }
+}
 
 // Encryption readiness: when the key pair has not been generated, saving a
 // provider with an API key fails on the backend. We surface this proactively
@@ -90,6 +112,12 @@ async function load() {
     const res = await listProviders()
     providers.value = res.providers ?? []
     availableTypes.value = res.available_types ?? []
+    try {
+      const ag = await listAgents()
+      agents.value = ag.items ?? []
+    } catch {
+      agents.value = [] // usage counts degrade to 0, never block the page
+    }
   } finally {
     loading.value = false
   }
@@ -207,15 +235,49 @@ function extractErrorMessage(err: unknown): string {
   return '操作失败，请重试'
 }
 
-async function remove(id: string) {
-  if (!confirm('确定删除此供应商配置？')) return
+// ── Delete-migration flow ─────────────────────────────────────────
+// Deleting a referenced service strands its bound agents on the legacy
+// partner fallback; the flow lists the affected members and offers a
+// one-shot rebind to another service (or leave-unassigned with a warning).
+const deleteFlow = ref<{
+  provider: ProviderConfig
+  affected: Agent[]
+  target: string // '' = leave unassigned
+} | null>(null)
+const deleteFlowBusy = ref(false)
+
+function openDeleteFlow(p: ProviderConfig) {
+  const affected = agents.value.filter((a) => a.provider_profile === p.name)
+  deleteFlow.value = { provider: p, affected, target: '' }
+}
+
+const deleteFlowTargets = computed(() =>
+  providers.value.filter((c) => c.id !== deleteFlow.value?.provider.id && c.enabled),
+)
+
+async function confirmDeleteFlow() {
+  const flow = deleteFlow.value
+  if (!flow) return
+  deleteFlowBusy.value = true
   try {
-    await deleteProvider(id)
+    if (flow.target) {
+      const target = providers.value.find((c) => c.id === flow.target)
+      for (const a of flow.affected) {
+        await updateAgentSettings(a.id, {
+          provider: 'langchain',
+          partner: target?.partner ?? '',
+          provider_profile: target?.name ?? '',
+        })
+      }
+    }
+    await deleteProvider(flow.provider.id)
+    deleteFlow.value = null
+    await load()
   } catch (err: unknown) {
     alert(`删除失败：${extractErrorMessage(err)}`)
-    return
+  } finally {
+    deleteFlowBusy.value = false
   }
-  await load()
 }
 
 async function toggleReveal(id: string) {
@@ -355,12 +417,15 @@ watch(
                 <span class="badge badge-xs" :class="p.enabled ? 'badge-success' : 'badge-ghost'">
                   {{ p.enabled ? '启用' : '禁用' }}
                 </span>
+                <span v-if="p.is_default" class="badge badge-xs badge-primary badge-outline">全司默认</span>
+                <span v-else-if="p.enabled" class="text-[10px] text-base-content/30">非默认</span>
               </div>
               <div class="text-xs text-base-content/40 mt-0.5">
                 {{ typeLabel(p.type) }}
                 <span v-if="p.partner" class="badge badge-xs badge-outline ml-1">partner: {{ p.partner }}</span>
                 <span v-if="p.model" class="badge badge-xs badge-accent badge-outline ml-1 font-mono">model: {{ p.model }}</span>
                 <span v-if="p.base_url" class="font-mono ml-1">· {{ p.base_url }}</span>
+                <span class="ml-1">· 使用中 {{ usageCount(p) }}</span>
               </div>
             </div>
 
@@ -387,10 +452,19 @@ watch(
                 <Loader2 v-if="pingLoading[p.id]" class="w-3.5 h-3.5 animate-spin" />
                 <Wifi v-else class="w-3.5 h-3.5" />
               </button>
+              <button
+                v-if="p.enabled && !p.is_default"
+                class="btn btn-ghost btn-xs"
+                :disabled="settingDefault"
+                title="设为全司默认服务"
+                @click="setDefault(p)"
+              >
+                {{ settingDefault ? '…' : '设为默认' }}
+              </button>
               <button class="btn btn-ghost btn-xs btn-square" title="编辑" @click="openEdit(p)">
                 <Pencil class="w-3.5 h-3.5" />
               </button>
-              <button class="btn btn-ghost btn-xs btn-square text-error" title="删除" @click="remove(p.id)">
+              <button class="btn btn-ghost btn-xs btn-square text-error" title="删除" @click="openDeleteFlow(p)">
                 <Trash2 class="w-3.5 h-3.5" />
               </button>
             </div>
@@ -548,6 +622,42 @@ watch(
       <form method="dialog" class="modal-backdrop" @click="showDialog = false">
         <button>close</button>
       </form>
+    </dialog>
+
+    <!-- Delete-migration flow -->
+    <dialog class="modal" :class="{ 'modal-open': !!deleteFlow }">
+      <div class="modal-box max-w-md">
+        <h3 class="font-bold text-lg mb-2">删除模型服务</h3>
+        <p class="text-sm text-base-content/60">
+          确定删除 <span class="font-mono">{{ deleteFlow?.provider.name }}</span>？
+        </p>
+        <div v-if="deleteFlow && deleteFlow.affected.length > 0" class="mt-3">
+          <p class="text-xs text-warning mb-2">
+            ⚠ 以下 {{ deleteFlow.affected.length }} 位成员绑定在此服务上，删除后他们将回退到引擎默认：
+          </p>
+          <div class="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+            <span v-for="a in deleteFlow.affected" :key="a.id" class="badge badge-sm badge-outline">
+              {{ a.name }}
+            </span>
+          </div>
+          <div class="mt-3">
+            <label class="text-xs text-base-content/40 mb-1 block">将他们迁移到</label>
+            <select v-model="deleteFlow.target" class="select select-bordered select-sm w-full">
+              <option value="">不迁移（回退引擎默认）</option>
+              <option v-for="c in deleteFlowTargets" :key="c.id" :value="c.id">
+                {{ c.name }} · {{ c.partner }}{{ c.model ? ` · ${c.model}` : '' }}
+              </option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-action mt-2">
+          <button class="btn btn-ghost btn-sm" @click="deleteFlow = null">取消</button>
+          <button class="btn btn-error btn-sm" :disabled="deleteFlowBusy" @click="confirmDeleteFlow">
+            <span v-if="deleteFlowBusy" class="loading loading-spinner loading-xs"></span>
+            删除{{ deleteFlow?.target ? '并迁移' : '' }}
+          </button>
+        </div>
+      </div>
     </dialog>
   </div>
 </template>

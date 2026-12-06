@@ -54,6 +54,10 @@ type agentDTO struct {
 	Provider  string `json:"provider"`
 	Model     string `json:"model"`
 	Status    string `json:"status"`
+	// ProviderProfile is the credential-profile (model service) name from
+	// the agent's config JSON; empty = unassigned (legacy partner fallback).
+	// Powers service usage counts and the team-page model overview.
+	ProviderProfile string `json:"provider_profile,omitempty"`
 	// SkillsCount is the number of explicit skill attachments (pinned
 	// defaults included) — powers the assembly bench roster badges (DSN_39 §6).
 	SkillsCount int    `json:"skills_count"`
@@ -208,12 +212,23 @@ func fmtTime(t time.Time) string {
 }
 
 func toAgentDTO(a *repository.Agent) agentDTO {
-	return agentDTO{
+	dto := agentDTO{
 		ID: a.ID, Name: a.Name, Role: a.Role, Level: a.Level,
 		DeptID: a.DeptID, ReportsTo: a.ReportsTo,
 		Provider: a.Provider, Model: a.Model, Status: a.Status,
 		CreatedAt: fmtTime(a.CreatedAt),
 	}
+	// Surface the credential profile name so the frontend can group agents
+	// by model service (provider config) without per-agent settings calls.
+	if a.Config != "" {
+		var cfg struct {
+			ProviderProfile string `json:"provider_profile"`
+		}
+		if json.Unmarshal([]byte(a.Config), &cfg) == nil {
+			dto.ProviderProfile = cfg.ProviderProfile
+		}
+	}
+	return dto
 }
 
 func toTaskDTO(t *repository.Task, roomName string) taskDTO {

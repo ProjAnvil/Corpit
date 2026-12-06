@@ -214,3 +214,53 @@ func TestProviderDTO_ModelExposed(t *testing.T) {
 // Silence unused warnings for the handlers import when only helpers above are
 // referenced from other files in this package.
 var _ = handlers.New
+
+// TestProviderDefaultFlag: the "default" mark is exclusive — create marks,
+// a later create/update marking another config clears the first — and a
+// disabled config cannot be the default.
+func TestProviderDefaultFlag(t *testing.T) {
+	env := hcProviderEnv(t)
+
+	// Create two enabled configs.
+	id1 := hcCreateProvider(t, env, `{"name":"svc-a","type":"langchain","partner":"openai","model":"m-a"}`)
+	id2 := hcCreateProvider(t, env, `{"name":"svc-b","type":"langchain","partner":"anthropic","model":"m-b"}`)
+
+	// Mark the first as default.
+	resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id1, `{"is_default":true}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, true, readBody(t, resp)["is_default"])
+
+	// Marking the second clears the first (exclusive).
+	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id2, `{"is_default":true}`)
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	list := doGet(t, env.app, "/api/v1/providers")
+	require.Equal(t, http.StatusOK, list.StatusCode)
+	states := map[string]bool{}
+	for _, raw := range readBody(t, list)["providers"].([]any) {
+		pc := raw.(map[string]any)
+		if pc["name"] == "svc-a" || pc["name"] == "svc-b" {
+			states[pc["name"].(string)] = pc["is_default"] == true
+		}
+	}
+	assert.False(t, states["svc-a"], "previous default must be cleared")
+	assert.True(t, states["svc-b"], "new default must be set")
+
+	// Create-with-default also clears existing marks.
+	id3 := hcCreateProvider(t, env, `{"name":"svc-c","type":"langchain","partner":"ollama","is_default":true}`)
+	list2 := doGet(t, env.app, "/api/v1/providers")
+	for _, raw := range readBody(t, list2)["providers"].([]any) {
+		pc := raw.(map[string]any)
+		if pc["name"] == "svc-b" {
+			assert.False(t, pc["is_default"] == true, "create-with-default must clear prior marks")
+		}
+	}
+
+	// A disabled config cannot be the default.
+	resp3 := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id3, `{"is_default":true,"enabled":false}`)
+	assert.Equal(t, http.StatusBadRequest, resp3.StatusCode)
+
+	// Unmark works.
+	resp4 := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id3, `{"is_default":false}`)
+	require.Equal(t, http.StatusOK, resp4.StatusCode)
+	assert.NotEqual(t, true, readBody(t, resp4)["is_default"])
+}

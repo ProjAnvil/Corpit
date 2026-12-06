@@ -469,6 +469,8 @@ export function createProvider(data: {
   model?: string
   /** openai partner only: "responses" | "chat_completions"; "" = back to auto */
   api_style?: string
+  /** Mark this config as the corp default service (clears other marks) */
+  is_default?: boolean
   enabled?: boolean
 }): Promise<ProviderConfig> {
   return request<ProviderConfig>('/providers', {
@@ -486,6 +488,8 @@ export function updateProvider(
     model?: string
     /** openai partner only: "responses" | "chat_completions"; "" = clear back to auto */
     api_style?: string
+    /** Set/clear the corp default service mark (exclusive) */
+    is_default?: boolean
     enabled?: boolean
   },
 ): Promise<ProviderConfig> {

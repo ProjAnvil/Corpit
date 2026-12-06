@@ -50,7 +50,7 @@ const openaiProvider = {
   created_at: '',
 }
 
-function providerRow(id: string, partner: string, api_style?: string) {
+function providerRow(id: string, partner: string, api_style?: string, model?: string) {
   return {
     id,
     name: `langchain-${partner}`,
@@ -58,6 +58,7 @@ function providerRow(id: string, partner: string, api_style?: string) {
     enabled: true,
     partner,
     ...(api_style ? { api_style } : {}),
+    ...(model ? { model } : {}),
     has_api_key: false,
     created_at: '',
   }
@@ -153,8 +154,58 @@ describe('ProvidersSettings — API style dropdown (DSN_47 T7)', () => {
     expect(payload.api_style).toBe('')
     // The serialization guard: undefined would drop the key entirely.
     expect(JSON.stringify(payload)).toContain('"api_style":""')
-    // DSN_47 T11: the retired model field must not be sent at all.
-    expect(JSON.stringify(payload)).not.toContain('model')
+    // An untouched model input stays out of the create payload.
+    expect(payload.model).toBeUndefined()
+  })
+
+  it('sends the custom model in the create payload and the dialog ping', async () => {
+    const wrapper = await mountPage()
+    await openAddDialog(wrapper)
+    await setPartner(wrapper, 'openai')
+    const modelInput = wrapper.find('input[placeholder*="自定义模型 ID"]')
+    if (!modelInput.exists()) throw new Error('model input not found')
+    await modelInput.setValue('deepseek-v4-flash')
+    // Trigger the in-dialog ping first — it must carry the pinned model.
+    const pingBtn = wrapper.findAll('button').find((b) => b.text().includes('测试连接'))
+    if (pingBtn) {
+      await pingBtn.trigger('click')
+      await flushPromises()
+      expect(api.pingTestProvider).toHaveBeenCalled()
+      const pingPayload = vi.mocked(api.pingTestProvider).mock.calls[0]?.[0]
+      expect(pingPayload?.model).toBe('deepseek-v4-flash')
+    }
+    await submitForm(wrapper)
+    expect(api.createProvider).toHaveBeenCalledTimes(1)
+    const payload = vi.mocked(api.createProvider).mock.calls[0]?.[0]
+    if (!payload) throw new Error('createProvider not called with a payload')
+    expect(payload.model).toBe('deepseek-v4-flash')
+  })
+
+  it('echoes the pinned model when editing and sends it bare on update (empty clears)', async () => {
+    vi.mocked(api.listProviders).mockResolvedValue({
+      providers: [providerRow('p1', 'openai', undefined, 'glm-5')],
+      available_types: ['langchain'],
+    })
+    const wrapper = await mountPage()
+    await flushPromises()
+    // The card surfaces the pinned model.
+    expect(wrapper.text()).toContain('model: glm-5')
+    // Open edit — the model input prefills from the row.
+    const editBtn = wrapper.findAll('button').find((b) => b.attributes('title') === '编辑')
+    if (!editBtn) throw new Error('edit button not found')
+    await editBtn.trigger('click')
+    await flushPromises()
+    const modelInput = wrapper.find('input[placeholder*="自定义模型 ID"]')
+    if (!modelInput.exists()) throw new Error('model input not found')
+    expect((modelInput.element as HTMLInputElement).value).toBe('glm-5')
+    // Clear it and submit: the bare '' must reach the update payload.
+    await modelInput.setValue('')
+    await submitForm(wrapper)
+    expect(api.updateProvider).toHaveBeenCalled()
+    const payload = vi.mocked(api.updateProvider).mock.calls[0]?.[1]
+    if (!payload) throw new Error('updateProvider called without a payload')
+    expect(payload.model).toBe('')
+    expect(JSON.stringify(payload)).toContain('"model":""')
   })
 
   it('echoes api_style when editing and sends the selected style bare on update', async () => {

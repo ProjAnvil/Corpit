@@ -329,7 +329,7 @@ func TestCcResolveProviderCredentials_ErrorPaths(t *testing.T) {
 	require.NoError(t, repository.NewProviderConfigRepo(eng.GlobalDB).Create(ctx, &repository.ProviderConfig{
 		Name: "badjson", Type: "claude", Config: "not-json", Enabled: true,
 	}))
-	key, base, _, err := eng.resolveProviderCredentials(ctx, "claude", "")
+	key, base, _, _, err := eng.resolveProviderCredentials(ctx, "claude", "")
 	require.NoError(t, err)
 	assert.Empty(t, key)
 	assert.Empty(t, base)
@@ -342,7 +342,7 @@ func TestCcResolveProviderCredentials_ErrorPaths(t *testing.T) {
 	require.NoError(t, repository.NewProviderConfigRepo(eng2.GlobalDB).Create(ctx, &repository.ProviderConfig{
 		Name: "claude", Type: "claude", Config: string(raw), Enabled: true,
 	}))
-	_, _, _, err = eng2.resolveProviderCredentials(ctx, "claude", "")
+	_, _, _, _, err = eng2.resolveProviderCredentials(ctx, "claude", "")
 	require.Error(t, err)
 
 	// ListConfigs on a closed DB → error.
@@ -351,13 +351,13 @@ func TestCcResolveProviderCredentials_ErrorPaths(t *testing.T) {
 	require.NoError(t, storage.Migrate(db3.DB))
 	eng3 := NewEngine(&config.Config{}, db3.DB, db3.DB)
 	require.NoError(t, db3.Close())
-	_, _, _, err = eng3.resolveProviderCredentials(ctx, "claude", "")
+	_, _, _, _, err = eng3.resolveProviderCredentials(ctx, "claude", "")
 	require.Error(t, err)
 
 	// Nil EncryptionKeyRepo → legitimate empty resolution.
 	eng4 := NewEngine(&config.Config{}, eng.GlobalDB, eng.GlobalDB)
 	eng4.EncryptionKeyRepo = nil
-	k, b, _, err := eng4.resolveProviderCredentials(ctx, "claude", "")
+	k, b, _, _, err := eng4.resolveProviderCredentials(ctx, "claude", "")
 	require.NoError(t, err)
 	assert.Empty(t, k)
 	assert.Empty(t, b)

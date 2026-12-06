@@ -465,6 +465,8 @@ export function createProvider(data: {
   base_url?: string
   /** langchain-only: which partner backend this config corresponds to */
   partner?: string
+  /** Optional pinned model id (e.g. deepseek/glm/qwen on an OpenAI-compatible base_url); empty = partner default */
+  model?: string
   /** openai partner only: "responses" | "chat_completions"; "" = back to auto */
   api_style?: string
   enabled?: boolean
@@ -480,6 +482,8 @@ export function updateProvider(
   data: {
     api_key?: string
     base_url?: string
+    /** Optional pinned model id; "" = clear back to the partner default */
+    model?: string
     /** openai partner only: "responses" | "chat_completions"; "" = clear back to auto */
     api_style?: string
     enabled?: boolean

@@ -54,6 +54,7 @@ func TestResolveAgentCredentials_ProfileMatch(t *testing.T) {
 		"api_key_encrypted": encryptedTestKey(t, eng, "sk-prof"),
 		"base_url":          "https://prof.proxy",
 		"api_style":         "responses",
+		"model":             "glm-5-air",
 	}, true)
 	// Decoy: legacy anthropic row that WOULD match if profile resolution
 	// silently fell through to type+partner.
@@ -63,12 +64,13 @@ func TestResolveAgentCredentials_ProfileMatch(t *testing.T) {
 	}, true)
 
 	configJSON := `{"provider_profile":"my-prof","partner":"openai"}`
-	key, baseURL, apiStyle, effPartner, err := eng.resolveAgentCredentials(
+	key, baseURL, apiStyle, cfgModel, effPartner, err := eng.resolveAgentCredentials(
 		context.Background(), configJSON, "langchain", "openai")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-prof", key)
 	assert.Equal(t, "https://prof.proxy", baseURL)
 	assert.Equal(t, "responses", apiStyle)
+	assert.Equal(t, "glm-5-air", cfgModel, "the profile row's pinned model surfaces for agents without their own")
 	assert.Equal(t, "anthropic", effPartner, "effective partner must come from the profile row")
 }
 
@@ -82,12 +84,13 @@ func TestResolveAgentCredentials_ProfileKeylessWithBaseURL(t *testing.T) {
 		"base_url": "https://my-ollama:11434",
 	}, true)
 
-	key, baseURL, apiStyle, effPartner, err := eng.resolveAgentCredentials(
+	key, baseURL, apiStyle, cfgModel, effPartner, err := eng.resolveAgentCredentials(
 		context.Background(), `{"provider_profile":"ollama-prof"}`, "langchain", "")
 	require.NoError(t, err)
 	assert.Empty(t, key)
 	assert.Equal(t, "https://my-ollama:11434", baseURL)
 	assert.Empty(t, apiStyle)
+	assert.Empty(t, cfgModel, "no pinned model on this profile")
 	assert.Equal(t, "ollama", effPartner)
 }
 
@@ -96,7 +99,7 @@ func TestResolveAgentCredentials_ProfileKeylessWithBaseURL(t *testing.T) {
 func TestResolveAgentCredentials_ProfileNotFound(t *testing.T) {
 	eng := newPartnerTestEngine(t)
 
-	_, _, _, _, err := eng.resolveAgentCredentials(
+	_, _, _, _, _, err := eng.resolveAgentCredentials(
 		context.Background(), `{"provider_profile":"ghost"}`, "langchain", "anthropic")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "ghost")
@@ -111,7 +114,7 @@ func TestResolveAgentCredentials_ProfileDisabled(t *testing.T) {
 		"partner": "anthropic",
 	}, false)
 
-	_, _, _, _, err := eng.resolveAgentCredentials(
+	_, _, _, _, _, err := eng.resolveAgentCredentials(
 		context.Background(), `{"provider_profile":"off-prof"}`, "langchain", "anthropic")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "off-prof")
@@ -130,12 +133,13 @@ func TestResolveAgentCredentials_EmptyProfileFallsBackToLegacy(t *testing.T) {
 	}, true)
 
 	for _, configJSON := range []string{"", `{}`, `{"partner":"anthropic"}`, `{"provider_profile":""}`, `{"provider_profile":"   "}`} {
-		key, baseURL, apiStyle, effPartner, err := eng.resolveAgentCredentials(
+		key, baseURL, apiStyle, cfgModel, effPartner, err := eng.resolveAgentCredentials(
 			context.Background(), configJSON, "langchain", "anthropic")
 		require.NoError(t, err, "configJSON=%q", configJSON)
 		assert.Equal(t, "sk-legacy", key, "configJSON=%q", configJSON)
 		assert.Equal(t, "https://legacy.proxy", baseURL, "configJSON=%q", configJSON)
 		assert.Empty(t, apiStyle)
+		assert.Empty(t, cfgModel, "configJSON=%q", configJSON)
 		assert.Equal(t, "anthropic", effPartner, "configJSON=%q", configJSON)
 	}
 }

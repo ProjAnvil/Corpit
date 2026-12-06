@@ -865,7 +865,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	// the agent's config JSON resolves by exact provider-config name and
 	// overrides the partner (effectivePartner); otherwise legacy type+partner
 	// resolution applies unchanged.
-	apiKey, baseURL, apiStyle, effectivePartner, credErr := e.resolveAgentCredentials(
+	apiKey, baseURL, apiStyle, cfgModel, effectivePartner, credErr := e.resolveAgentCredentials(
 		context.Background(), agentRec.Config, providerName, partner)
 	if credErr != nil {
 		// Credential resolution failed (decryption error, DB error, etc.).
@@ -903,6 +903,14 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	// consistency is guaranteed.
 	if baseURL != "" {
 		opts.BaseURL = baseURL
+	}
+	// Model precedence: the agent's own model wins; otherwise the matched
+	// provider config's pinned model (e.g. deepseek/glm/qwen on an
+	// OpenAI-compatible base_url); empty leaves the partner default to the
+	// provider constructor. CORPIT_PROVIDER_MODEL (applied after this) still
+	// overrides everything.
+	if opts.Model == "" && cfgModel != "" {
+		opts.Model = cfgModel
 	}
 	// api_style (DSN_47 §3.1): explicit upstream protocol selection for the
 	// openai partner, read from the SAME config row that produced the key and
@@ -1007,17 +1015,22 @@ func (e *Engine) typeSafeKeyFunc() decision.KeyFunc {
 // ResolveTypeSafeAPIKey resolves the stored TypeSafe cloud API key for the
 // decision engine (DSN_44). Empty key with nil error means "not configured".
 func (e *Engine) ResolveTypeSafeAPIKey(ctx context.Context) (string, error) {
-	key, _, _, err := e.resolveProviderCredentials(ctx, "typesafe", "")
+	key, _, _, _, err := e.resolveProviderCredentials(ctx, "typesafe", "")
 	return key, err
 }
 
-func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, partner string) (apiKey, baseURL, apiStyle string, err error) {
+// resolveProviderCredentials looks up an enabled provider config matching the
+// given type and returns the decrypted API key, the plaintext base_url, the
+// optional api_style and the optional pinned model id from the SAME config
+// row. Returns zero values when no config is stored — callers fall back to
+// env vars (and, for the model, the partner default table).
+func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, partner string) (apiKey, baseURL, apiStyle, model string, err error) {
 	if e.EncryptionKeyRepo == nil {
-		return "", "", "", nil
+		return "", "", "", "", nil
 	}
 	configs, err := e.ProviderRegistry.ListConfigs(ctx)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	for _, pc := range configs {
 		if pc.Type != providerType || !pc.Enabled {
@@ -1038,6 +1051,7 @@ func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, p
 		// whether an api_key is present, so keyless providers (ollama) with
 		// a custom endpoint still get their proxy wired up.
 		rowBaseURL := configData["base_url"]
+		rowModel := strings.TrimSpace(configData["model"])
 
 		encrypted, hasKey := configData["api_key_encrypted"]
 		if !hasKey || encrypted == "" {
@@ -1045,21 +1059,21 @@ func (e *Engine) resolveProviderCredentials(ctx context.Context, providerType, p
 			// Otherwise keep scanning (a later row for the same partner might
 			// carry the key).
 			if rowBaseURL != "" {
-				return "", rowBaseURL, configData["api_style"], nil
+				return "", rowBaseURL, configData["api_style"], rowModel, nil
 			}
 			continue
 		}
 		encKey, err := e.EncryptionKeyRepo.Get(ctx)
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", "", err
 		}
 		decrypted, err := crypto.Decrypt(encKey.PrivateKey, encrypted)
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", "", err
 		}
-		return decrypted, rowBaseURL, configData["api_style"], nil
+		return decrypted, rowBaseURL, configData["api_style"], rowModel, nil
 	}
-	return "", "", "", nil
+	return "", "", "", "", nil
 }
 
 // configProviderProfile extracts the "provider_profile" key from an agent's
@@ -1083,17 +1097,19 @@ func configProviderProfile(configJSON string) string {
 // decision 9.2): a non-empty profile resolves by exact provider-config name
 // and returns the partner stored in that profile. An empty/absent profile
 // falls back to legacy type+partner matching. A missing or disabled profile
-// is an error — no silent env-var fallback (AC-11).
-func (e *Engine) resolveAgentCredentials(ctx context.Context, configJSON, providerName, partner string) (apiKey, baseURL, apiStyle, effectivePartner string, err error) {
+// is an error — no silent env-var fallback (AC-11). The cfgModel return is
+// the matched config row's optional pinned model id (empty = not pinned);
+// bootAgent applies it only when the agent itself carries no model.
+func (e *Engine) resolveAgentCredentials(ctx context.Context, configJSON, providerName, partner string) (apiKey, baseURL, apiStyle, cfgModel, effectivePartner string, err error) {
 	profile := configProviderProfile(configJSON)
 	if profile == "" {
-		apiKey, baseURL, apiStyle, err = e.resolveProviderCredentials(ctx, providerName, partner)
-		return apiKey, baseURL, apiStyle, partner, err
+		apiKey, baseURL, apiStyle, cfgModel, err = e.resolveProviderCredentials(ctx, providerName, partner)
+		return apiKey, baseURL, apiStyle, cfgModel, partner, err
 	}
 
 	configs, err := e.ProviderRegistry.ListConfigs(ctx)
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", "", "", "", err
 	}
 	for _, pc := range configs {
 		if pc.Name != profile || !pc.Enabled {
@@ -1101,29 +1117,30 @@ func (e *Engine) resolveAgentCredentials(ctx context.Context, configJSON, provid
 		}
 		var configData map[string]string
 		if err := json.Unmarshal([]byte(pc.Config), &configData); err != nil {
-			return "", "", "", "", fmt.Errorf("provider profile %q has invalid config JSON: %w", profile, err)
+			return "", "", "", "", "", fmt.Errorf("provider profile %q has invalid config JSON: %w", profile, err)
 		}
 		eff := configData["partner"]
+		rowModel := strings.TrimSpace(configData["model"])
 		encrypted := configData["api_key_encrypted"]
 		if encrypted == "" {
 			// Keyless profile (e.g. ollama or a base_url-only proxy): the
 			// base_url is still wired up, key resolution stays with env vars.
-			return "", configData["base_url"], configData["api_style"], eff, nil
+			return "", configData["base_url"], configData["api_style"], rowModel, eff, nil
 		}
 		if e.EncryptionKeyRepo == nil {
-			return "", "", "", "", fmt.Errorf("provider profile %q carries an api key but encryption is not initialized", profile)
+			return "", "", "", "", "", fmt.Errorf("provider profile %q carries an api key but encryption is not initialized", profile)
 		}
 		encKey, err := e.EncryptionKeyRepo.Get(ctx)
 		if err != nil {
-			return "", "", "", "", err
+			return "", "", "", "", "", err
 		}
 		decrypted, err := crypto.Decrypt(encKey.PrivateKey, encrypted)
 		if err != nil {
-			return "", "", "", "", err
+			return "", "", "", "", "", err
 		}
-		return decrypted, configData["base_url"], configData["api_style"], eff, nil
+		return decrypted, configData["base_url"], configData["api_style"], rowModel, eff, nil
 	}
-	return "", "", "", "", fmt.Errorf("provider profile %q not found or disabled", profile)
+	return "", "", "", "", "", fmt.Errorf("provider profile %q not found or disabled", profile)
 }
 
 // computeDisabledBuiltins merges explicit config-level disabled tools with
@@ -1837,7 +1854,7 @@ func (e *Engine) ReloadMemoryEngine(ctx context.Context, corpID string) error {
 		CorpName:   corp.Name,
 		ConfigJSON: configJSON,
 		KeyResolver: func(ctx context.Context, providerType string) (string, string, error) {
-			key, baseURL, _, err := e.resolveProviderCredentials(ctx, providerType, "")
+			key, baseURL, _, _, err := e.resolveProviderCredentials(ctx, providerType, "")
 			return key, baseURL, err
 		},
 	})
@@ -1977,7 +1994,7 @@ func (e *Engine) buildSocialEmbedFn() func(ctx context.Context, text string) ([]
 	opts := memory.ParseEmbeddingOptions(corp.Config)
 	provider := memory.BuildEmbedderBestEffort(memory.EngineDeps{
 		KeyResolver: func(ctx context.Context, providerType string) (string, string, error) {
-			key, baseURL, _, err := e.resolveProviderCredentials(ctx, providerType, "")
+			key, baseURL, _, _, err := e.resolveProviderCredentials(ctx, providerType, "")
 			return key, baseURL, err
 		},
 	}, opts)

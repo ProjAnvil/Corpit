@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -21,6 +22,7 @@ type providerConfigDTO struct {
 	BaseURL   string `json:"base_url,omitempty"`
 	Partner   string `json:"partner,omitempty"`
 	APIStyle  string `json:"api_style,omitempty"`
+	Model     string `json:"model,omitempty"` // optional pinned model id; empty = partner default
 	APIKey    string `json:"api_key,omitempty"` // masked by default
 	HasAPIKey bool   `json:"has_api_key"`
 	CreatedAt string `json:"created_at"`
@@ -32,6 +34,7 @@ type createProviderRequest struct {
 	APIKey   string  `json:"api_key"`
 	BaseURL  string  `json:"base_url,omitempty"`
 	Partner  string  `json:"partner,omitempty"`
+	Model    string  `json:"model,omitempty"`
 	APIStyle *string `json:"api_style,omitempty"`
 	Enabled  *bool   `json:"enabled,omitempty"`
 }
@@ -39,6 +42,8 @@ type createProviderRequest struct {
 type updateProviderRequest struct {
 	APIKey   *string `json:"api_key,omitempty"`
 	BaseURL  *string `json:"base_url,omitempty"`
+	Partner  *string `json:"partner,omitempty"`
+	Model    *string `json:"model,omitempty"`
 	APIStyle *string `json:"api_style,omitempty"`
 	Enabled  *bool   `json:"enabled,omitempty"`
 }
@@ -71,13 +76,14 @@ func toProviderDTO(pc *repository.ProviderConfig) providerConfigDTO {
 	}
 
 	// Parse config JSON to extract base_url and check for API key. The
-	// retired "model" key (DSN_47 §9.2) is deliberately ignored here; rows
-	// written before the T10 migration may still carry it.
+	// optional "model" key (restored post-DSN_47 §9.2: configs may pin a
+	// custom model id for OpenAI-compatible endpoints) surfaces here.
 	var configMap map[string]string
 	if json.Unmarshal([]byte(pc.Config), &configMap) == nil {
 		dto.BaseURL = configMap["base_url"]
 		dto.Partner = configMap["partner"]
 		dto.APIStyle = configMap["api_style"]
+		dto.Model = configMap["model"]
 		if _, ok := configMap["api_key_encrypted"]; ok {
 			dto.HasAPIKey = true
 		}
@@ -168,15 +174,18 @@ func (h *Handler) CreateProvider(c fiber.Ctx) error {
 
 	ctx := c.Context()
 
-	// Build config JSON with encrypted API key. Provider profiles carry
-	// credentials only (DSN_47 §9.2): a "model" key in the request body is
-	// accepted but dropped.
+	// Build config JSON with encrypted API key. The optional "model" key
+	// pins a custom model id (e.g. deepseek/glm/qwen on an
+	// OpenAI-compatible base_url); empty keeps the partner default.
 	configData := map[string]string{}
 	if req.BaseURL != "" {
 		configData["base_url"] = req.BaseURL
 	}
 	if req.Partner != "" {
 		configData["partner"] = req.Partner
+	}
+	if m := strings.TrimSpace(req.Model); m != "" {
+		configData["model"] = m
 	}
 	if apiStyle != "" {
 		configData["api_style"] = apiStyle
@@ -260,14 +269,20 @@ func (h *Handler) UpdateProvider(c fiber.Ctx) error {
 		configData = map[string]string{}
 	}
 
-	// Apply updates. The retired "model" field (DSN_47 §9.2) is ignored: an
-	// update payload carrying it is a no-op for that key; legacy keys in
-	// stored configs are left for the T10 migration to strip.
+	// Apply updates. The optional "model" key: nil = unchanged, empty =
+	// clear (fall back to the partner default), non-empty = pin.
 	if req.BaseURL != nil {
 		if *req.BaseURL == "" {
 			delete(configData, "base_url")
 		} else {
 			configData["base_url"] = *req.BaseURL
+		}
+	}
+	if req.Model != nil {
+		if m := strings.TrimSpace(*req.Model); m == "" {
+			delete(configData, "model")
+		} else {
+			configData["model"] = m
 		}
 	}
 	if req.APIStyle != nil {
@@ -416,9 +431,12 @@ func (h *Handler) PingProvider(c fiber.Ctx) error {
 	var configData map[string]string
 	json.Unmarshal([]byte(existing.Config), &configData)
 
-	// DSN_47 §9.2: config no longer pins a model — always resolve the ping
-	// fallback from the partner default table (provider.DefaultModels).
-	model := providerDefaultModel(existing.Type, configData["partner"])
+	// Ping with the config's pinned model when present; otherwise the
+	// partner default table (provider.DefaultModels).
+	model := strings.TrimSpace(configData["model"])
+	if model == "" {
+		model = providerDefaultModel(existing.Type, configData["partner"])
+	}
 
 	opts := &provider.QueryOptions{
 		Model:    model,

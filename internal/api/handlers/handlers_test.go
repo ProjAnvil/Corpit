@@ -1212,7 +1212,8 @@ func TestCreateProvider_And_ListProviders(t *testing.T) {
 	initialCount := len(body0["providers"].([]any))
 
 	// DSN_46: only the langchain provider is registered; an ollama backend is
-	// expressed as type=langchain + partner=ollama.
+	// expressed as type=langchain + partner=ollama. The optional model pins
+	// a custom model id on the config (restored post-DSN_47 §9.2).
 	body := `{"name":"my-ollama","type":"langchain","partner":"ollama","model":"llama3","base_url":"http://my-remote:11434"}`
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers", body)
 	assert.Equal(t, http.StatusCreated, resp.StatusCode)
@@ -1220,8 +1221,7 @@ func TestCreateProvider_And_ListProviders(t *testing.T) {
 	assert.Equal(t, "my-ollama", created["name"])
 	assert.Equal(t, "langchain", created["type"])
 	assert.Equal(t, "ollama", created["partner"])
-	// DSN_47 §9.2: the model field is retired — accepted but dropped.
-	assert.NotContains(t, created, "model")
+	assert.Equal(t, "llama3", created["model"])
 	assert.Equal(t, "http://my-remote:11434", created["base_url"])
 
 	// List should return one more than initial
@@ -1284,8 +1284,8 @@ func TestUpdateProvider_BaseURL(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp2.StatusCode)
 	updated := readBody(t, resp2)
 	assert.Equal(t, "http://new-host:11434", updated["base_url"])
-	// DSN_47 §9.2: model in the update payload is a no-op.
-	assert.NotContains(t, updated, "model")
+	// The pinned model is a first-class field: an update replaces it.
+	assert.Equal(t, "qwen2", updated["model"])
 }
 
 func TestDeleteProvider(t *testing.T) {

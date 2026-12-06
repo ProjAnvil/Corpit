@@ -43,6 +43,9 @@ const form = reactive({
   api_key: '',
   base_url: '',
   partner: '',
+  // Optional pinned model id (custom models on OpenAI-compatible endpoints).
+  // '' = partner default. Sent bare on update ('' clears the backend key).
+  model: '',
   // DSN_47: openai partner only. '' = auto (per BaseURL), 'responses' |
   // 'chat_completions' = explicit. Sent bare ('' clears the backend key);
   // never coerce to undefined or the key would be dropped by JSON.stringify.
@@ -122,6 +125,7 @@ function openAdd() {
   form.api_key = ''
   form.base_url = ''
   form.partner = ''
+  form.model = ''
   form.apiStyle = ''
   form.enabled = true
   formError.value = ''
@@ -136,6 +140,7 @@ function openEdit(p: ProviderConfig) {
   form.api_key = ''
   form.base_url = p.base_url ?? ''
   form.partner = p.partner ?? ''
+  form.model = p.model ?? ''
   form.apiStyle = p.api_style ?? ''
   form.enabled = p.enabled
   formError.value = ''
@@ -162,6 +167,10 @@ async function save() {
         api_key: form.api_key || undefined,
         base_url: form.base_url || undefined,
         // Bare pass on purpose: '' must reach the backend so it clears the
+        // model key back to the partner default (undefined would drop the
+        // key and make "default" unreachable once a model was ever saved).
+        model: form.model.trim(),
+        // Bare pass on purpose: '' must reach the backend so it clears the
         // api_style key back to "auto" (undefined would drop the key and
         // make "default" unreachable once a style was ever saved).
         api_style: form.apiStyle,
@@ -175,6 +184,7 @@ async function save() {
         base_url: form.base_url || undefined,
         // Only send partner for langchain; backend stores it in the config JSON.
         partner: form.type === 'langchain' ? form.partner : undefined,
+        model: form.model.trim() || undefined,
         api_style: form.apiStyle,
         enabled: form.enabled,
       })
@@ -247,6 +257,9 @@ async function doDialogPingTest() {
     type: form.type,
     api_key: form.api_key || undefined,
     base_url: form.base_url || undefined,
+      // Ping with the pinned model when present; the backend falls back to
+      // the partner default otherwise.
+      model: form.model.trim() || undefined,
       partner: form.type === 'langchain' ? form.partner : undefined,
       // Test with the selected style, or the dialog can claim "connection
       // failed" for a style the user just picked while save() succeeds.
@@ -346,6 +359,7 @@ watch(
               <div class="text-xs text-base-content/40 mt-0.5">
                 {{ typeLabel(p.type) }}
                 <span v-if="p.partner" class="badge badge-xs badge-outline ml-1">partner: {{ p.partner }}</span>
+                <span v-if="p.model" class="badge badge-xs badge-accent badge-outline ml-1 font-mono">model: {{ p.model }}</span>
                 <span v-if="p.base_url" class="font-mono ml-1">· {{ p.base_url }}</span>
               </div>
             </div>
@@ -464,6 +478,23 @@ watch(
             </select>
             <div class="label-text-alt text-xs text-base-content/50">
               每条 langchain config 对应一个 partner；为不同 partner 创建不同 config（如 langchain-anthropic）。
+            </div>
+          </label>
+
+          <!-- langchain-only: optional pinned model id. Free text — any
+               custom model served by the endpoint (deepseek / glm / qwen on
+               an OpenAI-compatible base_url, local ollama tags, …). Empty
+               keeps the partner default. -->
+          <label v-if="form.type === 'langchain'" class="form-control w-full">
+            <div class="label"><span class="label-text">模型（可选）</span></div>
+            <input
+              v-model="form.model"
+              type="text"
+              class="input input-bordered w-full input-sm font-mono"
+              :placeholder="form.partner ? `自定义模型 ID，留空使用 ${form.partner} 默认` : '自定义模型 ID，可选'"
+            />
+            <div class="label-text-alt text-xs text-base-content/50">
+              自由填写：兼容端点上的任意模型 ID（如 deepseek-chat、glm-4.7、qwen3-max、本地 ollama tag）。未单独指定模型的 Agent 会使用这里固定的模型。
             </div>
           </label>
 

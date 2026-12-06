@@ -511,6 +511,8 @@ export interface ProviderConfig {
   base_url?: string
   /** langchain-only: which partner this config corresponds to */
   partner?: string
+  /** Optional pinned model id (custom models on OpenAI-compatible endpoints); absent = partner default */
+  model?: string
   /** openai partner only: "responses" | "chat_completions"; absent = auto */
   api_style?: string
   api_key?: string

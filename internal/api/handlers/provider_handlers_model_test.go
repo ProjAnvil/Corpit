@@ -1,11 +1,12 @@
 package handlers_test
 
-// provider_handlers_model_test.go — DSN_47 T9 (§9.2 decision: delete): the
-// provider "model" field is retired end-to-end. Create/Update must not write
-// a model key into provider_configs.config, DTOs must not echo one, and ping
-// must resolve its fallback model from the partner default table
-// (provider.DefaultModels) instead of a stored config model. PingTestProvider
-// keeps its request-body model (it is unrelated to saved configs).
+// provider_handlers_model_test.go — the provider config's optional "model"
+// key, restored post-DSN_47 §9.2: configs may pin a custom model id (e.g.
+// deepseek / glm / qwen served on an OpenAI-compatible base_url). These
+// tests pin the full lifecycle: create stores it, update sets/clears it,
+// DTOs echo it, and ping prefers it over the partner default table.
+// Agents inherit it only when they carry no model of their own (engine
+// resolveAgentCredentials — see the engine tests).
 
 import (
 	"context"
@@ -36,42 +37,70 @@ func storedConfigFor(t *testing.T, env *testEnv, name string) string {
 	return ""
 }
 
-// TestCreateProvider_ModelFieldRetired: a create request carrying a model
-// field is accepted but the model is dropped — neither the response DTO nor
-// the stored config JSON contains a model key.
-func TestCreateProvider_ModelFieldRetired(t *testing.T) {
+// TestCreateProvider_ModelRoundTrip: a create request carrying a model
+// stores it, echoes it in the DTO, and trims surrounding whitespace. An
+// empty model stays absent (partner default applies).
+func TestCreateProvider_ModelRoundTrip(t *testing.T) {
 	env := hcProviderEnv(t)
 
 	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers",
-		`{"name":"retired-model","type":"langchain","partner":"ollama","model":"legacy-model"}`)
+		`{"name":"custom-model","type":"langchain","partner":"openai","base_url":"https://api.deepseek.com/v1","model":"  deepseek-v4-flash  "}`)
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	body := readBody(t, resp)
-	assert.NotContains(t, body, "model", "response DTO must not echo the retired model field")
+	assert.Equal(t, "deepseek-v4-flash", body["model"], "response DTO must echo the pinned model")
 
 	var cfg map[string]string
-	require.NoError(t, json.Unmarshal([]byte(storedConfigFor(t, env, "retired-model")), &cfg))
-	assert.NotContains(t, cfg, "model", "stored config must not persist the retired model field")
-	assert.Equal(t, "ollama", cfg["partner"], "unrelated fields are still persisted")
+	require.NoError(t, json.Unmarshal([]byte(storedConfigFor(t, env, "custom-model")), &cfg))
+	assert.Equal(t, "deepseek-v4-flash", cfg["model"], "stored config must persist the model (trimmed)")
+	assert.Equal(t, "openai", cfg["partner"])
+
+	// Empty model = not pinned.
+	resp2 := doPost(t, env.app, http.MethodPost, "/api/v1/providers",
+		`{"name":"no-model","type":"langchain","partner":"ollama"}`)
+	require.Equal(t, http.StatusCreated, resp2.StatusCode)
+	var cfg2 map[string]string
+	require.NoError(t, json.Unmarshal([]byte(storedConfigFor(t, env, "no-model")), &cfg2))
+	assert.NotContains(t, cfg2, "model")
 }
 
-// TestUpdateProvider_ModelFieldRetired: an update payload carrying model is
-// a no-op for that field; a legacy model already in config is not touched by
-// unrelated updates (retiring legacy rows is owned by the migration, DSN_47 T10).
-func TestUpdateProvider_ModelFieldRetired(t *testing.T) {
+// TestUpdateProvider_ModelSetAndClear: update sets, replaces and clears the
+// pinned model; unrelated keys are untouched.
+func TestUpdateProvider_ModelSetAndClear(t *testing.T) {
 	env := hcProviderEnv(t)
 
-	id := hcCreateProvider(t, env, `{"name":"upd-retired","type":"langchain","partner":"ollama","model":"legacy-model"}`)
-	resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id,
-		`{"model":"should-be-ignored","base_url":"http://new:11434"}`)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	body := readBody(t, resp)
-	assert.NotContains(t, body, "model", "update response must not echo model")
-	assert.Equal(t, "http://new:11434", body["base_url"])
+	id := hcCreateProvider(t, env, `{"name":"upd-model","type":"langchain","partner":"openai"}`)
 
+	// Set.
+	resp := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id,
+		`{"model":"glm-5","base_url":"https://open.bigmodel.cn/api/paas/v4"}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "glm-5", readBody(t, resp)["model"])
+	cfg := storedCfgMap(t, env, "upd-model")
+	assert.Equal(t, "glm-5", cfg["model"])
+	assert.Equal(t, "https://open.bigmodel.cn/api/paas/v4", cfg["base_url"])
+
+	// Replace.
+	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"model":"qwen3-max"}`)
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	assert.Equal(t, "qwen3-max", readBody(t, resp2)["model"])
+	assert.Equal(t, "qwen3-max", storedCfgMap(t, env, "upd-model")["model"])
+
+	// Clear (empty string) — falls back to the partner default.
+	resp3 := doPost(t, env.app, http.MethodPut, "/api/v1/providers/"+id, `{"model":""}`)
+	require.Equal(t, http.StatusOK, resp3.StatusCode)
+	assert.Empty(t, readBody(t, resp3)["model"])
+	cfg3 := storedCfgMap(t, env, "upd-model")
+	assert.NotContains(t, cfg3, "model", "clearing must delete the key")
+	assert.Equal(t, "https://open.bigmodel.cn/api/paas/v4", cfg3["base_url"], "unrelated keys survive a clear")
+}
+
+// storedCfgMap decodes the named config's stored JSON into a FRESH map —
+// decoding into a reused map merges and leaves stale keys behind.
+func storedCfgMap(t *testing.T, env *testEnv, name string) map[string]string {
+	t.Helper()
 	var cfg map[string]string
-	require.NoError(t, json.Unmarshal([]byte(storedConfigFor(t, env, "upd-retired")), &cfg))
-	assert.NotContains(t, cfg, "model", "update must not write a model key")
-	assert.Equal(t, "http://new:11434", cfg["base_url"])
+	require.NoError(t, json.Unmarshal([]byte(storedConfigFor(t, env, name)), &cfg))
+	return cfg
 }
 
 // probeProvider captures the QueryOptions a ping was built with and reports
@@ -86,12 +115,12 @@ func (p *probeProvider) QuerySync(ctx context.Context, prompt string, opts *prov
 func (p *probeProvider) SupportsTools() bool { return false }
 func (p *probeProvider) Close() error        { return nil }
 
-// TestPingProvider_ModelFallsBackToPartnerDefault: even when the stored
-// config still contains a legacy model (pre-migration row), ping resolves the
-// model from provider.DefaultModels for the config's partner. The langchain
-// factory is replaced with a probe so the built QueryOptions can be asserted
-// without a network round trip.
-func TestPingProvider_ModelFallsBackToPartnerDefault(t *testing.T) {
+// TestPingProvider_PrefersConfigModel: when the stored config pins a model,
+// ping uses it; without a pinned model, ping falls back to the partner
+// default table (provider.DefaultModels). The langchain factory is replaced
+// with a probe so the built QueryOptions can be asserted without a network
+// round trip.
+func TestPingProvider_PrefersConfigModel(t *testing.T) {
 	env := hcProviderEnv(t)
 
 	var captured provider.QueryOptions
@@ -101,43 +130,64 @@ func TestPingProvider_ModelFallsBackToPartnerDefault(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	legacyCfg, err := json.Marshal(map[string]string{
-		"model":   "legacy-model",
+	pinnedCfg, err := json.Marshal(map[string]string{
+		"model":   "deepseek-v4-flash",
 		"partner": "openai",
 		"api_key": "sk-ping",
 	})
 	require.NoError(t, err)
 	require.NoError(t, env.eng.ProviderRegistry.SaveConfig(ctx, &repository.ProviderConfig{
-		Name:    "ping-legacy-model",
+		Name:    "ping-pinned-model",
 		Type:    "langchain",
-		Config:  string(legacyCfg),
+		Config:  string(pinnedCfg),
+		Enabled: true,
+	}))
+	unpinnedCfg, err := json.Marshal(map[string]string{
+		"partner": "openai",
+		"api_key": "sk-ping",
+	})
+	require.NoError(t, err)
+	require.NoError(t, env.eng.ProviderRegistry.SaveConfig(ctx, &repository.ProviderConfig{
+		Name:    "ping-unpinned-model",
+		Type:    "langchain",
+		Config:  string(unpinnedCfg),
 		Enabled: true,
 	}))
 
-	// Resolve the id via the API listing.
+	// Resolve ids via the API listing.
 	list := doGet(t, env.app, "/api/v1/providers")
 	require.Equal(t, http.StatusOK, list.StatusCode)
-	id := ""
+	pinnedID, unpinnedID := "", ""
 	for _, raw := range readBody(t, list)["providers"].([]any) {
 		pc := raw.(map[string]any)
-		if pc["name"] == "ping-legacy-model" {
-			id = pc["id"].(string)
+		switch pc["name"] {
+		case "ping-pinned-model":
+			pinnedID = pc["id"].(string)
+		case "ping-unpinned-model":
+			unpinnedID = pc["id"].(string)
 		}
 	}
-	require.NotEmpty(t, id)
+	require.NotEmpty(t, pinnedID)
+	require.NotEmpty(t, unpinnedID)
 
-	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers/"+id+"/ping", "")
+	// Pinned: the config model wins over the partner default.
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/providers/"+pinnedID+"/ping", "")
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, true, readBody(t, resp)["ok"])
+	assert.Equal(t, "deepseek-v4-flash", captured.Model,
+		"ping must use the config's pinned model")
 
+	// Unpinned: the partner default table applies.
+	resp2 := doPost(t, env.app, http.MethodPost, "/api/v1/providers/"+unpinnedID+"/ping", "")
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+	assert.Equal(t, true, readBody(t, resp2)["ok"])
 	assert.Equal(t, provider.DefaultModelFor("openai"), captured.Model,
-		"ping must use the partner default table, not the legacy config model")
-	assert.NotEqual(t, "legacy-model", captured.Model)
+		"without a pinned model ping uses the partner default")
 }
 
-// TestProviderDTO_ModelKeyOmitted: list/get responses carry no model key even
-// for rows whose stored config still has one (pre-migration).
-func TestProviderDTO_ModelKeyOmitted(t *testing.T) {
+// TestProviderDTO_ModelExposed: list/get responses surface the stored model
+// (including rows written before the key was restored).
+func TestProviderDTO_ModelExposed(t *testing.T) {
 	env := hcProviderEnv(t)
 
 	ctx := context.Background()
@@ -155,7 +205,7 @@ func TestProviderDTO_ModelKeyOmitted(t *testing.T) {
 	for _, raw := range readBody(t, resp)["providers"].([]any) {
 		pc := raw.(map[string]any)
 		if pc["name"] == "legacy-row" {
-			assert.NotContains(t, pc, "model", "DTO must not expose model for legacy rows")
+			assert.Equal(t, "legacy-model", pc["model"], "DTO must expose the stored model")
 			assert.Equal(t, "anthropic", pc["partner"])
 		}
 	}

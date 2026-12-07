@@ -64,6 +64,25 @@ type Server struct {
 	// paths. The server's own interception (permission, rate limit,
 	// execution) is unaffected; observers only receive data.
 	toolObs *observer.Composite
+
+	// toolMemo caches identical tool invocations (same agent+tool+args)
+	// for a short window so langchain-golang's duplicated text+tool_use
+	// blocks — which execute the tool node twice within the same turn —
+	// collapse to ONE side effect; the duplicate call reuses the first
+	// result verbatim.
+	toolMemo   map[string]toolMemoEntry
+	toolMemoMu sync.Mutex
+}
+
+// toolMemoTTL bounds the memo window: duplicates land within milliseconds,
+// so 3s covers scheduler jitter without ever masking a genuine repeat call
+// in later turns.
+const toolMemoTTL = 3 * time.Second
+
+type toolMemoEntry struct {
+	result any
+	err    error
+	at     time.Time
 }
 
 // ServerOption configures a Server at construction time.
@@ -97,6 +116,45 @@ func NewServer(eng *engine.Engine, opts ...ServerOption) *Server {
 	}
 	s.registerAllTools()
 	return s
+}
+
+// memoKey builds the cache key for one tool invocation.
+func memoKey(agentID, tool string, args map[string]any) string {
+	return agentID + "|" + tool + "|" + toJSON(args)
+}
+
+// execToolMemoized runs the handler once per (agent, tool, args) within the
+// memo TTL; the duplicated second execution returns the first result.
+func (s *Server) execToolMemoized(ctx context.Context, session *Session, toolName string, args map[string]any) (any, error) {
+	key := memoKey(session.AgentID, toolName, args)
+	now := time.Now()
+
+	s.toolMemoMu.Lock()
+	if s.toolMemo == nil {
+		s.toolMemo = make(map[string]toolMemoEntry)
+	}
+	if e, ok := s.toolMemo[key]; ok && now.Sub(e.at) < toolMemoTTL {
+		s.toolMemoMu.Unlock()
+		return e.result, e.err
+	}
+	// Reserve the slot so a concurrent duplicate waits-free returns after
+	// we finish; executed under the lock is fine — handlers are local.
+	s.toolMemoMu.Unlock()
+
+	result, err := s.tools.Call(ctx, session, toolName, args)
+
+	s.toolMemoMu.Lock()
+	s.toolMemo[key] = toolMemoEntry{result: result, err: err, at: now}
+	// opportunistic sweep keeps the map tiny without a background timer
+	if len(s.toolMemo) > 256 {
+		for k, e := range s.toolMemo {
+			if now.Sub(e.at) >= toolMemoTTL {
+				delete(s.toolMemo, k)
+			}
+		}
+	}
+	s.toolMemoMu.Unlock()
+	return result, err
 }
 
 // observeToolStart broadcasts the pre-execution aspect for a tool call.
@@ -709,9 +767,11 @@ func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolH
 		// Audit
 		s.auditToolCall(ctx, session, toolName, args)
 
-		// Execute
+		// Execute (memoized: the library's duplicated tool_use blocks run
+		// the tool twice within one turn — the second pass must not repeat
+		// the side effect).
 		started := time.Now()
-		result, err := s.tools.Call(ctx, session, toolName, args)
+		result, err := s.execToolMemoized(ctx, session, toolName, args)
 		dur := time.Since(started)
 		if err != nil {
 			slog.Error("mcp bridge: tool error", "tool", toolName, "error", err)

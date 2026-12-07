@@ -282,12 +282,12 @@ func buildPartnerChatModel(partner string, opts *QueryOptions) (language.ChatMod
 	}
 
 	modelOpts := buildModelOptions(opts, apiKey)
+	var cm language.ChatModel
 	switch partner {
 	case PartnerAnthropic:
-		cm := anthropicpartner.NewChatModel(modelOpts...)
-		return cm, nil
+		cm = anthropicpartner.NewChatModel(modelOpts...)
 	case PartnerOpenAI:
-		cm := openaipartner.NewChatModel(modelOpts...)
+		ocm := openaipartner.NewChatModel(modelOpts...)
 		// API style resolution (DSN_47 §3.1): an explicit api_style wins
 		// over the DSN_46 BaseURL heuristic. Absent an explicit choice, a
 		// custom BaseURL means a third-party OpenAI-compatible endpoint
@@ -299,19 +299,22 @@ func buildPartnerChatModel(partner string, opts *QueryOptions) (language.ChatMod
 		// first-party OpenAI endpoint (or an explicit api_style=responses
 		// override for a Responses-capable gateway) keeps the Responses API.
 		if resolveAPIStyle(opts) == APIStyleChatCompletions {
-			cm = cm.WithChatCompletions()
+			ocm = ocm.WithChatCompletions()
 		}
-		return cm, nil
+		cm = ocm
 	case PartnerOllama:
 		// ollama typically needs no API key; an empty key is fine.
-		cm := ollamapartner.NewChatModel(modelOpts...)
-		return cm, nil
+		cm = ollamapartner.NewChatModel(modelOpts...)
 	case PartnerGemini:
-		cm := geminipartner.NewChatModel(modelOpts...)
-		return cm, nil
+		cm = geminipartner.NewChatModel(modelOpts...)
 	default:
 		return nil, fmt.Errorf("langchain: unsupported partner %q (one of: anthropic, openai, ollama, gemini)", partner)
 	}
+	// Request-shape guard: langchain-golang v0.14/v0.15 can duplicate a
+	// text+tool_use turn's tool blocks, which double-executes the tool and
+	// breaks the next request with a "Duplicate value for 'tool_call_id'"
+	// 400. The decorator collapses duplicates in outgoing histories.
+	return wrapDedupeChatModel(cm), nil
 }
 
 // buildModelOptions assembles the common modelconfig options shared by all

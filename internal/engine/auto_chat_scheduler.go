@@ -685,7 +685,7 @@ func (s *AutoChatScheduler) runDecisionEngine(ctx context.Context, rt *agent.Run
 		return true
 	}
 
-	// Low confidence: pass — visible in the chat page as "pass · 低置信"
+	// Low confidence: pass — visible in the chat page with a low-confidence marker
 	// ("pass · low confidence"), never escalated to the main model
 	// (user decision, DSN_44 §1.3).
 	record.MonologueAction = "SILENCE"

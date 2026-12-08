@@ -797,7 +797,7 @@ func (s *EventDrivenScheduler) publishStreamEnd(agentID, streamMsgID, content st
 // streamingMessages Map can correlate retries with the streaming bubble.
 //
 // The category is computed from the triggering error so the frontend can
-// localize the retry hint (e.g. "rate_limited" → "AI 服务繁忙", i.e. "AI service busy").
+// localize the retry hint (e.g. "rate_limited" -> the localized "AI service busy" message).
 func (s *EventDrivenScheduler) buildRetryCallback(agentID, messageID string) provider.RetryCallback {
 	return func(attempt, maxAttempts int, err error, willRetry bool) {
 		info := provider.ClassifyError(err)

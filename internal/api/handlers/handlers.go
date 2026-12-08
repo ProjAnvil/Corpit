@@ -144,7 +144,7 @@ type taskDTO struct {
 	LatestRun *taskRunDTO `json:"latest_run,omitempty"`
 	// Steps is the assignee's published plan; omitted when none.
 	Steps []taskStepDTO `json:"steps,omitempty"`
-	// ArchivedAt is set for archived tasks (the 已归档 view).
+	// ArchivedAt is set for archived tasks (the archived view).
 	ArchivedAt *string `json:"archived_at,omitempty"`
 }
 

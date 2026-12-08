@@ -310,11 +310,7 @@ func buildPartnerChatModel(partner string, opts *QueryOptions) (language.ChatMod
 	default:
 		return nil, fmt.Errorf("langchain: unsupported partner %q (one of: anthropic, openai, ollama, gemini)", partner)
 	}
-	// Request-shape guard: langchain-golang v0.14/v0.15 can duplicate a
-	// text+tool_use turn's tool blocks, which double-executes the tool and
-	// breaks the next request with a "Duplicate value for 'tool_call_id'"
-	// 400. The decorator collapses duplicates in outgoing histories.
-	return wrapDedupeChatModel(cm), nil
+	return cm, nil
 }
 
 // buildModelOptions assembles the common modelconfig options shared by all
@@ -547,9 +543,18 @@ func (p *LangChainProvider) queryStream(ctx context.Context, prompt string, opts
 		}
 		defer stream.Close()
 
-		var result []ProviderMessage
-		var terminalErr error
-		sawTerminal := false
+			var result []ProviderMessage
+			var terminalErr error
+			sawTerminal := false
+			// Thinking streams changed shape across langchain-golang
+			// versions: v0.15's bridge surfaced one reasoning SLICE per
+			// content-block finish; v0.16 (Python block-merge parity)
+			// carries the CUMULATIVE reasoning on each finish. The cb
+			// contract is append-only deltas, so finish payloads are
+			// delta-ified here: a payload extending the already-sent text
+			// emits only its suffix; a non-extending payload (slice shape,
+			// or a fresh reasoning block) is emitted whole.
+			thinkingSent := ""
 
 		for {
 			ev, ok, err := stream.Next(ctx)
@@ -578,12 +583,25 @@ func (p *LangChainProvider) queryStream(ctx context.Context, prompt string, opts
 				if cb != nil && ev.Text != "" {
 					cb(ev.Text, BlockTypeText)
 				}
-				// Thinking chunks arrive as content-block-finish events carrying
-				// the reasoning slice (see reasoningFinishText); each finish is
-				// one live delta, not the assembled block.
+				// Thinking chunks arrive as content-block-finish events
+				// carrying the reasoning payload (see reasoningFinishText);
+				// each finish is delta-ified against thinkingSent above so
+				// cb consumers always receive append-only slices.
 				if cb != nil {
 					if thinking := reasoningFinishText(ev.Delta); thinking != "" {
-						cb(thinking, BlockTypeThinking)
+						delta := thinking
+						if strings.HasPrefix(delta, thinkingSent) {
+							delta = delta[len(thinkingSent):]
+						} else if strings.HasPrefix(thinkingSent, delta) {
+							// A payload already covered by what was sent
+							// (block re-finish, dedup echo) carries nothing
+							// new — swallow it rather than re-emit.
+							delta = ""
+						}
+						if delta != "" {
+							thinkingSent += delta
+							cb(delta, BlockTypeThinking)
+						}
 					}
 				}
 			case agents.StreamEnd:

@@ -119,6 +119,8 @@ github.com/pkoukk/tiktoken-go v0.1.8/go.mod h1:9NiV+i9mJKGj1rYOT+njbv+ZwA/zJxYde
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/projanvil/langchain-golang v0.15.0 h1:1710hvi/9q/Spn2BSqHaa2+8CGGB9Xb6QLICmta93AU=
 github.com/projanvil/langchain-golang v0.15.0/go.mod h1:JGzZlwer2R1kcM5Ll6TFNbc5Z0txLBg1m/EEKmF0C/I=
+github.com/projanvil/langchain-golang v0.16.0 h1:pWHTPPdk+Lbs2qaSTo/8kmSxRQKqP0fx1e5w9d9bP9s=
+github.com/projanvil/langchain-golang v0.16.0/go.mod h1:JGzZlwer2R1kcM5Ll6TFNbc5Z0txLBg1m/EEKmF0C/I=
 github.com/projanvil/vectra v0.14.4 h1:M7HL4xwkUFE75yu6J/rAQVnpPkCdz6znXLOnQW5CguE=
 github.com/projanvil/vectra v0.14.4/go.mod h1:brpbmy7yEXGnhzG0yhu2CNBQl9Sc3VTBP9ZagU6zSFM=
 github.com/prometheus/client_golang v1.25.0 h1:cDtW1TcFsMi1RJc8khwCKB4VhzwV04aKqbYtNOXuiK0=

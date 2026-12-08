@@ -37,6 +37,10 @@ func CreateChatRoomTools(agentID string, chatMgr *ChatRoomManager, registry *Age
 				if err := chatMgr.JoinRoom(ctx, room.ID, agentID); err != nil {
 					return nil, err
 				}
+				// Keep the fallback tool surface consistent with the MCP bridge:
+				// the agent that opens a room administers its invites. Best effort,
+				// because this path also runs with synthetic agent IDs in tests.
+				_ = chatMgr.SetAdminAgent(ctx, room.ID, agentID)
 
 				return toolTextResult(fmt.Sprintf("Room '%s' created (id: %s). You have been added as a member.", name, room.ID)), nil
 			},

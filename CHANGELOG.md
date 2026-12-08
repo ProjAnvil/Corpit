@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ask card for invite requests: `ToolApprovalCard` renders requester / target / room / reason (localized in `en-US` and `zh-CN`) instead of a raw argument dump. Batch requests render the whole target list.
 - Agent-created rooms are self-administered: `corpit_create_room` sets `admin_agent_id` to the creator. The human remains the default admin for human-created rooms and DMs.
 - `corpit_invite_agent` accepts `department_type` (whole department) or `agent_ids` (explicit batch) alongside the single-target form. One call produces one decision and one ask card, not one per agent. Targets are capped at `maxInviteBatch` (50); offline agents are skipped; existing members are reported as `already_member`.
-- DM-to-group pivot: inviting anyone from a direct-message room opens a new group room with the requester as admin, joins the requester, and invites there. A 1-on-1 DM is never converted in place. The new `room_id` is returned and seeded as the last created room.
+- DM-to-group pivot: inviting anyone from a direct-message room opens a new group room with the requester as admin, joins the requester, and invites there. A 1-on-1 DM is never converted in place. The new `room_id` is returned and seeded as the last created room. A group the agent just opened is reused, so an invite without an explicit `room_id` cannot create a duplicate room.
 
 ### Changed
 - Behavioral guidelines no longer embed a tool catalogue. Tool descriptions reach the model through the tool schema; the prose copy had drifted (it still forbade "Bash", a built-in removed in DSN_45). Guidelines are behaviour only, 12 rules, localized.

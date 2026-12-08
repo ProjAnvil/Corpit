@@ -155,6 +155,38 @@ func TestCorpitInviteAgent_DMPivotsToGroupWithoutHumanApproval(t *testing.T) {
 	assert.Len(t, members, 4, "creator plus the other three engineering agents")
 }
 
+func TestCorpitInviteAgent_DMReusesRecentlyCreatedGroup(t *testing.T) {
+	env := mcNewEnv(t)
+	ctx := context.Background()
+	dm, err := env.eng.ChatRoomManager.FindOrCreateDM(ctx, env.agents["CEO"].ID, "Alice")
+	require.NoError(t, err)
+
+	created, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_create_room",
+		map[string]any{"name": "dev-room", "purpose": "engineering"})
+	require.NoError(t, err)
+	groupID := created["room_id"].(string)
+
+	res, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_invite_agent",
+		map[string]any{
+			"room_id":         dm.ID,
+			"department_type": env.depts["eng"].ID,
+			"reason":          "assemble the engineering team",
+		})
+	require.NoError(t, err)
+	assert.Equal(t, "invited", res["status"])
+	assert.Equal(t, groupID, res["room_id"], "the group just opened must be reused, not duplicated")
+
+	var named int
+	rooms, err := env.eng.ChatRoomManager.ListActiveRooms(ctx)
+	require.NoError(t, err)
+	for _, r := range rooms {
+		if r.Name == "dev-room" {
+			named++
+		}
+	}
+	assert.Equal(t, 1, named)
+}
+
 func TestCorpitInviteAgent_CreatedRoomBatchNeedsNoHumanApproval(t *testing.T) {
 	env := mcNewEnv(t)
 

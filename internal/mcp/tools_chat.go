@@ -634,6 +634,17 @@ func (s *Server) resolveInviteTargets(ctx context.Context, sess *Session, args m
 // The human stays the default admin everywhere else; this room is an explicit
 // delegation to the agent that opened it.
 func (s *Server) pivotDMToGroup(ctx context.Context, sess *Session, callerName, reason, deptName string) (*repository.ChatRoom, error) {
+	// If this agent just opened a group, reuse it. resolveRoomID prefers the
+	// runtime's current room (still the DM), so an invite without an explicit
+	// room_id would otherwise open a second group.
+	if entry, ok := s.getLastCreatedRoom(sess.AgentID); ok {
+		if existing, err := s.engine.ChatRoomManager.GetRoom(ctx, entry.roomID); err == nil &&
+			!existing.IsDirect() {
+			if member, err := s.engine.ChatRoomManager.IsMember(ctx, existing.ID, sess.AgentID); err == nil && member {
+				return existing, nil
+			}
+		}
+	}
 	label := deptName
 	if label == "" {
 		label = truncateString(reason, 48)

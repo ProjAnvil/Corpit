@@ -451,8 +451,8 @@ func (s *EventDrivenScheduler) handleExecutionMessage(ctx context.Context, msg *
 	// Check for @mentions (DSN_31 §3.5 — unified ExtractMentions helper
 	// replaces the per-scheduler local implementation; first-name/alias
 	// resolution is now consistent across all 4 scheduler paths).
-	mentionedAgents := MentionIDs(ExtractMentions(msg.Content, s.registry))
-	s.publishMentionEvents(msg)
+	mentionedAgents := MentionIDs(FilterRoomMembers(ctx, ExtractMentions(msg.Content, s.registry), s.roomID, s.chatMgr))
+	s.publishMentionEvents(ctx, msg)
 	for _, agentID := range mentionedAgents {
 		aid := agentID
 		go func() {
@@ -488,8 +488,8 @@ func (s *EventDrivenScheduler) handleReviewMessage(ctx context.Context, msg *rep
 		return
 	}
 
-	mentionedAgents := MentionIDs(ExtractMentions(msg.Content, s.registry))
-	s.publishMentionEvents(msg)
+	mentionedAgents := MentionIDs(FilterRoomMembers(ctx, ExtractMentions(msg.Content, s.registry), s.roomID, s.chatMgr))
+	s.publishMentionEvents(ctx, msg)
 	for _, agentID := range mentionedAgents {
 		aid := agentID
 		go func() {
@@ -937,8 +937,8 @@ func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID s
 // resolved from msg.Content via the unified ExtractMentions helper
 // (DSN_31 §3.5.4 — revives the previously dead event definition). One
 // event per mentioned agent; frontend uses it for highlight + audit log.
-func (s *EventDrivenScheduler) publishMentionEvents(msg *repository.Message) {
-	matches := ExtractMentions(msg.Content, s.registry)
+func (s *EventDrivenScheduler) publishMentionEvents(ctx context.Context, msg *repository.Message) {
+	matches := FilterRoomMembers(ctx, ExtractMentions(msg.Content, s.registry), s.roomID, s.chatMgr)
 	for _, mm := range matches {
 		s.eventBus.Publish(Event{
 			Type:    EventAgentMentioned,

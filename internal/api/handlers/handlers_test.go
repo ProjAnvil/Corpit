@@ -390,6 +390,25 @@ func TestDecisionEndpoints(t *testing.T) {
 	assert.Equal(t, "Should we expose this API?", trigger["content"])
 }
 
+func TestSendMessage_RejectsNonMemberSender(t *testing.T) {
+	env := setupEnv(t)
+	ctx := context.Background()
+	dept := &repository.Department{CorpID: env.eng.CorpID(), Name: "Eng"}
+	require.NoError(t, env.eng.OrgManager.CreateDept(ctx, dept))
+	ag := &repository.Agent{
+		CorpID: env.eng.CorpID(), DeptID: dept.ID,
+		Name: "Outsider", Role: "Dev", Level: "IC",
+		Provider: "langchain", Model: "claude-sonnet-4-20250514", Status: "idle",
+	}
+	require.NoError(t, env.eng.OrgManager.CreateAgent(ctx, ag))
+	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "test-room", "testing", "human")
+	require.NoError(t, err)
+
+	body := `{"sender_id":"` + ag.ID + `","content":"hello","type":"text"}`
+	resp := doPost(t, env.app, http.MethodPost, "/api/v1/rooms/"+room.ID+"/messages", body)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+}
+
 func TestSendMessage_And_ListMessages(t *testing.T) {
 	env := setupEnv(t)
 	ctx := context.Background()

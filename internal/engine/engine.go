@@ -499,6 +499,13 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.normalizeAgentModels(ctx, agents)
 
 	for _, agentRec := range agents {
+		// A fired agent keeps its row but must never re-enter the registry on
+		// restart. ExtractMentions resolves against registry.List(), so booting
+		// an offline agent lets @mentions pull it back into a conversation.
+		if agentRec.Status == string(agent.StatusOffline) {
+			e.logger.Info("skip offline agent at boot", "agent", agentRec.Name, "id", agentRec.ID)
+			continue
+		}
 		if err := e.bootAgent(ctx, agentRec); err != nil {
 			e.logger.Error("failed to boot agent", "name", agentRec.Name, "error", err)
 			continue

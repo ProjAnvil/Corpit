@@ -109,6 +109,13 @@ func CreateChatRoomTools(agentID string, chatMgr *ChatRoomManager, registry *Age
 				if t, ok := args["type"].(string); ok && t != "" {
 					msgType = repository.MessageType(t)
 				}
+				isMember, err := chatMgr.IsMember(ctx, roomID, agentID)
+				if err != nil {
+					return nil, fmt.Errorf("check room membership: %w", err)
+				}
+				if !isMember {
+					return nil, fmt.Errorf("agent %q is not an active member of room %q", agentID, roomID)
+				}
 
 				msg, err := chatMgr.SendMessage(ctx, roomID, agentID, content, msgType)
 				if err != nil {

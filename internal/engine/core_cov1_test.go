@@ -191,6 +191,7 @@ func TestCcChatRoomTools_SendMessage(t *testing.T) {
 	tools := CreateChatRoomTools(ag.ID, eng.ChatRoomManager, eng.AgentRegistry)
 	room, err := eng.ChatRoomManager.CreateRoom(ctx, "r", "p", "human")
 	require.NoError(t, err)
+	require.NoError(t, eng.ChatRoomManager.JoinRoom(ctx, room.ID, ag.ID))
 
 	res, err := ccFindTool(t, tools, "send_message").Handler(ctx, map[string]any{
 		"room_id": room.ID, "content": "hello", "type": "text",
@@ -200,8 +201,10 @@ func TestCcChatRoomTools_SendMessage(t *testing.T) {
 
 	msgs, err := eng.ChatRoomManager.GetMessages(ctx, room.ID, 10)
 	require.NoError(t, err)
-	require.Len(t, msgs, 1)
-	assert.Equal(t, repository.MessageTypeText, msgs[0].Type)
+	// JoinRoom posts a system message, so the text reply is the second row.
+	require.Len(t, msgs, 2)
+	assert.Equal(t, repository.MessageTypeText, msgs[1].Type)
+	assert.Equal(t, "hello", msgs[1].Content)
 
 	// Default type when "type" is absent.
 	_, err = ccFindTool(t, tools, "send_message").Handler(ctx, map[string]any{

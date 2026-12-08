@@ -2,11 +2,38 @@
 package engine
 
 import (
+	"context"
 	"regexp"
 	"strings"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
 )
+
+// FilterRoomMembers drops mention matches whose agent is not an active member
+// of roomID. ExtractMentions resolves against the whole registry, which also
+// contains agents from other rooms and agents that were fired but never
+// unregistered. Every scheduler must filter before dispatching a turn or
+// publishing a mention event. A failed membership lookup denies all matches.
+func FilterRoomMembers(ctx context.Context, matches []MentionMatch, roomID string, roomMgr RoomManager) []MentionMatch {
+	if len(matches) == 0 || roomMgr == nil {
+		return matches
+	}
+	members, err := roomMgr.ListMembers(ctx, roomID)
+	if err != nil {
+		return nil
+	}
+	present := make(map[string]bool, len(members))
+	for _, m := range members {
+		present[m.AgentID] = true
+	}
+	out := make([]MentionMatch, 0, len(matches))
+	for _, mm := range matches {
+		if present[mm.AgentID] {
+			out = append(out, mm)
+		}
+	}
+	return out
+}
 
 // MentionMatch holds a resolved @mention.
 type MentionMatch struct {

@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - Dead Claude-CLI era surface that no production path consumed: `config.DefaultBuiltinTools`, `AgentConfig.DisabledBuiltinTools` (plus its API fields), `provider.QueryOptions.DisabledBuiltinTools`, `provider.ToolSandboxEnforcer`, `provider.QueryOptions.SandboxEnforcer`, `engine.SandboxEnforcer` (DSN_26 state machine) and its tests, `engine.Engine.EnableSandboxEnforcement` / `SandboxReadMode`, `config.SandboxConfig`, and `computeDisabledBuiltins`. The langchain engine never read any of them, so they documented a sandbox that could not run.
 
+### Fixed
+- Room boundary: `@mentions` now resolve against active room members only. `ExtractMentions` scanned the whole registry, so an agent from another room — or a fired agent still holding a runtime — could be invoked and persisted as a speaker while `GET /rooms/:id/members` never listed it. `FilterRoomMembers` fails closed when the member list cannot be read.
+- Offline agents are no longer booted into the runtime registry, and `ChatRoomManager.SendMessage` rejects a sender whose stored status is `offline`.
+- `POST /rooms/:id/messages` verifies that a non-human sender is an active member of the target room (403 otherwise). The legacy `send_message` chat tool applies the same check before posting into an arbitrary `room_id`.
+
 ## [0.1.1] - 2026-12-07
 
 ### Added

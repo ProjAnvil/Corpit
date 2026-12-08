@@ -991,6 +991,16 @@ func (h *Handler) SendMessage(c fiber.Ctx) error {
 		}
 	}
 
+	// Only humans and the system may post without a membership check. Any
+	// agent sender must be an active member of this room; taking sender_id
+	// from the request body otherwise lets a caller impersonate an outsider.
+	if !engine.IsHumanSender(req.SenderID) && req.SenderID != "system" {
+		isMember, err := h.eng.ChatRoomManager.IsMember(ctx, roomID, req.SenderID)
+		if err != nil || !isMember {
+			return fiber.NewError(fiber.StatusForbidden, "sender is not an active member of the room")
+		}
+	}
+
 	msg, err := h.eng.ChatRoomManager.SendMessage(ctx, roomID, req.SenderID, req.Content, repository.MessageType(req.Type))
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())

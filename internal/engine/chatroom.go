@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -230,10 +231,32 @@ func (m *ChatRoomManager) InviteToRoom(ctx context.Context, roomID, agentID, inv
 // SendMessage posts a message to a room and broadcasts it via the event bus.
 // Messages that are pure [PASS] tokens are suppressed — they should only be
 // handled as transient agent status events, never persisted as chat messages.
+// validateMessageSender rejects a fired agent that still holds a runtime.
+// Membership is enforced at the dispatch boundary (FilterRoomMembers) and at
+// the HTTP boundary (SendMessage handler): schedulers build conversation
+// history with synthetic sender IDs, so a strict check here would break every
+// context-assembler path without adding protection.
+func (m *ChatRoomManager) validateMessageSender(ctx context.Context, senderID string) error {
+	if IsHumanSender(senderID) || senderID == "system" {
+		return nil
+	}
+	ag, err := m.agentRepo.GetByID(ctx, senderID)
+	if err != nil || ag == nil {
+		return nil // not a registered agent: external/system-style identifier
+	}
+	if ag.Status == string(agent.StatusOffline) {
+		return fmt.Errorf("sender %q is offline", senderID)
+	}
+	return nil
+}
+
 func (m *ChatRoomManager) SendMessage(ctx context.Context, roomID, senderID, content string, msgType repository.MessageType) (*repository.Message, error) {
 	// Safety net: prevent [PASS] messages from being persisted.
 	if msgType == repository.MessageTypeText && IsPassResponse(content) {
 		return nil, fmt.Errorf("PASS messages should not be saved as chat messages")
+	}
+	if err := m.validateMessageSender(ctx, senderID); err != nil {
+		return nil, fmt.Errorf("send message: %w", err)
 	}
 
 	msg := &repository.Message{

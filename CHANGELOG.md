@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `role_templates.capabilities` (migration: global V8 / full V29), plus optional `roles[].capabilities` in corp template YAML. Templates ship level defaults; roles that only produce artifacts (designers, writers, editors) opt out of `exec.*` explicitly.
 - Native shell surface: `corpit_run_shell` runs `bash -c` in the caller's working scope (corp workspace, or the agent's narrowed `workspace_scope`), with an optional in-scope `cwd`, a 120 s default / 600 s maximum timeout, 64 KiB caps per stream, process-group kill on timeout, credential-shaped env vars stripped, and the absolute command blacklist applied before spawn. Non-zero exits are returned as `exit_code` with output, not raised as tool errors. Gated by `File/Execute` permission and a dedicated `shell` rate-limit bucket.
 - `engine.ShellRunner` / `engine.RunShell` — the executor behind the tool, testable without an Engine.
+- Room and corp rosters: `corpit_list_members` / `corpit_list_colleagues` now return role, level, department, manager, status and capabilities for every entry, so an agent can pick a colleague by function instead of by name. `corpit_list_members` also reports `room_id`, `room_name` and `admin_agent_id`.
+- Room admin approval for invites: `chatrooms.admin_agent_id` (corp V25 / full V30), `PUT /rooms/:id/admin`, and `ChatRoomManager.AdminAgentFor` / `SetAdminAgent`. An empty admin means the human operator decides; a non-empty ID routes the decision to that agent.
+- `corpit_invite_agent` is now a reason-gated request. It records requester, target, room and reason, then blocks on a decision before any membership change. With an agent admin, the admin reasons over the request and returns an `approve|reject` JSON verdict; with no agent admin, the request becomes an ask card above the chat input for the human to allow or reject. The verdict is written back to the room as a system message.
+- Ask card for invite requests: `ToolApprovalCard` renders requester / target / room / reason (localized in `en-US` and `zh-CN`) instead of a raw argument dump.
 
 ### Changed
 - Behavioral guidelines no longer embed a tool catalogue. Tool descriptions reach the model through the tool schema; the prose copy had drifted (it still forbade "Bash", a built-in removed in DSN_45). Guidelines are behaviour only, 12 rules, localized.
@@ -27,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PatchAgentDefaults` now backfills `capabilities` for existing agents and recomputes `allowed_tools` from them on every boot. The stored list was never enforced, so this pass also removes shell tools from executive rows that had inherited them.
 - Agent settings API carries `capabilities` (authoritative) and returns `allowed_tools` as a derived, read-only surface.
 - `corpit_run_shell` is registered on the same MCP bridge as every other `corpit_*` tool, so it inherits permission checks, rate limiting, auditing and tool-call trace aspects.
+- `corpit_invite_agent` requires a non-empty `reason` and no longer mutates `room_members` directly. Its permission is `Room/Read` (any member may propose) instead of `Room/Update`; `InviteToRoom` runs only after approval, so the tool stays visible to ICs without granting them a membership write.
+- Guidelines rules 4 and 6 (both locales) now permit gap-filling invites but require a reason and an admin decision, replacing the blanket "never invite proactively" rule.
 
 ### Removed
 - Dead Claude-CLI era surface that no production path consumed: `config.DefaultBuiltinTools`, `AgentConfig.DisabledBuiltinTools` (plus its API fields), `provider.QueryOptions.DisabledBuiltinTools`, `provider.ToolSandboxEnforcer`, `provider.QueryOptions.SandboxEnforcer`, `engine.SandboxEnforcer` (DSN_26 state machine) and its tests, `engine.Engine.EnableSandboxEnforcement` / `SandboxReadMode`, `config.SandboxConfig`, and `computeDisabledBuiltins`. The langchain engine never read any of them, so they documented a sandbox that could not run.
@@ -35,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Room boundary: `@mentions` now resolve against active room members only. `ExtractMentions` scanned the whole registry, so an agent from another room — or a fired agent still holding a runtime — could be invoked and persisted as a speaker while `GET /rooms/:id/members` never listed it. `FilterRoomMembers` fails closed when the member list cannot be read.
 - Offline agents are no longer booted into the runtime registry, and `ChatRoomManager.SendMessage` rejects a sender whose stored status is `offline`.
 - `POST /rooms/:id/messages` verifies that a non-human sender is an active member of the target room (403 otherwise). The legacy `send_message` chat tool applies the same check before posting into an arbitrary `room_id`.
+- `agent.passed` hints no longer disappear after 3 seconds. The indicator stays visible until that same agent emits `agent.thinking`, so a skipped turn remains readable in the transcript.
 
 ## [0.1.1] - 2026-12-07
 

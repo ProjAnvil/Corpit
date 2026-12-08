@@ -198,3 +198,21 @@ var mcAllToolNames = []string{
 	// org structure (read-only tree + own position)
 	"corpit_org_tree",
 }
+
+// mcAutoApproveInvites resolves every human invite approval with allow.
+// ToolApprovalManager.RequestApprovalBoundary blocks until Resolve, so tests
+// that exercise a successful invite must drive the human side of the ask card.
+func mcAutoApproveInvites(t *testing.T, env *mcTestEnv) {
+	t.Helper()
+	env.eng.EventBus.Subscribe(engine.EventToolApprovalNeeded, func(evt engine.Event) {
+		data, ok := evt.Data.(map[string]any)
+		if !ok {
+			return
+		}
+		id, _ := data["approval_id"].(string)
+		if id == "" {
+			return
+		}
+		_ = env.eng.ToolApproval.Resolve(id, engine.ApprovalResponse{Decision: engine.DecisionAllow})
+	})
+}

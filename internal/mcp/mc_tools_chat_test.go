@@ -230,7 +230,7 @@ func TestMcToolInviteAgent(t *testing.T) {
 		env := mcNewEnv(t)
 		ag := mcAddAgent(t, env, "fresh3", "Fresh3", "SWE", "IC", "eng")
 		_, err := mcCall(t, env.server, &Session{AgentID: ag.ID}, "corpit_invite_agent",
-			map[string]any{"agent_id": env.agents["CEO"].ID})
+			map[string]any{"agent_id": env.agents["CEO"].ID, "reason": "test reason"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "room_id is required")
 	})
@@ -239,7 +239,7 @@ func TestMcToolInviteAgent(t *testing.T) {
 		env := mcNewEnv(t)
 		roomID := mcSetupRoom(t, env, "inv", "CEO")
 		_, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_invite_agent",
-			map[string]any{"room_id": roomID, "agent_id": "ghost-id"})
+			map[string]any{"room_id": roomID, "agent_id": "ghost-id", "reason": "test reason"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "not found")
 	})
@@ -248,7 +248,7 @@ func TestMcToolInviteAgent(t *testing.T) {
 		env := mcNewEnv(t)
 		roomID := mcSetupRoom(t, env, "inv2", "CEO")
 		_, err := mcCall(t, env.server, env.mcSession("IC2"), "corpit_invite_agent",
-			map[string]any{"room_id": roomID, "agent_id": env.agents["Manager"].ID})
+			map[string]any{"room_id": roomID, "agent_id": env.agents["Manager"].ID, "reason": "test reason"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "not a member")
 	})
@@ -257,16 +257,17 @@ func TestMcToolInviteAgent(t *testing.T) {
 		env := mcNewEnv(t)
 		roomID := mcSetupRoom(t, env, "dept-room", "IC1") // eng dept
 		_, err := mcCall(t, env.server, env.mcSession("IC1"), "corpit_invite_agent",
-			map[string]any{"room_id": roomID, "agent_id": env.agents["IC2"].ID}) // sales dept
+			map[string]any{"room_id": roomID, "agent_id": env.agents["IC2"].ID, "reason": "test reason"}) // sales dept
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "same department")
 	})
 
 	t.Run("success invites by name", func(t *testing.T) {
 		env := mcNewEnv(t)
+		mcAutoApproveInvites(t, env)
 		roomID := mcSetupRoom(t, env, "inv3", "CEO")
 		res, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_invite_agent",
-			map[string]any{"room_id": roomID, "agent_name": "Bob"})
+			map[string]any{"room_id": roomID, "agent_name": "Bob", "reason": "test reason"})
 		require.NoError(t, err)
 		assert.Equal(t, "invited", res["status"])
 		assert.Equal(t, env.agents["IC1"].ID, res["agent_id"])
@@ -286,7 +287,7 @@ func TestMcToolInviteAgent(t *testing.T) {
 	t.Run("repo failure surfaces", func(t *testing.T) {
 		s := mcClosedDBServer(t)
 		_, err := mcCall(t, s, &Session{AgentID: "a"}, "corpit_invite_agent",
-			map[string]any{"room_id": "r", "agent_id": "b"})
+			map[string]any{"room_id": "r", "agent_id": "b", "reason": "test reason"})
 		require.Error(t, err)
 	})
 }

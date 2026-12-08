@@ -26,6 +26,21 @@ const senderName = computed(() => props.approval.agent_name || corpStore.agentNa
 
 const isResolved = computed(() => !!props.resolved)
 
+// Invite requests carry the requester, the target and a mandatory reason.
+// Show them as labelled fields instead of the generic first-value summary.
+const isInvite = computed(() => props.approval.tool_name === 'corpit_invite_agent')
+const inviteRows = computed(() => {
+  const input = props.approval.input ?? {}
+  const str = (key: string) => (input[key] == null ? '' : String(input[key]))
+  const target = [str('target'), str('target_role'), str('target_level')].filter(Boolean).join(' · ')
+  return [
+    { label: t('permission.inviteRequester'), value: str('requested_by') || senderName.value },
+    { label: t('permission.inviteTarget'), value: target },
+    { label: t('permission.inviteRoom'), value: str('room_name') },
+    { label: t('permission.inviteReason'), value: str('reason') },
+  ].filter((row) => row.value)
+})
+
 // Resolved-state label lookup keyed by the raw decision value. Maps to the
 // i18n strings so the resolved indicator stays in sync with the button labels.
 const resolvedLabel = computed<Record<ApprovalDecision, string>>(() => ({
@@ -83,7 +98,7 @@ async function handleDecision(decision: ApprovalDecision) {
         <span class="text-xs font-medium text-base-content/50">{{ senderName }}</span>
         <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-warning/15 text-warning">
           <ShieldAlert class="w-3 h-3" />
-          {{ t('permission.approvalRequestBadge') }}
+          {{ isInvite ? t('permission.inviteRequestTitle') : t('permission.approvalRequestBadge') }}
         </span>
       </div>
 
@@ -104,8 +119,16 @@ async function handleDecision(decision: ApprovalDecision) {
           <span class="opacity-60">boundary:</span> {{ approval.boundary_key }}
         </div>
 
-        <!-- Input summary -->
-        <div v-if="inputSummary" class="text-xs text-base-content/50 font-mono bg-base-300/50 rounded-lg px-2 py-1.5 mb-2 break-all whitespace-pre-wrap max-h-24 overflow-y-auto">
+        <!-- Invite request details: who requested, who is invited, why -->
+        <div v-if="isInvite" class="mb-2 rounded-lg bg-base-300/50 px-2.5 py-2 text-xs">
+          <div v-for="row in inviteRows" :key="row.label" class="flex gap-2 py-0.5">
+            <span class="w-16 flex-shrink-0 text-base-content/40">{{ row.label }}</span>
+            <span class="text-base-content/80 break-all whitespace-pre-wrap">{{ row.value }}</span>
+          </div>
+        </div>
+
+        <!-- Input summary (non-invite tools) -->
+        <div v-else-if="inputSummary" class="text-xs text-base-content/50 font-mono bg-base-300/50 rounded-lg px-2 py-1.5 mb-2 break-all whitespace-pre-wrap max-h-24 overflow-y-auto">
           {{ inputSummary }}
         </div>
 

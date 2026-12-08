@@ -243,6 +243,7 @@ func TestMcToolTransitionPhase_InvalidTransitionRejected(t *testing.T) {
 
 func TestMcToolInviteAgent_RunsOnboarder(t *testing.T) {
 	env := mcNewEnv(t)
+	mcAutoApproveInvites(t, env)
 	// Wire an onboarder with nil social graph / topic tracker: every step is
 	// guarded, so Onboard completes without side effects.
 	env.eng.Onboarder = engine.NewAgentOnboarder(
@@ -251,7 +252,7 @@ func TestMcToolInviteAgent_RunsOnboarder(t *testing.T) {
 
 	roomID := mcSetupRoom(t, env, "onboard-room", "CEO")
 	res, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_invite_agent",
-		map[string]any{"room_id": roomID, "agent_id": env.agents["IC1"].ID})
+		map[string]any{"room_id": roomID, "agent_id": env.agents["IC1"].ID, "reason": "test reason"})
 	require.NoError(t, err)
 	assert.Equal(t, "invited", res["status"])
 

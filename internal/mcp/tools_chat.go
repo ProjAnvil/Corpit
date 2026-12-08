@@ -156,19 +156,25 @@ func (s *Server) registerChatTools() {
 
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_invite_agent",
-		Description: "Invite another agent to a chat room you are a member of. Provide either agent_id or agent_name (partial name is OK). If room_id is omitted, the current room context is used. If you just created a room, pass that room_id explicitly; otherwise the call may target the wrong room.",
+		Description: "Request that another agent joins a chat room. You must give a reason. The room admin decides: an agent admin reasons about the request, otherwise the human operator gets an ask card. Provide either agent_id or agent_name (partial name is OK). If room_id is omitted, the current room context is used.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"room_id":    map[string]any{"type": "string", "description": "Room ID (defaults to your current room if omitted)"},
 				"agent_id":   map[string]any{"type": "string", "description": "Agent ID to invite (optional if agent_name is provided)"},
 				"agent_name": map[string]any{"type": "string", "description": "Agent name or partial name to invite (optional if agent_id is provided)"},
+				"reason":     map[string]any{"type": "string", "description": "Why this agent should join the room. Required."},
 			},
+			"required": []string{"reason"},
 		},
 	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
 		roomID, err := s.resolveRoomID(sess, args)
 		if err != nil {
 			return nil, err
+		}
+		reason := strings.TrimSpace(fmt.Sprint(args["reason"]))
+		if reason == "" || reason == "<nil>" {
+			return nil, fmt.Errorf("reason is required: state why this agent should join")
 		}
 		agentID, _ := args["agent_id"].(string)
 		agentName, _ := args["agent_name"].(string)
@@ -181,23 +187,41 @@ func (s *Server) registerChatTools() {
 		if err := s.requireMembership(ctx, roomID, sess.AgentID); err != nil {
 			return nil, err
 		}
+		if already, err := s.engine.ChatRoomManager.IsMember(ctx, roomID, resolvedID); err == nil && already {
+			return map[string]any{"status": "already_member", "agent_id": resolvedID, "room_id": roomID}, nil
+		}
 
-		// IC-level agents can only invite agents from their own department.
-		if s.engine.OrgManager != nil {
-			caller, err := s.engine.OrgManager.GetAgent(ctx, sess.AgentID)
-			if err == nil && agent.OrgLevel(caller.Level) == agent.LevelIC {
-				target, err := s.engine.OrgManager.GetAgent(ctx, resolvedID)
-				if err == nil && caller.DeptID != "" && target.DeptID != "" && caller.DeptID != target.DeptID {
-					return nil, fmt.Errorf("IC-level agents can only invite agents from the same department")
-				}
-			}
+		room, err := s.engine.ChatRoomManager.GetRoom(ctx, roomID)
+		if err != nil {
+			return nil, err
+		}
+		caller, err := s.engine.OrgManager.GetAgent(ctx, sess.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		target, err := s.engine.OrgManager.GetAgent(ctx, resolvedID)
+		if err != nil {
+			return nil, err
+		}
+		if agent.OrgLevel(caller.Level) == agent.LevelIC &&
+			caller.DeptID != "" && target.DeptID != "" && caller.DeptID != target.DeptID {
+			return nil, fmt.Errorf("IC-level agents can only invite agents from the same department")
+		}
+
+		approved, decidedBy, thinking := s.decideInvite(ctx, roomID, room.Name,
+			sess.AgentID, caller.Name, target, reason)
+		s.recordInviteDecision(ctx, roomID, caller.Name, target, reason, approved, decidedBy, thinking)
+
+		if !approved {
+			return map[string]any{
+				"status": "rejected", "agent_id": resolvedID, "room_id": roomID,
+				"decided_by": decidedBy, "reasoning": thinking,
+			}, nil
 		}
 
 		if err := s.engine.ChatRoomManager.InviteToRoom(ctx, roomID, resolvedID, sess.AgentID); err != nil {
 			return nil, err
 		}
-
-		// Trigger onboarding (social edges, context loading, greeting) for the invited agent
 		if s.engine.Onboarder != nil {
 			go func() {
 				if _, err := s.engine.Onboarder.Onboard(context.Background(), roomID, resolvedID, sess.AgentID); err != nil {
@@ -205,8 +229,10 @@ func (s *Server) registerChatTools() {
 				}
 			}()
 		}
-
-		return map[string]any{"status": "invited", "agent_id": resolvedID, "room_id": roomID}, nil
+		return map[string]any{
+			"status": "invited", "agent_id": resolvedID, "room_id": roomID,
+			"decided_by": decidedBy, "reasoning": thinking,
+		}, nil
 	})
 
 	s.tools.Register(ToolSchema{
@@ -272,7 +298,7 @@ func (s *Server) registerChatTools() {
 
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_list_members",
-		Description: "List members of a chat room you are in. If room_id is omitted, the current room context is used.",
+		Description: "List active members of a chat room you are in, with role, level, department, manager, status and granted capabilities. If room_id is omitted, the current room context is used.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -296,14 +322,34 @@ func (s *Server) registerChatTools() {
 		if err != nil {
 			return nil, err
 		}
+		room, err := s.engine.ChatRoomManager.GetRoom(ctx, roomID)
+		if err != nil {
+			return nil, err
+		}
+		all, err := s.engine.OrgManager.ListAgents(ctx)
+		if err != nil {
+			return nil, err
+		}
+		names := make(map[string]string, len(all))
+		for _, a := range all {
+			names[a.ID] = a.Name
+		}
 		out := make([]map[string]any, 0, len(members))
 		for _, m := range members {
-			out = append(out, map[string]any{
-				"agent_id":  m.AgentID,
-				"joined_at": m.JoinedAt.Format("2006-01-02T15:04:05Z"),
-			})
+			ag, err := s.engine.OrgManager.GetAgent(ctx, m.AgentID)
+			if err != nil {
+				continue
+			}
+			entry := s.rosterEntry(ctx, ag, names)
+			entry["joined_at"] = m.JoinedAt.Format("2006-01-02T15:04:05Z")
+			out = append(out, entry)
 		}
-		return map[string]any{"members": out}, nil
+		return map[string]any{
+			"room_id":        roomID,
+			"room_name":      room.Name,
+			"admin_agent_id": room.AdminAgentID,
+			"members":        out,
+		}, nil
 	})
 
 	s.tools.Register(ToolSchema{

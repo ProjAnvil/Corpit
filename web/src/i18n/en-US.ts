@@ -247,6 +247,11 @@ export default {
     approvalResolvedAlwaysDeny: 'Always deny',
     approvalRequestBadge: 'Permission request',
     approvalResolvedPrefix: 'User chose',
+    inviteRequestTitle: 'Invite request',
+    inviteRequester: 'Requested by',
+    inviteTarget: 'Target',
+    inviteRoom: 'Room',
+    inviteReason: 'Reason',
     // TrustedZone / SessionRule visualization (DSN_26 §10.2)
     trustedZonesTitle: 'Authorized boundary directories (L3)',
     trustedZonesDesc: 'Persistent boundary directories the Agent is authorized to operate in; survives restarts',

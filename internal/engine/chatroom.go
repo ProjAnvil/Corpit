@@ -311,6 +311,26 @@ func (m *ChatRoomManager) GetMessageCount(ctx context.Context, roomID string) (i
 	return m.messageRepo.CountByRoom(ctx, roomID)
 }
 
+// AdminAgentFor returns the room admin's agent ID. An empty result means the
+// human operator is the admin and must receive the ask card.
+func (m *ChatRoomManager) AdminAgentFor(ctx context.Context, roomID string) (string, error) {
+	room, err := m.GetRoom(ctx, roomID)
+	if err != nil {
+		return "", err
+	}
+	return room.AdminAgentID, nil
+}
+
+// SetAdminAgent assigns or clears the room admin.
+func (m *ChatRoomManager) SetAdminAgent(ctx context.Context, roomID, agentID string) error {
+	if agentID != "" {
+		if _, err := m.agentRepo.GetByID(ctx, agentID); err != nil {
+			return fmt.Errorf("admin agent not found: %w", err)
+		}
+	}
+	return m.roomRepo.SetAdminAgent(ctx, roomID, agentID)
+}
+
 // ListMembers returns all active members of a room.
 func (m *ChatRoomManager) ListMembers(ctx context.Context, roomID string) ([]*repository.RoomMember, error) {
 	return m.roomRepo.ListMembers(ctx, roomID)

@@ -128,6 +128,7 @@ func (s *Server) setupRoutes() {
 	api.Post("/rooms/:id/read", h.MarkRoomRead)
 	api.Post("/rooms/:id/cancel", h.CancelRoom)
 	api.Post("/rooms/:id/agents/:agent_id/retry", h.RetryAgent)
+	api.Put("/rooms/:id/admin", h.UpdateRoomAdmin)
 	api.Delete("/rooms/:id", h.ArchiveRoom)
 
 	// Global message search

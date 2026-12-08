@@ -100,6 +100,10 @@ type roomDTO struct {
 	OrchestrationMode   string `json:"orchestration_mode"`
 	OrchestrationConfig any    `json:"orchestration_config,omitempty"`
 
+	// AdminAgentID is the agent that decides invite requests. Empty means the
+	// human operator is the admin.
+	AdminAgentID string `json:"admin_agent_id"`
+
 	// LastMessage is the newest message preview for the room, fetched in one
 	// batched query so clients can seed their preview state from a single
 	// room-listing request instead of one per-room messages call (anti-N+1).
@@ -290,6 +294,7 @@ func toRoomDTO(r *repository.ChatRoom) roomDTO {
 		TaskID: r.TaskID, RoomType: roomType, Phase: string(r.Phase), Status: r.Status,
 		CreatedBy: r.CreatedBy, CreatedAt: fmtTime(r.CreatedAt),
 		OrchestrationMode: mode,
+		AdminAgentID:      r.AdminAgentID,
 	}
 	// Parse orchestration_config JSON into a generic object so the client gets
 	// structured data; empty config is omitted.
@@ -812,6 +817,21 @@ func (h *Handler) ListRoomMembers(c fiber.Ctx) error {
 		out = append(out, memberDTO{AgentID: m.AgentID, JoinedAt: fmtTime(m.JoinedAt)})
 	}
 	return c.JSON(fiber.Map{"members": out})
+}
+
+// UpdateRoomAdmin assigns or clears the agent that decides invite requests.
+// An empty admin_agent_id restores the human operator as admin.
+func (h *Handler) UpdateRoomAdmin(c fiber.Ctx) error {
+	var req struct {
+		AdminAgentID string `json:"admin_agent_id"`
+	}
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if err := h.eng.ChatRoomManager.SetAdminAgent(c.Context(), c.Params("id"), req.AdminAgentID); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return c.JSON(fiber.Map{"ok": true, "admin_agent_id": req.AdminAgentID})
 }
 
 type createRoomReq struct {

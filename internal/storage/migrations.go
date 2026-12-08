@@ -43,6 +43,7 @@ var migrations = []Migration{
 	{Version: 27, SQL: ddlCorpV22},                   // task_steps: assignee's published plan
 	{Version: 28, SQL: ddlCorpV23},                   // P1b: step results + task archiving
 	{Version: 29, SQL: ddlGlobalV8},                  // role_templates.capabilities (capability-based grants)
+	{Version: 30, SQL: ddlCorpV24},                   // chatrooms.admin_agent_id (room admin approval)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -81,6 +82,7 @@ var corpMigrations = []Migration{
 	{Version: 22, SQL: ddlCorpV21},                   // task_runs: background work-cycle attempts
 	{Version: 23, SQL: ddlCorpV22},                   // task_steps: assignee's published plan
 	{Version: 24, SQL: ddlCorpV23},                   // P1b: step results + task archiving
+	{Version: 25, SQL: ddlCorpV24},                   // chatrooms.admin_agent_id (room admin approval)
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -1037,6 +1039,14 @@ CREATE INDEX IF NOT EXISTS idx_task_steps_task ON task_steps(task_id);
 const ddlCorpV23 = `
 ALTER TABLE task_steps ADD COLUMN result TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN archived_at DATETIME;
+`
+
+// ddlCorpV24 adds the room admin. An empty value means the human operator is
+// the admin: invite requests go to the human ask card. A non-empty agent ID
+// routes the request to that agent for a reasoned decision instead.
+// Registered as corp V25 and full-schema V30.
+const ddlCorpV24 = `
+ALTER TABLE chatrooms ADD COLUMN admin_agent_id TEXT NOT NULL DEFAULT '';
 `
 
 // ddlGlobalV8 adds the capability grant set to role templates.

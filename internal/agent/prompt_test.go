@@ -121,19 +121,20 @@ func TestPromptBuilder_InviteRuleUsesDedicatedTools(t *testing.T) {
 		"rule must point to corpit_remove_member for removal operations")
 }
 
-// TestPromptBuilder_InviteRule_PreservesNoProactiveInviteSemantics verifies the
-// P0-C strengthening did not erode the original "no proactive invites" semantics:
-// the rule still says "Do NOT proactively invite" and still gates the invite
-// tool on explicit user request.
-func TestPromptBuilder_InviteRule_PreservesNoProactiveInviteSemantics(t *testing.T) {
+// TestPromptBuilder_InviteRule_RequiresReasonAndAdminDecision verifies the
+// invite rule now permits gap-filling invites but makes the reason and the room
+// admin decision mandatory.
+func TestPromptBuilder_InviteRule_RequiresReasonAndAdminDecision(t *testing.T) {
 	prompt := agent.NewPromptBuilder(sampleProfile()).
 		WithPermissionTier("open").
 		Build()
 
-	assert.Contains(t, prompt, "不主动邀请",
-		"'no proactive invite' semantics must survive the rewrite")
-	assert.Contains(t, prompt, "明确要求",
-		"rule must still require an explicit user request before inviting")
+	assert.Contains(t, prompt, "主动补人",
+		"agents must be allowed to request a missing function")
+	assert.Contains(t, prompt, "写明理由",
+		"invite requests must carry a reason")
+	assert.Contains(t, prompt, "群管理员裁决",
+		"the room admin decides the invite")
 }
 
 // TestBuildSkillsLayer_Level0_IndexOnly_NoContentBody guards the DSN_33 §6.3

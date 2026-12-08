@@ -153,7 +153,8 @@ export const useRoomsStore = defineStore('rooms', () => {
   /**
    * Decision-engine pass metadata (DSN_44): why an agent passed —
    * variant ∈ low_confidence | engine_error, with the engine's probability.
-   * Lives alongside passedByRoom with the same 3s lifetime.
+   * Lives alongside passedByRoom; both entries persist until agent.thinking
+   * clears that agent's pass hint.
    */
   const passMetaByRoom = ref<Map<string, Map<string, PassMeta>>>(new Map())
 
@@ -575,17 +576,8 @@ export const useRoomsStore = defineStore('rooms', () => {
             engine: String(rec.engine ?? ''),
             probability: Number(rec.probability ?? 0) || 0,
           })
-          // Auto-remove pass indicator after 3 seconds
-          setTimeout(() => {
-            const map = passedByRoom.value.get(roomId)
-            if (!map) return
-            map.delete(agentId)
-            if (map.size === 0) passedByRoom.value.delete(roomId)
-            const metaMap = passMetaByRoom.value.get(roomId)
-            if (!metaMap) return
-            metaMap.delete(agentId)
-            if (metaMap.size === 0) passMetaByRoom.value.delete(roomId)
-          }, 3000)
+          // Pass indicators persist. agent.thinking removes the entry for that
+          // agent when it becomes active again; no timer hides the hint.
         }
         if (evt.type === 'agent.status_change') {
           const agentId = evt.agent_id ?? ''

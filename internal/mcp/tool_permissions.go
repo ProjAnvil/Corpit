@@ -17,10 +17,12 @@ type toolPermission struct {
 // Tools not in this map are exempt from permission checks (e.g. identity queries).
 var toolPermissionMap = map[string]toolPermission{
 	// Chat tools
-	"corpit_create_room":      {Resource: engine.ResourceRoom, Action: engine.ActionCreate},
-	"corpit_send_message":     {Resource: engine.ResourceRoom, Action: engine.ActionUpdate},
-	"corpit_get_messages":     {Resource: engine.ResourceRoom, Action: engine.ActionRead},
-	"corpit_invite_agent":     {Resource: engine.ResourceRoom, Action: engine.ActionUpdate},
+	"corpit_create_room":  {Resource: engine.ResourceRoom, Action: engine.ActionCreate},
+	"corpit_send_message": {Resource: engine.ResourceRoom, Action: engine.ActionUpdate},
+	"corpit_get_messages": {Resource: engine.ResourceRoom, Action: engine.ActionRead},
+	// Invite is a request, not a membership change: the room admin decides.
+	// Room/Read lets every member propose; InviteToRoom runs only after approval.
+	"corpit_invite_agent":     {Resource: engine.ResourceRoom, Action: engine.ActionRead},
 	"corpit_leave_room":       {Resource: engine.ResourceRoom, Action: engine.ActionRead},
 	"corpit_remove_member":    {Resource: engine.ResourceAgent, Action: engine.ActionDelete},
 	"corpit_list_members":     {Resource: engine.ResourceRoom, Action: engine.ActionRead},

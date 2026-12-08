@@ -2,7 +2,10 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
 func (s *Server) registerAgentTools() {
@@ -27,22 +30,20 @@ func (s *Server) registerAgentTools() {
 
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_list_colleagues",
-		Description: "List all agents in the same corp (name, role, status). Cannot modify other agents.",
+		Description: "List every agent in the corp with role, level, department, manager, status and granted capabilities. Read-only.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
 		agents, err := s.engine.OrgManager.ListAgents(ctx)
 		if err != nil {
 			return nil, err
 		}
+		byID := make(map[string]string, len(agents))
+		for _, a := range agents {
+			byID[a.ID] = a.Name
+		}
 		out := make([]map[string]any, 0, len(agents))
 		for _, a := range agents {
-			out = append(out, map[string]any{
-				"agent_id": a.ID,
-				"name":     a.Name,
-				"role":     a.Role,
-				"level":    a.Level,
-				"status":   a.Status,
-			})
+			out = append(out, s.rosterEntry(ctx, a, byID))
 		}
 		return map[string]any{"agents": out}, nil
 	})
@@ -74,4 +75,39 @@ func (s *Server) registerAgentTools() {
 			"status":   ag.Status,
 		}, nil
 	})
+}
+
+// rosterEntry flattens one agent row into the read-only roster payload used by
+// both list tools. Capabilities come from the agent's stored config; a missing
+// or malformed config yields an empty list instead of an error.
+func (s *Server) rosterEntry(ctx context.Context, a *repository.Agent, names map[string]string) map[string]any {
+	var caps []string
+	var cfg struct {
+		Capabilities []string `json:"capabilities"`
+	}
+	if a.Config != "" {
+		if err := json.Unmarshal([]byte(a.Config), &cfg); err == nil {
+			caps = cfg.Capabilities
+		}
+	}
+	if caps == nil {
+		caps = []string{}
+	}
+	dept := a.DeptID
+	if a.DeptID != "" {
+		if d, err := s.engine.OrgManager.GetDept(ctx, a.DeptID); err == nil && d != nil {
+			dept = d.Name
+		}
+	}
+	return map[string]any{
+		"agent_id":     a.ID,
+		"name":         a.Name,
+		"role":         a.Role,
+		"level":        a.Level,
+		"department":   dept,
+		"status":       a.Status,
+		"capabilities": caps,
+		"reports_to":   a.ReportsTo,
+		"manager":      names[a.ReportsTo],
+	}
 }

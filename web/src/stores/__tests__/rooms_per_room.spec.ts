@@ -172,6 +172,34 @@ describe('rooms store — per-room transient state (req 1+2)', () => {
     expect(store.passedAgents.has('a2')).toBe(false)
   })
 
+  it('agent.passed hint persists until the same agent thinks again', async () => {
+    const store = useRoomsStore()
+    await enterRoom(store, 'r1')
+    vi.useFakeTimers()
+    try {
+      dispatch({
+        type: 'agent.passed',
+        room_id: 'r1',
+        agent_id: 'a1',
+        data: { agent_id: 'a1', room_id: 'r1' },
+      } as SSEEvent)
+
+      vi.advanceTimersByTime(10_000)
+      expect(store.passedInRoom('r1').has('a1')).toBe(true)
+
+      dispatch({
+        type: 'agent.thinking',
+        room_id: 'r1',
+        agent_id: 'a1',
+        data: { agent_id: 'a1', room_id: 'r1' },
+      } as SSEEvent)
+      expect(store.passedInRoom('r1').has('a1')).toBe(false)
+      expect(store.thinkingInRoom('r1').has('a1')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('send marks per-room waiting; stream.delta only clears that room\'s waiting', async () => {
     const store = useRoomsStore()
     await enterRoom(store, 'r1')

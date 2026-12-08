@@ -248,6 +248,11 @@ export default {
     approvalResolvedAlwaysDeny: '始终拒绝',
     approvalRequestBadge: '请求权限',
     approvalResolvedPrefix: '用户选择了',
+    inviteRequestTitle: '拉人申请',
+    inviteRequester: '发起人',
+    inviteTarget: '目标成员',
+    inviteRoom: '房间',
+    inviteReason: '理由',
     // TrustedZone / SessionRule visualization (DSN_26 §10.2)
     trustedZonesTitle: '授权边界目录 (L3)',
     trustedZonesDesc: 'Agent 已获授权的持久化边界目录，跨 session 生效',

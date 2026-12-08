@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
 // ─── corpit_whoami ──────────────────────────────────────────────────
@@ -34,21 +36,88 @@ func TestMcToolWhoami(t *testing.T) {
 	})
 }
 
-// ─── corpit_list_colleagues ─────────────────────────────────────────
+// ─── corpit_list_departments / corpit_list_colleagues ───────────────
+
+func TestMcToolListDepartments(t *testing.T) {
+	env := mcNewEnv(t)
+	res, err := mcCall(t, env.server, env.mcSession("IC1"), "corpit_list_departments", map[string]any{})
+	require.NoError(t, err)
+	depts, ok := res["departments"].([]map[string]any)
+	require.True(t, ok)
+	assert.Len(t, depts, len(env.depts))
+	assert.Equal(t, len(env.depts), res["total"])
+
+	ids := make(map[string]bool, len(depts))
+	for _, d := range depts {
+		assert.NotEmpty(t, d["department_type"])
+		assert.NotEmpty(t, d["name"])
+		assert.Contains(t, d, "description")
+		ids[d["department_type"].(string)] = true
+	}
+	assert.True(t, ids[env.depts["eng"].ID], "engineering type must be listed")
+	assert.True(t, ids[env.depts["sales"].ID], "sales type must be listed")
+}
 
 func TestMcToolListColleagues(t *testing.T) {
 	env := mcNewEnv(t)
-	res, err := mcCall(t, env.server, env.mcSession("IC1"), "corpit_list_colleagues", map[string]any{})
+	res, err := mcCall(t, env.server, env.mcSession("IC1"), "corpit_list_colleagues",
+		map[string]any{"department_type": env.depts["eng"].ID})
 	require.NoError(t, err)
+	assert.Equal(t, env.depts["eng"].ID, res["department_type"])
+	assert.Equal(t, "Engineering", res["department"])
+
 	agents, ok := res["agents"].([]map[string]any)
 	require.True(t, ok)
-	assert.Len(t, agents, len(env.agents))
+	assert.Len(t, agents, 4, "only the engineering department is returned")
+	assert.Equal(t, 4, res["total"])
 	for _, a := range agents {
 		assert.NotEmpty(t, a["agent_id"])
 		assert.NotEmpty(t, a["name"])
 		assert.NotEmpty(t, a["role"])
 		assert.NotEmpty(t, a["level"])
+		assert.NotEqual(t, "Carol", a["name"], "sales agent must not leak in")
 	}
+}
+
+func TestMcToolListColleagues_DepartmentNameAlias(t *testing.T) {
+	env := mcNewEnv(t)
+	res, err := mcCall(t, env.server, env.mcSession("IC1"), "corpit_list_colleagues",
+		map[string]any{"department_type": "sales"})
+	require.NoError(t, err)
+	assert.Equal(t, env.depts["sales"].ID, res["department_type"])
+	agents := res["agents"].([]map[string]any)
+	require.Len(t, agents, 1)
+	assert.Equal(t, "Carol", agents[0]["name"])
+}
+
+func TestMcToolListColleagues_RequiresDepartmentType(t *testing.T) {
+	env := mcNewEnv(t)
+	for _, args := range []map[string]any{nil, {}, {"department_type": "  "}} {
+		_, err := mcCall(t, env.server, env.mcSession("IC1"), "corpit_list_colleagues", args)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "department_type is required")
+	}
+}
+
+func TestMcToolListColleagues_UnknownDepartment(t *testing.T) {
+	env := mcNewEnv(t)
+	_, err := mcCall(t, env.server, env.mcSession("IC1"), "corpit_list_colleagues",
+		map[string]any{"department_type": "ghost-dept"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown department_type")
+}
+
+func TestMcToolListColleagues_CrossCorpDepartmentRejected(t *testing.T) {
+	env := mcNewEnv(t)
+	// A department ID from another corp must not resolve through this corp's roster.
+	otherCorp := &repository.Corp{Name: "OtherCorp", Mission: "foreign", Config: "{}"}
+	require.NoError(t, repository.NewCorpRepo(env.db.DB).Create(context.Background(), otherCorp))
+	other := &repository.Department{CorpID: otherCorp.ID, Name: "Foreign"}
+	require.NoError(t, repository.NewDeptRepo(env.db.DB).Create(context.Background(), other))
+	_, err := mcCall(t, env.server, env.mcSession("IC1"), "corpit_list_colleagues",
+		map[string]any{"department_type": other.ID})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown department_type")
 }
 
 // ─── corpit_get_agent_status ────────────────────────────────────────

@@ -134,11 +134,12 @@ func TestMcMemoryTools_EngineFailuresSurface(t *testing.T) {
 	assert.Contains(t, err.Error(), "search unavailable")
 }
 
-// ─── agent tool: ListAgents failure branch ──────────────────────────
+// ─── agent tool: department lookup failure branch ───────────────────
 
 func TestMcToolListColleagues_RepoFailureSurfaces(t *testing.T) {
 	s := mcClosedDBServer(t) // OrgManager on a closed db
-	_, err := mcCall(t, s, &Session{AgentID: "a"}, "corpit_list_colleagues", nil)
+	_, err := mcCall(t, s, &Session{AgentID: "a"}, "corpit_list_colleagues",
+		map[string]any{"department_type": "eng"})
 	require.Error(t, err)
 }
 

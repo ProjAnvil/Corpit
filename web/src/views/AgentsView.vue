@@ -322,7 +322,7 @@ const temperamentOptions: { value: Temperament; label: string; desc: string }[] 
 
 // Default tools that cannot be removed
 const defaultTools = new Set([
-  'corpit_whoami', 'corpit_list_colleagues', 'corpit_get_agent_status',
+  'corpit_whoami', 'corpit_list_departments', 'corpit_list_colleagues', 'corpit_get_agent_status',
   'corpit_send_message', 'corpit_get_messages', 'corpit_list_rooms',
   'corpit_list_members', 'corpit_invite_agent', 'corpit_direct_message',
   'corpit_leave_room', 'corpit_store_memory', 'corpit_search_memory',

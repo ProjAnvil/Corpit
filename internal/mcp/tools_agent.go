@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
@@ -29,23 +30,61 @@ func (s *Server) registerAgentTools() {
 	})
 
 	s.tools.Register(ToolSchema{
-		Name:        "corpit_list_colleagues",
-		Description: "List every agent in the corp with role, level, department, manager, status and granted capabilities. Read-only.",
+		Name:        "corpit_list_departments",
+		Description: "List the departments in this corp. Returns department_type (a stable key), name and description. Call this first, then pass department_type to corpit_list_colleagues to see the people in one department. Read-only.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
-		agents, err := s.engine.OrgManager.ListAgents(ctx)
+		depts, err := s.engine.OrgManager.ListDepts(ctx)
 		if err != nil {
 			return nil, err
 		}
-		byID := make(map[string]string, len(agents))
-		for _, a := range agents {
-			byID[a.ID] = a.Name
+		out := make([]map[string]any, 0, len(depts))
+		for _, d := range depts {
+			out = append(out, map[string]any{
+				"department_type": d.ID,
+				"name":            d.Name,
+				"description":     d.Description,
+				"head_agent_id":   d.HeadAgentID,
+			})
 		}
+		return map[string]any{"departments": out, "total": len(out)}, nil
+	})
+
+	s.tools.Register(ToolSchema{
+		Name:        "corpit_list_colleagues",
+		Description: "List the agents in ONE department with role, level, department, manager, status and granted capabilities. Pass department_type from corpit_list_departments; an exact department name also works. Read-only, and never returns the whole corp.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"department_type": map[string]any{"type": "string", "description": "Department type (ID) from corpit_list_departments. An exact department name is also accepted."},
+			},
+			"required": []string{"department_type"},
+		},
+	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
+		raw, _ := args["department_type"].(string)
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return nil, fmt.Errorf("department_type is required: call corpit_list_departments first")
+		}
+		dept, err := s.resolveDepartmentType(ctx, raw)
+		if err != nil {
+			return nil, err
+		}
+		agents, err := s.engine.OrgManager.ListAgentsByDept(ctx, dept.ID)
+		if err != nil {
+			return nil, err
+		}
+		names := s.managerNames(ctx, agents)
 		out := make([]map[string]any, 0, len(agents))
 		for _, a := range agents {
-			out = append(out, s.rosterEntry(ctx, a, byID))
+			out = append(out, s.rosterEntry(ctx, a, names))
 		}
-		return map[string]any{"agents": out}, nil
+		return map[string]any{
+			"department_type": dept.ID,
+			"department":      dept.Name,
+			"agents":          out,
+			"total":           len(out),
+		}, nil
 	})
 
 	s.tools.Register(ToolSchema{
@@ -110,4 +149,54 @@ func (s *Server) rosterEntry(ctx context.Context, a *repository.Agent, names map
 		"reports_to":   a.ReportsTo,
 		"manager":      names[a.ReportsTo],
 	}
+}
+
+// resolveDepartmentType matches a department_type (ID) or an exact department
+// name. Resolution stays inside ListDepts, which is corp-scoped, so an agent
+// cannot read another corp's roster by guessing a department ID.
+func (s *Server) resolveDepartmentType(ctx context.Context, raw string) (*repository.Department, error) {
+	depts, err := s.engine.OrgManager.ListDepts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var byID, byName *repository.Department
+	nameMatches := 0
+	for _, d := range depts {
+		if d.ID == raw {
+			byID = d
+		}
+		if strings.EqualFold(d.Name, raw) {
+			byName = d
+			nameMatches++
+		}
+	}
+	if byID != nil {
+		return byID, nil
+	}
+	if nameMatches > 1 {
+		return nil, fmt.Errorf("department name %q is ambiguous; use department_type from corpit_list_departments", raw)
+	}
+	if byName != nil {
+		return byName, nil
+	}
+	return nil, fmt.Errorf("unknown department_type %q: call corpit_list_departments", raw)
+}
+
+// managerNames resolves only the manager IDs referenced by this department's
+// rows. A full-corp ListAgents scan here would undo the department scoping.
+func (s *Server) managerNames(ctx context.Context, agents []*repository.Agent) map[string]string {
+	names := make(map[string]string)
+	for _, a := range agents {
+		if a.ReportsTo == "" {
+			continue
+		}
+		if _, ok := names[a.ReportsTo]; ok {
+			continue
+		}
+		m, err := s.engine.OrgManager.GetAgent(ctx, a.ReportsTo)
+		if err == nil && m != nil {
+			names[a.ReportsTo] = m.Name
+		}
+	}
+	return names
 }

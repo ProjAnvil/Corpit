@@ -110,7 +110,8 @@ func TestRosterTools_ReturnRoleLevelAndCapabilities(t *testing.T) {
 	ctx := context.Background()
 	roomID := mcSetupRoom(t, env, "roster-room", "CEO")
 
-	corp, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_list_colleagues", map[string]any{})
+	corp, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_list_colleagues",
+		map[string]any{"department_type": env.depts["eng"].ID})
 	require.NoError(t, err)
 	agents, ok := corp["agents"].([]map[string]any)
 	require.True(t, ok)

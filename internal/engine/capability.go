@@ -68,6 +68,7 @@ var AllCapabilities = []Capability{
 var toolCapabilities = map[string]Capability{
 	// core — identity, messaging, read-only inspection, memory
 	"corpit_whoami":             CapCore,
+	"corpit_list_departments":   CapCore,
 	"corpit_list_colleagues":    CapCore,
 	"corpit_get_agent_status":   CapCore,
 	"corpit_send_message":       CapCore,

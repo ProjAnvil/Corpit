@@ -27,6 +27,7 @@ var toolPermissionMap = map[string]toolPermission{
 	"corpit_remove_member":    {Resource: engine.ResourceAgent, Action: engine.ActionDelete},
 	"corpit_list_members":     {Resource: engine.ResourceRoom, Action: engine.ActionRead},
 	"corpit_list_rooms":       {Resource: engine.ResourceRoom, Action: engine.ActionRead},
+	"corpit_list_departments": {Resource: engine.ResourceAgent, Action: engine.ActionRead},
 	"corpit_direct_message":   {Resource: engine.ResourceRoom, Action: engine.ActionUpdate},
 	"corpit_transition_phase": {Resource: engine.ResourceRoom, Action: engine.ActionUpdate},
 

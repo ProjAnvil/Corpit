@@ -363,6 +363,13 @@ func (m *OrgManager) ListAgents(ctx context.Context) ([]*repository.Agent, error
 	return m.agentRepo.ListByCorpID(ctx, m.corpID)
 }
 
+// ListAgentsByDept returns only the agents assigned to one department. Roster
+// tools use this instead of ListAgents so a large corp never ships its whole
+// headcount into a model context in one call.
+func (m *OrgManager) ListAgentsByDept(ctx context.Context, deptID string) ([]*repository.Agent, error) {
+	return m.agentRepo.FindByDepartment(ctx, deptID)
+}
+
 // UpdateAgent persists an agent record.
 func (m *OrgManager) UpdateAgent(ctx context.Context, a *repository.Agent) error {
 	return m.agentRepo.Update(ctx, a)

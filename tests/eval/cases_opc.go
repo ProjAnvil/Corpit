@@ -382,7 +382,7 @@ func BuildOPCCases(cfg *EvalConfig, script *ScriptSource) []EvalCase {
 			},
 			When: func(ctx context.Context, env *EvalEnv, roomID string, runIdx int) (string, error) {
 				title := taggedName("接口联调", runIdx)
-				msg := fmt.Sprintf("@Alice 你是这个任务的负责人。请把任务「%s」分配给 Bob（可以用 corpit_list_colleagues 查他的 Agent ID）。", title)
+				msg := fmt.Sprintf("@Alice 你是这个任务的负责人。请把任务「%s」分配给 Bob（先用 corpit_list_departments 查部门，再用 corpit_list_colleagues 传 department_type 查他的 Agent ID）。", title)
 				return msg, sendTrigger(ctx, env, roomID, msg)
 			},
 			Then: func(runIdx int) []Metric {

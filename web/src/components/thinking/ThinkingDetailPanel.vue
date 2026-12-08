@@ -43,6 +43,11 @@ const emit = defineEmits<{ close: [] }>()
         <div class="rounded-md bg-base-200 p-3"><div class="text-base-content/40">composite</div><div class="font-semibold mt-1">{{ record.composite_score.toFixed(2) }}</div></div>
       </div>
 
+      <section v-if="record.thinking_text" class="rounded-md bg-base-200 p-3">
+        <h3 class="text-xs font-semibold text-base-content/50 mb-2">模型思考</h3>
+        <p class="text-sm whitespace-pre-wrap">{{ record.thinking_text }}</p>
+      </section>
+
       <section class="rounded-md bg-base-200 p-3">
         <h3 class="text-xs font-semibold text-base-content/50 mb-2">推理</h3>
         <p class="text-sm whitespace-pre-wrap">{{ record.reasoning || '无推理文本' }}</p>

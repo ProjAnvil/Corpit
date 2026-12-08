@@ -656,6 +656,8 @@ export interface DecisionRecord {
   monologue_action: FinalAction
   final_action: FinalAction
   reasoning: string
+  /** Free-form reasoning produced by the explicit decide stage. */
+  thinking_text: string
   created_at: string
   /** Decision-engine audit (DSN_44). Empty engine = legacy decide paths. */
   engine?: string

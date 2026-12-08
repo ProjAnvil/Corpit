@@ -608,6 +608,7 @@ func (s *AutoChatScheduler) evaluateAgent(ctx context.Context, agentID string, m
 				"backend", "langchain")
 			record.MonologueAction = decideActionString(dec)
 			record.Reasoning = dec.Reason
+			record.ThinkingText = dec.Thinking
 			if dec.Reply {
 				s.handleReplyNow(ctx, rt, agentID, msg, record, result.CompositeScore)
 			} else {
@@ -821,6 +822,7 @@ func (s *AutoChatScheduler) handleReplyNow(ctx context.Context, rt *agent.Runtim
 func (s *AutoChatScheduler) buildReplyDecideContext(ctx context.Context, rt *agent.Runtime, msg *repository.Message, graphScore float64) *provider.DecideContext {
 	dc := buildReplyDecideContext(ctx, s.chatMgr, s.registry, s.roomID, rt, 10)
 	dc.TriggerMessage = msg.Content
+	dc.TriggerMessageID = msg.ID
 	dc.SenderName, dc.SenderRole = s.getSenderInfo(ctx, msg.SenderID)
 	dc.GraphScore = graphScore
 	if s.topicTracker != nil {

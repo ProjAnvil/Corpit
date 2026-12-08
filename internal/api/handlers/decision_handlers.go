@@ -24,6 +24,7 @@ type decisionRecordDTO struct {
 	MonologueAction string  `json:"monologue_action"`
 	FinalAction     string  `json:"final_action"`
 	Reasoning       string  `json:"reasoning"`
+	ThinkingText    string  `json:"thinking_text"`
 	CreatedAt       string  `json:"created_at"`
 
 	// Decision-engine audit (DSN_44 §4.6). Empty engine = legacy paths.
@@ -174,8 +175,8 @@ func toDecisionRecordDTO(rec *repository.DecisionRecord) decisionRecordDTO {
 		TopicScore: rec.TopicScore, CompositeScore: rec.CompositeScore,
 		Decision: rec.Decision, MonologueAction: rec.MonologueAction,
 		FinalAction: rec.FinalAction, Reasoning: rec.Reasoning,
-		CreatedAt: fmtTime(rec.CreatedAt),
-		Engine:    rec.Engine, EngineProbability: rec.EngineProbability,
+		ThinkingText: rec.ThinkingText, CreatedAt: fmtTime(rec.CreatedAt),
+		Engine: rec.Engine, EngineProbability: rec.EngineProbability,
 		EngineMode: rec.EngineMode, EngineLatencyMs: rec.EngineLatencyMs,
 	}
 }

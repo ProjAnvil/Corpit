@@ -1661,6 +1661,9 @@ func (e *Engine) StartEventDrivenConversation(ctx context.Context, roomID string
 	// Room-scoped approval hook: supervised-mode approvals raised during a
 	// turn carry this room's ID on the pending approval + SSE event.
 	sched.SetToolApprovalManager(e.ToolApproval)
+	// Decision store: the group-chat decide stage persists its verdict here
+	// so the thinking page has history, not only a live pulse.
+	sched.SetDecisionRepo(e.decisionRecordRepo)
 	if e.schedulerLogger != nil {
 		sched.WithCorpLogger(e.schedulerLogger)
 	}

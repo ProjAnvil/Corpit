@@ -369,6 +369,7 @@ func TestDecisionEndpoints(t *testing.T) {
 		EventID: msg.ID, AgentID: ag.ID, RoomID: room.ID,
 		GraphScore: 0.7, SemanticScore: 0.6, TopicScore: 0.8, CompositeScore: 0.72,
 		Decision: "CONSIDER", MonologueAction: "REPLY", FinalAction: "REPLY", Reasoning: "Relevant to architecture.",
+		ThinkingText: "The API contract is my responsibility, so I should answer.",
 	}
 	require.NoError(t, env.eng.DecisionRecordRepo().Create(ctx, record))
 
@@ -378,6 +379,7 @@ func TestDecisionEndpoints(t *testing.T) {
 	items := body["items"].([]any)
 	require.Len(t, items, 1)
 	assert.Equal(t, "CONSIDER", items[0].(map[string]any)["decision"])
+	assert.Equal(t, record.ThinkingText, items[0].(map[string]any)["thinking_text"])
 	stats := body["stats"].(map[string]any)
 	assert.Equal(t, float64(1), stats["total"])
 	assert.Equal(t, float64(1), stats["consider"])
@@ -386,6 +388,7 @@ func TestDecisionEndpoints(t *testing.T) {
 	assert.Equal(t, http.StatusOK, detailResp.StatusCode)
 	detail := readBody(t, detailResp)
 	assert.Equal(t, record.ID, detail["id"])
+	assert.Equal(t, record.ThinkingText, detail["thinking_text"])
 	trigger := detail["trigger_message"].(map[string]any)
 	assert.Equal(t, "Should we expose this API?", trigger["content"])
 }

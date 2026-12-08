@@ -75,6 +75,13 @@ type EventDrivenScheduler struct {
 	// so supervised-mode approvals carry this room's ID. nil keeps the
 	// room-less boot-time provider callback.
 	toolApproval *ToolApprovalManager
+
+	// decisionRepo persists the explicit decide-stage verdict. Without it the
+	// group-chat "should I reply" thinking stayed a transient event and the
+	// thinking page received no records. Wired by
+	// Engine.StartEventDrivenConversation; nil keeps persistence disabled
+	// for test schedulers that do not need a database.
+	decisionRepo *repository.DecisionRecordRepo
 }
 
 // SetMemoryManager wires the episodic-write hook (see memMgr).
@@ -87,6 +94,14 @@ func (s *EventDrivenScheduler) SetMemoryManager(m *memory.Manager) {
 // caller; nil (or never called) keeps the room-less boot-time callback.
 func (s *EventDrivenScheduler) SetToolApprovalManager(m *ToolApprovalManager) {
 	s.toolApproval = m
+}
+
+// SetDecisionRepo wires the decision-record store used to persist the
+// explicit decide-stage verdict. Engine.StartEventDrivenConversation is the
+// only production caller. A nil repo disables persistence but still publishes
+// the agent.participation event, so the live feed works in tests.
+func (s *EventDrivenScheduler) SetDecisionRepo(repo *repository.DecisionRecordRepo) {
+	s.decisionRepo = repo
 }
 
 // EventDrivenConfig holds configuration for the event-driven scheduler.
@@ -606,16 +621,23 @@ func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID
 	// open (proceed to the answer, preserving pre-split behavior).
 	isDirect := s.chatMgr.IsDirectRoom(ctx, s.roomID)
 	if !isDirect {
-		dec, ok, decErr := rt.DecideReply(ctx, buildReplyDecideContext(ctx, s.chatMgr, s.registry, s.roomID, rt, s.contextLimit))
-		if ok && dec != nil {
-			publishAgentDecided(s.eventBus, "", s.roomID, AgentDecision{
-				AgentID:   agentID,
-				AgentName: rt.Profile.Name,
-				Reply:     dec.Reply,
-				Reason:    dec.Reason,
-				Thinking:  dec.Thinking,
-				Source:    "event_scheduler",
-			})
+		decideCtx := buildReplyDecideContext(ctx, s.chatMgr, s.registry, s.roomID, rt, s.contextLimit)
+		dec, ok, decErr := rt.DecideReply(ctx, decideCtx)
+		if ok {
+			if dec != nil {
+				publishAgentDecided(s.eventBus, "", s.roomID, AgentDecision{
+					AgentID:   agentID,
+					AgentName: rt.Profile.Name,
+					Reply:     dec.Reply,
+					Reason:    dec.Reason,
+					Thinking:  dec.Thinking,
+					Source:    "event_scheduler",
+				})
+			}
+			// Record the verdict whether the agent replies or stays silent.
+			// This is the data the thinking page reads; without it the
+			// decide-stage reasoning was only a transient agent.decided event.
+			s.persistDecideRecord(ctx, agentID, decideCtx, dec, decErr)
 		}
 		switch {
 		case !ok:
@@ -773,6 +795,60 @@ func (s *EventDrivenScheduler) invokeAgentWithMsgID(ctx context.Context, agentID
 	s.mu.Unlock()
 
 	return nil
+}
+
+// persistDecideRecord writes the explicit decide-stage verdict to the
+// decision store and publishes it as agent.participation, the event the
+// thinking page prepends to its feed. The group-chat decide stage used to
+// emit only the transient agent.decided event, so no reasoning reached the
+// page. Persisting at the verdict (not after the answer) means a SILENCE —
+// which returns before any answer call — is recorded too.
+//
+// A nil decision repo disables the write but still publishes the event, so a
+// scheduler built without a database keeps its live behaviour.
+func (s *EventDrivenScheduler) persistDecideRecord(
+	ctx context.Context,
+	agentID string,
+	dc *provider.DecideContext,
+	dec *provider.ReplyDecision,
+	decErr error,
+) {
+	rec := &repository.DecisionRecord{
+		EventID:    dc.TriggerMessageID,
+		AgentID:    agentID,
+		RoomID:     s.roomID,
+		Decision:   "CONSIDER",
+		Reason:     "explicit decide stage",
+		SelectedBy: "event_scheduler",
+	}
+
+	switch {
+	case decErr != nil:
+		rec.MonologueAction = "REPLY"
+		rec.FinalAction = "REPLY"
+		rec.Reasoning = fmt.Sprintf("decide stage failed, proceeding to answer: %v", decErr)
+	case dec != nil:
+		rec.MonologueAction = decideActionString(dec)
+		rec.FinalAction = decideActionString(dec)
+		rec.Reasoning = dec.Reason
+		rec.ThinkingText = dec.Thinking
+	default:
+		rec.MonologueAction = "REPLY"
+		rec.FinalAction = "REPLY"
+		rec.Reasoning = "decide stage returned no verdict, proceeding to answer"
+	}
+
+	if s.decisionRepo != nil {
+		if err := s.decisionRepo.Create(ctx, rec); err != nil {
+			s.logger.Warn("failed to persist decide record", "error", err)
+		}
+	}
+	s.eventBus.Publish(Event{
+		Type:    EventParticipation,
+		RoomID:  s.roomID,
+		AgentID: agentID,
+		Data:    rec,
+	})
 }
 
 // publishStreamEnd emits a stream.end event carrying the final assembled

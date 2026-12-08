@@ -44,6 +44,7 @@ var migrations = []Migration{
 	{Version: 28, SQL: ddlCorpV23},                   // P1b: step results + task archiving
 	{Version: 29, SQL: ddlGlobalV8},                  // role_templates.capabilities (capability-based grants)
 	{Version: 30, SQL: ddlCorpV24},                   // chatrooms.admin_agent_id (room admin approval)
+	{Version: 31, SQL: ddlCorpV25},                   // decision_records.thinking_text (decide-stage reasoning)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -83,6 +84,7 @@ var corpMigrations = []Migration{
 	{Version: 23, SQL: ddlCorpV22},                   // task_steps: assignee's published plan
 	{Version: 24, SQL: ddlCorpV23},                   // P1b: step results + task archiving
 	{Version: 25, SQL: ddlCorpV24},                   // chatrooms.admin_agent_id (room admin approval)
+	{Version: 26, SQL: ddlCorpV25},                   // decision_records.thinking_text (decide-stage reasoning)
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -1047,6 +1049,21 @@ ALTER TABLE tasks ADD COLUMN archived_at DATETIME;
 // Registered as corp V25 and full-schema V30.
 const ddlCorpV24 = `
 ALTER TABLE chatrooms ADD COLUMN admin_agent_id TEXT NOT NULL DEFAULT '';
+`
+
+// ddlCorpV25 stores the free-form reasoning the model produced in the
+// explicit decide stage (provider.ReplyDecision.Thinking). The thinking page
+// reads it as the agent's thought process; old rows keep an empty string.
+//
+// The second statement adds an index for the created_at DESC, id DESC order
+// the decision list uses. Without it the list sorts the whole table on every
+// page load.
+//
+// decision_records lives in the corp database, so this belongs to the corp
+// chain (V26) and the full-schema chain (V31) — never to the global chain.
+const ddlCorpV25 = `
+ALTER TABLE decision_records ADD COLUMN thinking_text TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_decision_records_created ON decision_records(created_at DESC, id DESC);
 `
 
 // ddlGlobalV8 adds the capability grant set to role templates.

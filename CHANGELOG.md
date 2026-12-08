@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agent-created rooms are self-administered: `corpit_create_room` sets `admin_agent_id` to the creator. The human remains the default admin for human-created rooms and DMs.
 - `corpit_invite_agent` accepts `department_type` (whole department) or `agent_ids` (explicit batch) alongside the single-target form. One call produces one decision and one ask card, not one per agent. Targets are capped at `maxInviteBatch` (50); offline agents are skipped; existing members are reported as `already_member`.
 - DM-to-group pivot: inviting anyone from a direct-message room opens a new group room with the requester as admin, joins the requester, and invites there. A 1-on-1 DM is never converted in place. The new `room_id` is returned and seeded as the last created room. A group the agent just opened is reused, so an invite without an explicit `room_id` cannot create a duplicate room.
+- `decision_records.thinking_text` (corp V26 / full V31) stores the free-form reasoning the model emitted in the explicit decide stage, plus an index on `(created_at DESC, id DESC)` for the thinking feed.
+- Decide-stage verdicts are now persisted by `EventDrivenScheduler`. Every group-room decide — REPLY or SILENCE — writes a `DecisionRecord` (with `thinking_text`, the verdict reason, the trigger message ID and the scheduler source) and publishes `agent.participation`, so the thinking page has history and a live feed instead of only a transient pulse.
+- The thinking page shows a dedicated "模型思考" section from `thinking_text`, both in the detail panel and as the feed-card preview.
 
 ### Changed
 - Behavioral guidelines no longer embed a tool catalogue. Tool descriptions reach the model through the tool schema; the prose copy had drifted (it still forbade "Bash", a built-in removed in DSN_45). Guidelines are behaviour only, 12 rules, localized.
@@ -42,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Guideline rule 7 (both locales) now directs agents to `corpit_list_departments` before `corpit_list_colleagues` when looking for people by function. `corpit_list_departments` is a locked default tool in `AgentsView.vue`.
 - `decideInvite` handles a batch of targets. When the requester is the room admin (the room it created), the call itself is the decision: no LLM verdict and no human ask card. A different agent admin still reasons over the whole batch and returns an `approve|reject` verdict. With no agent admin, the human gets one ask card covering all targets.
 - Guidelines rules 4 and 6 (both locales) describe the DM path: open a group first, you administer it, and batch invites by department do not need human approval. Rule 6 no longer forbids creating a room for a multi-person DM request.
+- `GET /api/v1/decisions` now sorts by `created_at DESC, id DESC` instead of `id DESC`. Cursor pagination uses a `(created_at, id)` keyset so a row whose timestamp does not line up with its ULID cannot be skipped. `DecisionRecordRepo.Create` backfills `CreatedAt` on the struct, so the SSE payload carries the server timestamp rather than a zero value.
+- `normalizeEventData` converts `agent.participation` payloads (`*repository.DecisionRecord`) into `decisionRecordDTO`. SSE and REST now emit the same snake_case shape; the frontend also reads `thinking_text` and the decision-engine audit fields for live records.
+- `OrchestrationScheduler` publishes `agent.participation` after writing a decision record, so orchestration-mode rooms also update the thinking feed without a reload.
+- The thinking store sorts records by `created_at` descending (ULID tiebreaker) after every fetch and every SSE insert, so the feed stays reverse-chronological.
 
 ### Removed
 - Dead Claude-CLI era surface that no production path consumed: `config.DefaultBuiltinTools`, `AgentConfig.DisabledBuiltinTools` (plus its API fields), `provider.QueryOptions.DisabledBuiltinTools`, `provider.ToolSandboxEnforcer`, `provider.QueryOptions.SandboxEnforcer`, `engine.SandboxEnforcer` (DSN_26 state machine) and its tests, `engine.Engine.EnableSandboxEnforcement` / `SandboxReadMode`, `config.SandboxConfig`, and `computeDisabledBuiltins`. The langchain engine never read any of them, so they documented a sandbox that could not run.
@@ -51,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Offline agents are no longer booted into the runtime registry, and `ChatRoomManager.SendMessage` rejects a sender whose stored status is `offline`.
 - `POST /rooms/:id/messages` verifies that a non-human sender is an active member of the target room (403 otherwise). The legacy `send_message` chat tool applies the same check before posting into an arbitrary `room_id`.
 - `agent.passed` hints no longer disappear after 3 seconds. The indicator stays visible until that same agent emits `agent.thinking`, so a skipped turn remains readable in the transcript.
+- Group-chat decide thinking was invisible on the thinking page. `EventDrivenScheduler` published `agent.decided` (eval/observability only, not in the SSE allowlist) and `EventAgentPassed`, but never wrote a `DecisionRecord` or published `EventParticipation`. The last online decision record predated the current conversations by months. Both decide branches now persist and stream the verdict, including the model's free-form `Thinking` text.
 
 ## [0.1.1] - 2026-12-07
 

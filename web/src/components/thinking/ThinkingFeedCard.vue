@@ -40,7 +40,7 @@ const engineBadge = computed(() => {
       </div>
     </div>
     <p class="text-sm text-base-content/70 mt-3 line-clamp-2">
-      {{ record.reasoning || `${record.final_action || 'SILENCE'} · graph ${record.graph_score.toFixed(2)} / semantic ${record.semantic_score.toFixed(2)} / topic ${record.topic_score.toFixed(2)}` }}
+      {{ record.thinking_text || record.reasoning || `${record.final_action || 'SILENCE'} · graph ${record.graph_score.toFixed(2)} / semantic ${record.semantic_score.toFixed(2)} / topic ${record.topic_score.toFixed(2)}` }}
     </p>
   </article>
 </template>

@@ -318,7 +318,7 @@ func TestAutoChat_Consider_LangChain_DecideSilence(t *testing.T) {
 	base := newMockProvider("this answer must never be produced")
 	prov := &decidingMockProvider{
 		mockAIProvider: base,
-		decision:       &provider.ReplyDecision{Reply: false, Reason: "topic not relevant"},
+		decision:       &provider.ReplyDecision{Reply: false, Reason: "topic not relevant", Thinking: "Nobody mentioned my domain, so I stay silent."},
 	}
 	f := setupDecideAutoChat(t, "langchain", prov)
 	ctx, participationCh := startDecideFixture(t, f, engine.EventParticipation)
@@ -333,6 +333,7 @@ func TestAutoChat_Consider_LangChain_DecideSilence(t *testing.T) {
 		assert.Equal(t, "SILENCE", record.FinalAction)
 		assert.Equal(t, "SILENCE", record.MonologueAction)
 		assert.Equal(t, "topic not relevant", record.Reasoning)
+		assert.Equal(t, "Nobody mentioned my domain, so I stay silent.", record.ThinkingText)
 	case <-time.After(5 * time.Second):
 		t.Fatal("expected EventParticipation from decide-stage SILENCE")
 	}

@@ -29,9 +29,10 @@ type DecideContext struct {
 	AgentRole string // the deciding agent's org role
 	Persona   string // the deciding agent's persona/system flavor text
 
-	TriggerMessage string // content of the message that triggered the evaluation
-	SenderName     string // display name of the trigger message's sender
-	SenderRole     string // role of the trigger message's sender (best-effort)
+	TriggerMessage   string // content of the message that triggered the evaluation
+	TriggerMessageID string // ID of the trigger message, for the decision record's event_id
+	SenderName       string // display name of the trigger message's sender
+	SenderRole       string // role of the trigger message's sender (best-effort)
 
 	// ContextMessages holds recent room messages, pre-formatted one per line
 	// (e.g. "[15:04:05] alice: hello"). The caller owns the formatting so the

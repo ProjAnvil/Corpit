@@ -49,6 +49,7 @@ func buildReplyDecideContext(ctx context.Context, chatMgr *ChatRoomManager, regi
 			continue
 		}
 		dc.TriggerMessage = m.Content
+		dc.TriggerMessageID = m.ID
 		dc.SenderName = resolveDecideSenderName(ctx, chatMgr, m.SenderID)
 		// Sender role is best-effort: known for registered agents, empty for
 		// humans/observers.

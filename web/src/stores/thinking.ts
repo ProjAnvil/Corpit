@@ -50,7 +50,7 @@ export const useThinkingStore = defineStore('thinking', () => {
     try {
       const params = requestParams(reset ? '' : nextCursor.value)
       const res: DecisionListResponse = await listDecisions(params)
-      records.value = reset ? res.items : [...records.value, ...res.items]
+      records.value = sortRecords(reset ? res.items : [...records.value, ...res.items])
       nextCursor.value = res.next_cursor ?? ''
       hasMore.value = res.has_more
       if (res.stats) stats.value = res.stats
@@ -161,7 +161,7 @@ export const useThinkingStore = defineStore('thinking', () => {
       liveThinking.value = current
       if (!matchesFilters(record)) return
       if (!records.value.some((item) => item.id === record.id)) {
-        records.value = [record, ...records.value]
+        records.value = sortRecords([record, ...records.value])
       }
       if (selectedRecord.value?.id === record.id) {
         selectedRecord.value = { ...record }
@@ -258,8 +258,24 @@ function normalizeDecisionRecord(raw: Record<string, unknown>): DecisionRecord {
     monologue_action: valueAsString(raw.monologue_action ?? raw.MonologueAction) as DecisionRecord['monologue_action'],
     final_action: valueAsString(raw.final_action ?? raw.FinalAction) as DecisionRecord['final_action'],
     reasoning: valueAsString(raw.reasoning ?? raw.Reasoning),
+    thinking_text: valueAsString(raw.thinking_text ?? raw.ThinkingText ?? raw.Thinking ?? raw.thinking),
     created_at: normalizeDate(raw.created_at ?? raw.CreatedAt),
+    engine: valueAsString(raw.engine ?? raw.Engine),
+    engine_probability: valueAsNumber(raw.engine_probability ?? raw.EngineProbability),
+    engine_mode: valueAsString(raw.engine_mode ?? raw.EngineMode) as DecisionRecord['engine_mode'],
+    engine_latency_ms: valueAsNumber(raw.engine_latency_ms ?? raw.EngineLatencyMs),
   }
+}
+
+// The thinking feed is reverse-chronological. The API already returns
+// created_at DESC, but SSE records arrive out of band and cursor pages append
+// older rows, so sort again after every mutation. id breaks timestamp ties.
+function sortRecords(items: DecisionRecord[]): DecisionRecord[] {
+  return [...items].sort((a, b) => {
+    const byTime = b.created_at.localeCompare(a.created_at)
+    if (byTime !== 0) return byTime
+    return b.id.localeCompare(a.id)
+  })
 }
 
 function toRFC3339(value: string): string | undefined {

@@ -174,6 +174,12 @@ func normalizeEventData(evt engine.Event) any {
 		return toRoomDTO(d)
 	case *repository.Task:
 		return toTaskDTO(d, "")
+	case *repository.DecisionRecord:
+		// agent.participation carries a raw repository struct. Without this
+		// case the SSE client received Go field names (ID, ThinkingText, ...)
+		// while the REST endpoint returned snake_case. Normalize to the same
+		// DTO so both the live feed and the history read the same shape.
+		return toDecisionRecordDTO(d)
 	default:
 		return evt.Data
 	}

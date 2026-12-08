@@ -673,14 +673,11 @@ func (s *OrchestrationScheduler) modeSpecificInstruction() string {
 // turn is the 0-indexed number of the turn whose decision is being recorded
 // (i.e. the pre-increment value), matching the historical bare-read behavior.
 func (s *OrchestrationScheduler) recordCentralDecision(agentID, selectedBy, reason, reply string, turnCount int) {
-	if s.decisionRepo == nil {
-		return
-	}
 	finalAction := "REPLY"
 	if reply == "" || IsPassResponse(reply) {
 		finalAction = "SILENCE"
 	}
-	_ = s.decisionRepo.Create(context.Background(), &repository.DecisionRecord{
+	s.persistDecisionRecord(&repository.DecisionRecord{
 		EventID:     fmt.Sprintf("orch-%s-%d", s.roomID, turnCount),
 		AgentID:     agentID,
 		RoomID:      s.roomID,
@@ -689,6 +686,22 @@ func (s *OrchestrationScheduler) recordCentralDecision(agentID, selectedBy, reas
 		Reasoning:   reason,
 		Reason:      reason,
 		SelectedBy:  selectedBy,
+	})
+}
+
+// persistDecisionRecord stores a decision and publishes it as
+// agent.participation, the event the thinking page prepends. The orchestration
+// schedulers used to write only to the database, so the live feed stayed empty
+// until the page was reloaded.
+func (s *OrchestrationScheduler) persistDecisionRecord(rec *repository.DecisionRecord) {
+	if s.decisionRepo != nil {
+		_ = s.decisionRepo.Create(context.Background(), rec)
+	}
+	s.eventBus.Publish(Event{
+		Type:    EventParticipation,
+		RoomID:  s.roomID,
+		AgentID: rec.AgentID,
+		Data:    rec,
 	})
 }
 
@@ -1003,10 +1016,11 @@ func (s *OrchestrationScheduler) handleOrchFailure(agentID, messageID string, er
 // by a single fanout goroutine shares a stable EventID, even if sibling
 // goroutines advance s.turnCount before this call runs.
 func (s *OrchestrationScheduler) recordFanoutDecision(sel SelectionResult, finalAction, reason string, turnID int) {
-	if s.decisionRepo == nil {
-		return
+	selectedBy := ""
+	if s.selector != nil {
+		selectedBy = s.selector.Name()
 	}
-	_ = s.decisionRepo.Create(context.Background(), &repository.DecisionRecord{
+	s.persistDecisionRecord(&repository.DecisionRecord{
 		EventID:        fmt.Sprintf("orch-fanout-%s-%d", s.roomID, turnID),
 		AgentID:        sel.AgentID,
 		RoomID:         s.roomID,
@@ -1015,7 +1029,7 @@ func (s *OrchestrationScheduler) recordFanoutDecision(sel SelectionResult, final
 		FinalAction:    finalAction,
 		Reasoning:      reason,
 		Reason:         reason,
-		SelectedBy:     s.selector.Name(),
+		SelectedBy:     selectedBy,
 	})
 }
 

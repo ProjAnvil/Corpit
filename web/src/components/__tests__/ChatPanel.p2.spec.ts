@@ -5,7 +5,7 @@
  *  R4  textarea auto-resize + emoji insertion at the caret
  *  R5  aria: role="log" + aria-live status region (never fed by stream.delta)
  *  R8  group-chat interjection notice toast
- *  R9  approval card filtering (by room when room_id exists, member fallback otherwise)
+ *  R9  pending approvals pinned above the composer (global), resolved filtered by room
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -435,30 +435,61 @@ describe('ChatPanel — approval card filtering enhancements (P2 R9)', () => {
     expect(wrapper.text()).toContain('Outsider')
   })
 
-  it('hides a pending approval from another room even if the agent is a member', async () => {
+  it('shows a pending approval raised in another room, with a room label', async () => {
     const roomsStore = useRoomsStore()
     roomsStore.pendingApprovals.set(
       'ap1',
       makeApproval({ room_id: 'r2', agent_id: 'a1', agent_name: 'Alice' }),
     )
     const wrapper = mountPanel()
-    expect(wrapper.text()).not.toContain('Alice')
-    expect(wrapper.text()).not.toContain('Outsider')
+    const pinned = wrapper.find('[data-testid="pending-approvals"]')
+    expect(pinned.exists()).toBe(true)
+    expect(pinned.text()).toContain('Alice')
+    expect(pinned.text()).toContain('r2')
+    // The allow/deny buttons must be reachable even though room_id differs.
+    expect(pinned.findAll('button')).toHaveLength(4)
   })
 
-  it('falls back to membership when the approval has no room_id', async () => {
+  it('shows every pending approval in the pinned area regardless of membership', async () => {
     const roomsStore = useRoomsStore()
     roomsStore.pendingApprovals.set(
       'ap1',
       makeApproval({ agent_id: 'a1', agent_name: 'AliceMember' }),
     )
     const wrapper = mountPanel()
-    expect(wrapper.text()).toContain('AliceMember')
+    const pinned = wrapper.find('[data-testid="pending-approvals"]')
+    expect(pinned.text()).toContain('AliceMember')
 
     roomsStore.pendingApprovals.clear()
     roomsStore.pendingApprovals.set('ap2', makeApproval({ agent_id: 'a-out', agent_name: 'StrangerNoRoom' }))
     await nextTick()
-    expect(wrapper.text()).not.toContain('StrangerNoRoom')
+    expect(wrapper.find('[data-testid="pending-approvals"]').text()).toContain('StrangerNoRoom')
+  })
+
+  it('renders an invite ask card with four decision buttons and resolves on click', async () => {
+    const roomsStore = useRoomsStore()
+    vi.mocked(api.resolveToolApproval).mockResolvedValue({ ok: true })
+    roomsStore.pendingApprovals.set('ap-invite', makeApproval({
+      id: 'ap-invite',
+      tool_name: 'corpit_invite_agent',
+      room_id: 'r2',
+      input: {
+        requested_by: 'Alice',
+        target: 'Bob Wu',
+        target_role: 'Architect',
+        room_name: 'Engineering',
+        reason: 'need a reviewer',
+      },
+    }))
+    const wrapper = mountPanel()
+    const pinned = wrapper.find('[data-testid="pending-approvals"]')
+    expect(pinned.exists()).toBe(true)
+    const buttons = pinned.findAll('button')
+    expect(buttons).toHaveLength(4)
+    await buttons[0]!.trigger('click')
+    await flushPromises()
+    expect(api.resolveToolApproval).toHaveBeenCalledWith('ap-invite', 'allow')
+    expect(roomsStore.pendingApprovals.has('ap-invite')).toBe(false)
   })
 
   it('applies the same room-first rule to resolved approvals', async () => {

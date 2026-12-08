@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `decision_records.thinking_text` (corp V26 / full V31) stores the free-form reasoning the model emitted in the explicit decide stage, plus an index on `(created_at DESC, id DESC)` for the thinking feed.
 - Decide-stage verdicts are now persisted by `EventDrivenScheduler`. Every group-room decide — REPLY or SILENCE — writes a `DecisionRecord` (with `thinking_text`, the verdict reason, the trigger message ID and the scheduler source) and publishes `agent.participation`, so the thinking page has history and a live feed instead of only a transient pulse.
 - The thinking page shows a dedicated "模型思考" section from `thinking_text`, both in the detail panel and as the feed-card preview.
+- Pending tool approvals are pinned above the chat composer. `ChatPanel.vue` renders every pending request in a fixed, scroll-bounded panel with the four allow/deny buttons and the originating room label. Resolved approvals stay in the message stream as feedback.
 
 ### Changed
 - Behavioral guidelines no longer embed a tool catalogue. Tool descriptions reach the model through the tool schema; the prose copy had drifted (it still forbade "Bash", a built-in removed in DSN_45). Guidelines are behaviour only, 12 rules, localized.
@@ -49,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `normalizeEventData` converts `agent.participation` payloads (`*repository.DecisionRecord`) into `decisionRecordDTO`. SSE and REST now emit the same snake_case shape; the frontend also reads `thinking_text` and the decision-engine audit fields for live records.
 - `OrchestrationScheduler` publishes `agent.participation` after writing a decision record, so orchestration-mode rooms also update the thinking feed without a reload.
 - The thinking store sorts records by `created_at` descending (ULID tiebreaker) after every fetch and every SSE insert, so the feed stays reverse-chronological.
+- `tool.approval_needed` now carries `agent_id` and `room_id` in its data, and `tool.approval_resolved` carries the triggering `RoomID`. `ChatPanel.vue` removes a decided card optimistically on `@resolved` instead of waiting for the SSE round-trip.
 
 ### Removed
 - Dead Claude-CLI era surface that no production path consumed: `config.DefaultBuiltinTools`, `AgentConfig.DisabledBuiltinTools` (plus its API fields), `provider.QueryOptions.DisabledBuiltinTools`, `provider.ToolSandboxEnforcer`, `provider.QueryOptions.SandboxEnforcer`, `engine.SandboxEnforcer` (DSN_26 state machine) and its tests, `engine.Engine.EnableSandboxEnforcement` / `SandboxReadMode`, `config.SandboxConfig`, and `computeDisabledBuiltins`. The langchain engine never read any of them, so they documented a sandbox that could not run.
@@ -59,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `POST /rooms/:id/messages` verifies that a non-human sender is an active member of the target room (403 otherwise). The legacy `send_message` chat tool applies the same check before posting into an arbitrary `room_id`.
 - `agent.passed` hints no longer disappear after 3 seconds. The indicator stays visible until that same agent emits `agent.thinking`, so a skipped turn remains readable in the transcript.
 - Group-chat decide thinking was invisible on the thinking page. `EventDrivenScheduler` published `agent.decided` (eval/observability only, not in the SSE allowlist) and `EventAgentPassed`, but never wrote a `DecisionRecord` or published `EventParticipation`. The last online decision record predated the current conversations by months. Both decide branches now persist and stream the verdict, including the model's free-form `Thinking` text.
+- Human invite approvals had no visible allow/deny buttons. The ask card was rendered at the bottom of the scrolling message list and filtered by `room_id`; a DM that pivots into a new group room produced an approval whose `room_id` was the new group, so the card never appeared in the room the human was watching. Pending requests are now global and pinned above the composer. A timed-out approval also publishes `tool.approval_resolved` with `timed_out: true`, so the card is removed instead of staying as a zombie whose buttons return 404.
 
 ## [0.1.1] - 2026-12-07
 

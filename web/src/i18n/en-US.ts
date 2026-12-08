@@ -252,6 +252,8 @@ export default {
     inviteTarget: 'Target',
     inviteRoom: 'Room',
     inviteReason: 'Reason',
+    pendingApprovalsTitle: 'Requests awaiting your decision',
+    approvalFromRoom: 'From room',
     // TrustedZone / SessionRule visualization (DSN_26 §10.2)
     trustedZonesTitle: 'Authorized boundary directories (L3)',
     trustedZonesDesc: 'Persistent boundary directories the Agent is authorized to operate in; survives restarts',

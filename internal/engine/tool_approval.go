@@ -179,11 +179,13 @@ func (m *ToolApprovalManager) RequestApprovalBoundary(roomID, agentID, agentName
 		AgentID: agentID,
 		Data: map[string]any{
 			"approval_id":  approval.ID,
+			"agent_id":     agentID,
 			"agent_name":   agentName,
 			"tool_name":    toolName,
 			"input":        approval.Input,
 			"boundary_key": boundaryKey,
 			"created_at":   approval.CreatedAt.Format(time.RFC3339),
+			"room_id":      roomID,
 		},
 	})
 
@@ -201,6 +203,21 @@ func (m *ToolApprovalManager) RequestApprovalBoundary(roomID, agentID, agentName
 		m.removePending(approval.ID)
 		m.logger.Warn("approval timed out",
 			"approval_id", approval.ID, "agent", agentID, "tool", toolName)
+		// A timed-out approval must also leave the client. Without a resolved
+		// event the ask card stays pending forever and its buttons return 404
+		// when clicked, because the backend no longer holds the ID.
+		m.eventBus.Publish(Event{
+			Type:    EventToolApprovalResolved,
+			RoomID:  roomID,
+			AgentID: agentID,
+			Data: map[string]any{
+				"approval_id": approval.ID,
+				"tool_name":   toolName,
+				"decision":    string(DecisionDeny),
+				"message":     "approval timed out",
+				"timed_out":   true,
+			},
+		})
 		return ApprovalResponse{
 			Decision: DecisionDeny,
 			Message:  "approval timed out",
@@ -238,6 +255,7 @@ func (m *ToolApprovalManager) Resolve(approvalID string, resp ApprovalResponse) 
 	// Publish resolved event.
 	m.eventBus.Publish(Event{
 		Type:    EventToolApprovalResolved,
+		RoomID:  approval.RoomID,
 		AgentID: approval.AgentID,
 		Data: map[string]any{
 			"approval_id": approvalID,

@@ -253,6 +253,8 @@ export default {
     inviteTarget: '目标成员',
     inviteRoom: '房间',
     inviteReason: '理由',
+    pendingApprovalsTitle: '待你确认的请求',
+    approvalFromRoom: '来自房间',
     // TrustedZone / SessionRule visualization (DSN_26 §10.2)
     trustedZonesTitle: '授权边界目录 (L3)',
     trustedZonesDesc: 'Agent 已获授权的持久化边界目录，跨 session 生效',

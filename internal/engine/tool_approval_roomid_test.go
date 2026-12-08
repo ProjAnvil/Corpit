@@ -15,6 +15,65 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// A timed-out approval must publish tool.approval_resolved. Without it the
+// ask card stays pending in the browser and its buttons return 404, because
+// the manager no longer holds the ID.
+func TestRequestApprovalBoundary_TimeoutPublishesResolved(t *testing.T) {
+	m, eb := newTestApprovalManager(t)
+	m.SetTimeout(100 * time.Millisecond)
+
+	resolved := make(chan engine.Event, 2)
+	eb.Subscribe(engine.EventToolApprovalResolved, func(e engine.Event) { resolved <- e })
+
+	resp := m.RequestApprovalBoundary("room-9", "agent-1", "Alice", "corpit_invite_agent", "", nil)
+	assert.Equal(t, engine.DecisionDeny, resp.Decision)
+	assert.Empty(t, m.ListPending(), "timed out approval should be cleaned up")
+
+	select {
+	case evt := <-resolved:
+		assert.Equal(t, "room-9", evt.RoomID)
+		data, ok := evt.Data.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "deny", data["decision"])
+		assert.Equal(t, true, data["timed_out"])
+		assert.NotEmpty(t, data["approval_id"])
+	case <-time.After(time.Second):
+		t.Fatal("timeout must publish tool.approval_resolved so the ask card leaves the client")
+	}
+}
+
+// The needed event must expose agent_id and room_id in its data as well as on
+// the envelope, so a reconnected client can render the card without guessing.
+func TestRequestApprovalBoundary_NeededEventCarriesAgentAndRoom(t *testing.T) {
+	m, eb := newTestApprovalManager(t)
+	m.SetTimeout(2 * time.Second)
+
+	needed := make(chan engine.Event, 2)
+	eb.Subscribe(engine.EventToolApprovalNeeded, func(e engine.Event) { needed <- e })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.RequestApprovalBoundary("room-5", "agent-7", "Bob", "corpit_invite_agent", "", map[string]any{"reason": "review"})
+	}()
+
+	select {
+	case evt := <-needed:
+		data, ok := evt.Data.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "agent-7", data["agent_id"])
+		assert.Equal(t, "room-5", data["room_id"])
+		assert.Equal(t, "corpit_invite_agent", data["tool_name"])
+	case <-time.After(time.Second):
+		t.Fatal("expected tool.approval_needed event")
+	}
+
+	// Resolve so the goroutine does not wait for the full timeout.
+	require.Eventually(t, func() bool { return len(m.ListPending()) == 1 }, time.Second, 10*time.Millisecond)
+	require.NoError(t, m.Resolve(m.ListPending()[0].ID, engine.ApprovalResponse{Decision: engine.DecisionAllow}))
+	<-done
+}
+
 // The tool.approval_needed event must carry RoomID, and the PendingApproval
 // surfaced by ListPending must expose the same value.
 func TestRequestApprovalBoundary_EventCarriesRoomID(t *testing.T) {

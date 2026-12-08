@@ -743,7 +743,9 @@ export const useRoomsStore = defineStore('rooms', () => {
           const decision = String(rec.decision ?? '') as ApprovalDecision
           const pending = pendingApprovals.value.get(approvalId)
           pendingApprovals.value.delete(approvalId)
-          if (pending) {
+          // A timeout is not a human decision. Drop the card without showing
+          // the "user chose deny" resolved indicator, which would be false.
+          if (pending && !rec.timed_out) {
             resolvedApprovals.value.set(approvalId, {
               decision,
               agentId: pending.agent_id,

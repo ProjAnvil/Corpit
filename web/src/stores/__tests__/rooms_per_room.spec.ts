@@ -836,6 +836,20 @@ describe('rooms store — resolvedApprovals TTL + cap (req 6)', () => {
     } as SSEEvent
   }
 
+  it('drops a timed-out approval without claiming the human denied it', () => {
+    const store = useRoomsStore()
+    store.startSSE()
+    seedPending(store, 'ap-timeout')
+
+    dispatch({
+      type: 'tool.approval_resolved',
+      data: { approval_id: 'ap-timeout', decision: 'deny', timed_out: true },
+    } as SSEEvent)
+
+    expect(store.pendingApprovals.has('ap-timeout')).toBe(false)
+    expect(store.resolvedApprovals.has('ap-timeout')).toBe(false)
+  })
+
   it('resolved approval auto-deletes after 60 seconds (TTL)', async () => {
     vi.useFakeTimers()
     try {

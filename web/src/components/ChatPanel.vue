@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, reactive, nextTick, watch, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoomsStore } from '@/stores/rooms'
 import { useCorpStore } from '@/stores/corp'
 import { useToastStore } from '@/stores/toast'
@@ -10,8 +11,10 @@ import EmojiPicker from '@/components/EmojiPicker.vue'
 import MentionDropdown from '@/components/MentionDropdown.vue'
 import { useChatScroll } from '@/composables/useChatScroll'
 import { agentColor, senderIcon } from '@/utils/agentColor'
-import { SendHorizontal, Smile, StopCircle, ArrowDown, ChevronUp } from 'lucide-vue-next'
+import { SendHorizontal, Smile, StopCircle, ArrowDown, ChevronUp, ShieldAlert } from 'lucide-vue-next'
 import type { ApprovalDecision, ToolApproval } from '@/types'
+
+const { t } = useI18n()
 
 /**
  * P2 req 2 — Jump target from search results. Passed in when ChatView handles a
@@ -146,34 +149,47 @@ const isAgentWorking = computed(() =>
   thinkingAgentList.value.length > 0 || currentRoomStreamingMessages.value.length > 0,
 )
 
-/** All approval cards to show: pending + recently resolved (for current room members) */
+/** Approval ownership for resolved feedback: room_id wins, member list is the fallback. */
+const belongsToRoom = (approval: ToolApproval): boolean => {
+  if (approval.room_id) return approval.room_id === roomId
+  return roomsStore.members.some((m) => m.agent_id === approval.agent_id)
+}
+
+/**
+ * Pending approvals are pinned above the composer, never inside the scrolling
+ * message list. A request raised from a DM can pivot into a new group room, so
+ * its room_id differs from the room the human is watching. Room-filtering here
+ * made the ask card — and its allow/deny buttons — unreachable in that case.
+ * Show every pending request globally and label the originating room instead.
+ */
+const pendingApprovalCards = computed(() =>
+  [...roomsStore.pendingApprovals.entries()]
+    .map(([id, approval]) => ({ id, approval }))
+    .sort((a, b) => (b.approval.created_at ?? '').localeCompare(a.approval.created_at ?? '')),
+)
+
+/** Recently resolved approvals stay in the message stream as brief feedback. */
 const approvalCards = computed(() => {
-  const memberIds = new Set(roomsStore.members.map((m) => m.agent_id))
-  /**
-   * P2 req 9 — Approval ownership: when the SSE envelope carries a room_id,
-   * match by room exactly (show it even if the agent is not in this room's
-   * member list); legacy events without room_id fall back to member matching.
-   */
-  const belongsToRoom = (approval: ToolApproval): boolean =>
-    approval.room_id ? approval.room_id === roomId : memberIds.has(approval.agent_id)
-  const cards: { id: string; approval: ToolApproval; resolved: ApprovalDecision | null }[] = []
-
-  // Pending approvals for agents in this room
-  for (const [id, approval] of roomsStore.pendingApprovals) {
-    if (belongsToRoom(approval)) {
-      cards.push({ id, approval, resolved: null })
-    }
-  }
-
-  // Recently resolved approvals for agents in this room
+  const cards: { id: string; approval: ToolApproval; resolved: ApprovalDecision }[] = []
   for (const [id, { decision, approval }] of roomsStore.resolvedApprovals) {
-    if (belongsToRoom(approval)) {
-      cards.push({ id, approval, resolved: decision })
-    }
+    if (belongsToRoom(approval)) cards.push({ id, approval, resolved: decision })
   }
-
   return cards
 })
+
+function approvalRoomName(id?: string): string {
+  if (!id) return ''
+  return roomsStore.rooms.find((r) => r.id === id)?.name || id.slice(0, 8)
+}
+
+/** Optimistic removal: do not wait for the resolved SSE event to hide a decided card. */
+function handleApprovalResolved(id: string, decision: ApprovalDecision) {
+  const approval = roomsStore.pendingApprovals.get(id)
+  roomsStore.pendingApprovals.delete(id)
+  if (approval) {
+    roomsStore.resolvedApprovals.set(id, { decision, agentId: approval.agent_id, approval })
+  }
+}
 
 const cancelling = ref(false)
 
@@ -563,7 +579,8 @@ async function handleStreamingRetry(agentId: string) {
           @retry="handleStreamingRetry"
         />
 
-        <!-- Tool approval requests -->
+        <!-- Resolved approval feedback only. Pending requests are pinned above
+             the composer so they are always visible and actionable. -->
         <ToolApprovalCard
           v-for="card in approvalCards"
           :key="'approval-' + card.id"
@@ -639,6 +656,35 @@ async function handleStreamingRetry(agentId: string) {
          message / stream end, never on stream.delta (avoids flooding by the
          token stream). -->
     <div class="sr-only" aria-live="polite">{{ srStatus }}</div>
+
+    <!-- Pending approval ask cards: pinned above the composer, never hidden by
+         message scrolling or by a room_id that points at another room. -->
+    <div
+      v-if="pendingApprovalCards.length"
+      data-testid="pending-approvals"
+      class="border-t border-warning/40 bg-warning/5 px-6 py-3 overflow-y-auto max-h-64 shrink-0"
+    >
+      <div class="flex items-center gap-2 mb-2 text-xs font-semibold text-warning">
+        <ShieldAlert class="w-3.5 h-3.5" />
+        <span>{{ t('permission.pendingApprovalsTitle') }}</span>
+        <span class="badge badge-sm badge-warning">{{ pendingApprovalCards.length }}</span>
+      </div>
+      <div class="flex flex-col gap-3">
+        <div v-for="card in pendingApprovalCards" :key="'pending-' + card.id">
+          <div
+            v-if="card.approval.room_id && card.approval.room_id !== roomId"
+            class="text-[11px] text-base-content/50 mb-1"
+          >
+            {{ t('permission.approvalFromRoom') }}: {{ approvalRoomName(card.approval.room_id) }}
+          </div>
+          <ToolApprovalCard
+            :approval="card.approval"
+            :resolved="null"
+            @resolved="handleApprovalResolved"
+          />
+        </div>
+      </div>
+    </div>
 
     <!-- Input area -->
     <div class="border-t border-base-300 bg-base-100 p-4 relative">

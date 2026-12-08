@@ -36,14 +36,21 @@ func (s *Server) registerChatTools() {
 		if err := s.engine.ChatRoomManager.JoinRoom(ctx, room.ID, sess.AgentID); err != nil {
 			return nil, err
 		}
+		// The agent that opens a room administers it. Invites into this room are
+		// decided by that agent, not by the human operator. Rooms created by the
+		// human through the API keep an empty admin, which means human approval.
+		if err := s.engine.ChatRoomManager.SetAdminAgent(ctx, room.ID, sess.AgentID); err != nil {
+			return nil, err
+		}
 		// Record the freshly created room so that follow-up calls (invite /
 		// send_message / get_messages) without an explicit room_id can fall
 		// back to it within lastCreatedRoomTTL.
 		s.setLastCreatedRoom(sess.AgentID, room.ID)
 		return map[string]any{
-			"room_id": room.ID,
-			"name":    name,
-			"message": fmt.Sprintf("Room '%s' created (id: %s). You have joined. To invite others or send messages here, pass room_id=%s explicitly.", name, room.ID, room.ID),
+			"room_id":        room.ID,
+			"name":           name,
+			"admin_agent_id": sess.AgentID,
+			"message":        fmt.Sprintf("Room '%s' created (id: %s). You joined and you are the room admin, so you decide invites here. To invite others or send messages, pass room_id=%s explicitly.", name, room.ID, room.ID),
 		}, nil
 	})
 
@@ -156,14 +163,16 @@ func (s *Server) registerChatTools() {
 
 	s.tools.Register(ToolSchema{
 		Name:        "corpit_invite_agent",
-		Description: "Request that another agent joins a chat room. You must give a reason. The room admin decides: an agent admin reasons about the request, otherwise the human operator gets an ask card. Provide either agent_id or agent_name (partial name is OK). If room_id is omitted, the current room context is used.",
+		Description: "Request that agents join a chat room. You must give a reason. Single target: agent_id or agent_name. Batch: department_type (everyone in one department, from corpit_list_departments) or agent_ids (array). A direct-message room is pivoted into a new group room that you administer. The room admin decides once for the whole batch: you decide in rooms you created, an agent admin reasons, or the human operator gets one ask card.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"room_id":    map[string]any{"type": "string", "description": "Room ID (defaults to your current room if omitted)"},
-				"agent_id":   map[string]any{"type": "string", "description": "Agent ID to invite (optional if agent_name is provided)"},
-				"agent_name": map[string]any{"type": "string", "description": "Agent name or partial name to invite (optional if agent_id is provided)"},
-				"reason":     map[string]any{"type": "string", "description": "Why this agent should join the room. Required."},
+				"room_id":         map[string]any{"type": "string", "description": "Room ID (defaults to your current room if omitted)"},
+				"agent_id":        map[string]any{"type": "string", "description": "Agent ID to invite (optional if another target source is provided)"},
+				"agent_name":      map[string]any{"type": "string", "description": "Agent name or partial name to invite (optional if another target source is provided)"},
+				"agent_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "List of agent IDs to invite as one batch"},
+				"department_type": map[string]any{"type": "string", "description": "Invite every agent in this department. Get the value from corpit_list_departments."},
+				"reason":          map[string]any{"type": "string", "description": "Why these agents should join the room. Required."},
 			},
 			"required": []string{"reason"},
 		},
@@ -176,63 +185,116 @@ func (s *Server) registerChatTools() {
 		if reason == "" || reason == "<nil>" {
 			return nil, fmt.Errorf("reason is required: state why this agent should join")
 		}
-		agentID, _ := args["agent_id"].(string)
-		agentName, _ := args["agent_name"].(string)
-
-		resolvedID, err := s.resolveAgentID(ctx, sess, agentID, agentName)
+		targets, deptName, err := s.resolveInviteTargets(ctx, sess, args)
 		if err != nil {
 			return nil, err
+		}
+
+		caller, err := s.engine.OrgManager.GetAgent(ctx, sess.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		room, err := s.engine.ChatRoomManager.GetRoom(ctx, roomID)
+		if err != nil {
+			return nil, err
+		}
+		// A 1-on-1 DM must not become a group. Pulling colleagues in from a DM
+		// is the act of opening a group, so the harness does that transition.
+		if room.IsDirect() {
+			room, err = s.pivotDMToGroup(ctx, sess, caller.Name, reason, deptName)
+			if err != nil {
+				return nil, err
+			}
+			roomID = room.ID
 		}
 
 		if err := s.requireMembership(ctx, roomID, sess.AgentID); err != nil {
 			return nil, err
 		}
-		if already, err := s.engine.ChatRoomManager.IsMember(ctx, roomID, resolvedID); err == nil && already {
-			return map[string]any{"status": "already_member", "agent_id": resolvedID, "room_id": roomID}, nil
+		if agent.OrgLevel(caller.Level) == agent.LevelIC && caller.DeptID != "" {
+			for _, t := range targets {
+				if t.DeptID != "" && t.DeptID != caller.DeptID {
+					return nil, fmt.Errorf("IC-level agents can only invite agents from the same department")
+				}
+			}
 		}
 
-		room, err := s.engine.ChatRoomManager.GetRoom(ctx, roomID)
-		if err != nil {
-			return nil, err
+		pending := make([]*repository.Agent, 0, len(targets))
+		already := make([]map[string]any, 0)
+		skipped := 0
+		seen := make(map[string]bool, len(targets))
+		for _, t := range targets {
+			if seen[t.ID] {
+				continue
+			}
+			seen[t.ID] = true
+			if t.Status == string(agent.StatusOffline) {
+				skipped++
+				continue
+			}
+			if ok, err := s.engine.ChatRoomManager.IsMember(ctx, roomID, t.ID); err == nil && ok {
+				already = append(already, map[string]any{"agent_id": t.ID, "name": t.Name})
+				continue
+			}
+			pending = append(pending, t)
 		}
-		caller, err := s.engine.OrgManager.GetAgent(ctx, sess.AgentID)
-		if err != nil {
-			return nil, err
-		}
-		target, err := s.engine.OrgManager.GetAgent(ctx, resolvedID)
-		if err != nil {
-			return nil, err
-		}
-		if agent.OrgLevel(caller.Level) == agent.LevelIC &&
-			caller.DeptID != "" && target.DeptID != "" && caller.DeptID != target.DeptID {
-			return nil, fmt.Errorf("IC-level agents can only invite agents from the same department")
-		}
-
-		approved, decidedBy, thinking := s.decideInvite(ctx, roomID, room.Name,
-			sess.AgentID, caller.Name, target, reason)
-		s.recordInviteDecision(ctx, roomID, caller.Name, target, reason, approved, decidedBy, thinking)
-
-		if !approved {
+		if len(pending) == 0 {
 			return map[string]any{
-				"status": "rejected", "agent_id": resolvedID, "room_id": roomID,
-				"decided_by": decidedBy, "reasoning": thinking,
+				"status": "already_member", "room_id": roomID,
+				"already": already, "skipped_offline": skipped,
 			}, nil
 		}
 
-		if err := s.engine.ChatRoomManager.InviteToRoom(ctx, roomID, resolvedID, sess.AgentID); err != nil {
-			return nil, err
+		// One decision for the whole batch, not one ask card per agent.
+		approved, decidedBy, thinking := s.decideInvite(ctx, roomID, room.Name,
+			sess.AgentID, caller.Name, pending, reason, deptName)
+		s.recordInviteDecision(ctx, roomID, caller.Name, pending, reason, approved, decidedBy, thinking)
+
+		results := make([]map[string]any, 0, len(pending)+len(already))
+		for _, a := range already {
+			results = append(results, map[string]any{
+				"agent_id": a["agent_id"], "name": a["name"], "status": "already_member",
+			})
 		}
-		if s.engine.Onboarder != nil {
-			go func() {
-				if _, err := s.engine.Onboarder.Onboard(context.Background(), roomID, resolvedID, sess.AgentID); err != nil {
-					s.logger.Warn("onboarding after invite failed", "agent", resolvedID, "room", roomID, "error", err)
-				}
-			}()
-		}
-		return map[string]any{
-			"status": "invited", "agent_id": resolvedID, "room_id": roomID,
+		out := map[string]any{
+			"room_id": roomID, "results": results,
 			"decided_by": decidedBy, "reasoning": thinking,
-		}, nil
+			"skipped_offline": skipped,
+		}
+		if len(pending) == 1 {
+			out["agent_id"] = pending[0].ID
+		}
+		if !approved {
+			for _, t := range pending {
+				results = append(results, map[string]any{
+					"agent_id": t.ID, "name": t.Name, "status": "rejected",
+				})
+			}
+			out["status"] = "rejected"
+			return out, nil
+		}
+
+		for _, t := range pending {
+			if err := s.engine.ChatRoomManager.InviteToRoom(ctx, roomID, t.ID, sess.AgentID); err != nil {
+				results = append(results, map[string]any{
+					"agent_id": t.ID, "name": t.Name, "status": "error", "error": err.Error(),
+				})
+				continue
+			}
+			results = append(results, map[string]any{
+				"agent_id": t.ID, "name": t.Name, "status": "invited",
+			})
+			if s.engine.Onboarder != nil {
+				targetID := t.ID
+				go func() {
+					if _, err := s.engine.Onboarder.Onboard(context.Background(), roomID, targetID, sess.AgentID); err != nil {
+						s.logger.Warn("onboarding after invite failed", "agent", targetID, "room", roomID, "error", err)
+					}
+				}()
+			}
+		}
+		out["status"] = "invited"
+		return out, nil
 	})
 
 	s.tools.Register(ToolSchema{
@@ -477,4 +539,125 @@ func (s *Server) resolveAgentID(ctx context.Context, sess *Session, agentID, age
 		names[i] = fmt.Sprintf("%s (ID: %s, role: %s)", m.Name, m.ID, m.Role)
 	}
 	return "", fmt.Errorf("multiple agents match %q: %s — please be more specific", agentName, strings.Join(names, "; "))
+}
+
+// maxInviteBatch bounds one invite request. A department can hold thousands of
+// agents; the model context and the room membership table must not take all of
+// them in a single call.
+const maxInviteBatch = 50
+
+// resolveInviteTargets accepts exactly one target source: a single agent,
+// an explicit ID list, or a whole department. Department resolution is
+// corp-scoped (see resolveDepartmentType), so a foreign department_type cannot
+// be used to pull another corp's agents into this room.
+func (s *Server) resolveInviteTargets(ctx context.Context, sess *Session, args map[string]any) ([]*repository.Agent, string, error) {
+	singleID, _ := args["agent_id"].(string)
+	singleName, _ := args["agent_name"].(string)
+	deptType, _ := args["department_type"].(string)
+	var ids []string
+	switch v := args["agent_ids"].(type) {
+	case []any:
+		for _, raw := range v {
+			if id, ok := raw.(string); ok && id != "" {
+				ids = append(ids, id)
+			}
+		}
+	case []string:
+		ids = v
+	}
+
+	sources := 0
+	if singleID != "" || singleName != "" {
+		sources++
+	}
+	if deptType != "" {
+		sources++
+	}
+	if len(ids) > 0 {
+		sources++
+	}
+	if sources == 0 {
+		return nil, "", fmt.Errorf("either agent_id or agent_name is required")
+	}
+	if sources > 1 {
+		return nil, "", fmt.Errorf("specify exactly one of agent_id, agent_name, agent_ids or department_type")
+	}
+
+	var targets []*repository.Agent
+	deptName := ""
+	switch {
+	case deptType != "":
+		dept, err := s.resolveDepartmentType(ctx, strings.TrimSpace(deptType))
+		if err != nil {
+			return nil, "", err
+		}
+		deptName = dept.Name
+		targets, err = s.engine.OrgManager.ListAgentsByDept(ctx, dept.ID)
+		if err != nil {
+			return nil, "", err
+		}
+	case len(ids) > 0:
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			a, err := s.engine.OrgManager.GetAgent(ctx, id)
+			if err != nil {
+				return nil, "", fmt.Errorf("agent_id %q not found", id)
+			}
+			targets = append(targets, a)
+		}
+	default:
+		id, err := s.resolveAgentID(ctx, sess, singleID, singleName)
+		if err != nil {
+			return nil, "", err
+		}
+		a, err := s.engine.OrgManager.GetAgent(ctx, id)
+		if err != nil {
+			return nil, "", err
+		}
+		targets = []*repository.Agent{a}
+	}
+	if len(targets) > maxInviteBatch {
+		return nil, "", fmt.Errorf("batch of %d agents exceeds the limit of %d; narrow the department or use agent_ids", len(targets), maxInviteBatch)
+	}
+	if len(targets) == 0 {
+		return nil, "", fmt.Errorf("no agents found to invite")
+	}
+	return targets, deptName, nil
+}
+
+// pivotDMToGroup turns "pull colleagues into a DM" into the operation it
+// actually is: open a group room, make the requester its admin, and join it.
+// The human stays the default admin everywhere else; this room is an explicit
+// delegation to the agent that opened it.
+func (s *Server) pivotDMToGroup(ctx context.Context, sess *Session, callerName, reason, deptName string) (*repository.ChatRoom, error) {
+	label := deptName
+	if label == "" {
+		label = truncateString(reason, 48)
+	}
+	name := fmt.Sprintf("%s team", label)
+	if label == "" {
+		name = fmt.Sprintf("%s's team", callerName)
+	}
+	room, err := s.engine.ChatRoomManager.CreateRoom(ctx, name,
+		fmt.Sprintf("Group opened from a direct message by %s. Reason: %s", callerName, reason),
+		sess.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.engine.ChatRoomManager.JoinRoom(ctx, room.ID, sess.AgentID); err != nil {
+		return nil, err
+	}
+	if err := s.engine.ChatRoomManager.SetAdminAgent(ctx, room.ID, sess.AgentID); err != nil {
+		return nil, err
+	}
+	// Do not switch the runtime's current room here. Schedulers set it to the
+	// room they are dispatching, and overriding it mid-turn would move the
+	// agent's DM reply into the new group. Callers must pass the returned
+	// room_id explicitly; setLastCreatedRoom covers the no-context fallback.
+	s.setLastCreatedRoom(sess.AgentID, room.ID)
+	return room, nil
 }

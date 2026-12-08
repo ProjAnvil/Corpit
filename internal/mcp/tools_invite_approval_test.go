@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ProjAnvil/Corpit/internal/engine"
@@ -103,6 +105,155 @@ func TestRoomAdminAssignment(t *testing.T) {
 	admin, err = env.eng.ChatRoomManager.AdminAgentFor(ctx, roomID)
 	require.NoError(t, err)
 	assert.Empty(t, admin)
+}
+
+func TestCorpitCreateRoom_CreatorBecomesAdmin(t *testing.T) {
+	env := mcNewEnv(t)
+	ctx := context.Background()
+
+	res, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_create_room",
+		map[string]any{"name": "self-admin-room", "purpose": "work"})
+	require.NoError(t, err)
+	roomID := res["room_id"].(string)
+	assert.Equal(t, env.agents["CEO"].ID, res["admin_agent_id"])
+
+	admin, err := env.eng.ChatRoomManager.AdminAgentFor(ctx, roomID)
+	require.NoError(t, err)
+	assert.Equal(t, env.agents["CEO"].ID, admin)
+}
+
+func TestCorpitInviteAgent_DMPivotsToGroupWithoutHumanApproval(t *testing.T) {
+	env := mcNewEnv(t)
+	ctx := context.Background()
+	dm, err := env.eng.ChatRoomManager.FindOrCreateDM(ctx, env.agents["CEO"].ID, "Alice")
+	require.NoError(t, err)
+
+	var approvals atomic.Int32
+	env.eng.EventBus.Subscribe(engine.EventToolApprovalNeeded, func(evt engine.Event) {
+		approvals.Add(1)
+	})
+
+	res, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_invite_agent",
+		map[string]any{
+			"room_id":         dm.ID,
+			"department_type": env.depts["eng"].ID,
+			"reason":          "pull every developer into one room",
+		})
+	require.NoError(t, err)
+	assert.Equal(t, "invited", res["status"])
+	assert.Equal(t, int32(0), approvals.Load(), "a self-administered group must not raise a human ask card")
+
+	groupID := res["room_id"].(string)
+	assert.NotEqual(t, dm.ID, groupID, "a DM must not be turned into a group in place")
+	group, err := env.eng.ChatRoomManager.GetRoom(ctx, groupID)
+	require.NoError(t, err)
+	assert.False(t, group.IsDirect())
+	assert.Equal(t, env.agents["CEO"].ID, group.AdminAgentID)
+
+	members, err := env.eng.ChatRoomManager.ListMembers(ctx, groupID)
+	require.NoError(t, err)
+	assert.Len(t, members, 4, "creator plus the other three engineering agents")
+}
+
+func TestCorpitInviteAgent_CreatedRoomBatchNeedsNoHumanApproval(t *testing.T) {
+	env := mcNewEnv(t)
+
+	created, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_create_room",
+		map[string]any{"name": "dev-room", "purpose": "engineering"})
+	require.NoError(t, err)
+	roomID := created["room_id"].(string)
+
+	var approvals atomic.Int32
+	env.eng.EventBus.Subscribe(engine.EventToolApprovalNeeded, func(evt engine.Event) {
+		approvals.Add(1)
+	})
+
+	res, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_invite_agent",
+		map[string]any{
+			"room_id":         roomID,
+			"department_type": env.depts["eng"].ID,
+			"reason":          "assemble the engineering team",
+		})
+	require.NoError(t, err)
+	assert.Equal(t, "invited", res["status"])
+	assert.Equal(t, int32(0), approvals.Load())
+	assert.Contains(t, res["reasoning"], "self-admin")
+}
+
+func TestCorpitInviteAgent_HumanAdminGetsOneBatchCard(t *testing.T) {
+	env := mcNewEnv(t)
+	roomID := mcSetupRoom(t, env, "human-admin-room", "CEO")
+
+	var captured map[string]any
+	var approvals atomic.Int32
+	env.eng.EventBus.Subscribe(engine.EventToolApprovalNeeded, func(evt engine.Event) {
+		approvals.Add(1)
+		data, ok := evt.Data.(map[string]any)
+		if !ok {
+			return
+		}
+		if input, ok := data["input"].(map[string]any); ok {
+			captured = input
+		}
+		id, _ := data["approval_id"].(string)
+		_ = env.eng.ToolApproval.Resolve(id, engine.ApprovalResponse{Decision: engine.DecisionAllow})
+	})
+
+	_, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_invite_agent",
+		map[string]any{
+			"room_id":         roomID,
+			"department_type": env.depts["eng"].ID,
+			"reason":          "assemble the engineering team",
+		})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), approvals.Load(), "one decision for the whole batch")
+	require.NotNil(t, captured)
+	assert.Equal(t, 3, captured["target_count"])
+	targets, ok := captured["targets"].([]map[string]any)
+	require.True(t, ok)
+	assert.Len(t, targets, 3)
+}
+
+func TestCorpitInviteAgent_BatchLimit(t *testing.T) {
+	env := mcNewEnv(t)
+	roomID := mcSetupRoom(t, env, "limit-room", "CEO")
+
+	ids := make([]string, 0, maxInviteBatch+1)
+	for i := 0; i <= maxInviteBatch; i++ {
+		ag := mcAddAgent(t, env, fmt.Sprintf("bulk%d", i), fmt.Sprintf("Bulk%d", i), "SWE", "IC", "eng")
+		ids = append(ids, ag.ID)
+	}
+	_, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_invite_agent",
+		map[string]any{"room_id": roomID, "agent_ids": ids, "reason": "too many"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds the limit")
+}
+
+func TestCorpitInviteAgent_RejectsMixedTargetSources(t *testing.T) {
+	env := mcNewEnv(t)
+	roomID := mcSetupRoom(t, env, "mixed-room", "CEO")
+	_, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_invite_agent",
+		map[string]any{
+			"room_id":         roomID,
+			"agent_id":        env.agents["IC1"].ID,
+			"department_type": env.depts["eng"].ID,
+			"reason":          "ambiguous",
+		})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "specify exactly one")
+}
+
+func TestCorpitInviteAgent_ICCannotBatchAcrossDepartments(t *testing.T) {
+	env := mcNewEnv(t)
+	roomID := mcSetupRoom(t, env, "ic-dept-room", "IC1")
+	_, err := mcCall(t, env.server, env.mcSession("IC1"), "corpit_invite_agent",
+		map[string]any{
+			"room_id":         roomID,
+			"department_type": env.depts["sales"].ID,
+			"reason":          "wrong department",
+		})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "same department")
 }
 
 func TestRosterTools_ReturnRoleLevelAndCapabilities(t *testing.T) {

@@ -32,7 +32,10 @@ const isInvite = computed(() => props.approval.tool_name === 'corpit_invite_agen
 const inviteRows = computed(() => {
   const input = props.approval.input ?? {}
   const str = (key: string) => (input[key] == null ? '' : String(input[key]))
-  const target = [str('target'), str('target_role'), str('target_level')].filter(Boolean).join(' · ')
+  const batch = Array.isArray(input.targets) ? (input.targets as Record<string, unknown>[]) : []
+  const target = batch.length > 1
+    ? `${batch.length} agents: ${batch.map((row) => String(row.name ?? row.target ?? '')).filter(Boolean).join(', ')}`
+    : [str('target'), str('target_role'), str('target_level')].filter(Boolean).join(' · ')
   return [
     { label: t('permission.inviteRequester'), value: str('requested_by') || senderName.value },
     { label: t('permission.inviteTarget'), value: target },

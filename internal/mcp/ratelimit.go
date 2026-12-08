@@ -29,6 +29,7 @@ func NewRateLimiter() *RateLimiter {
 			"room_create": {maxCalls: 10, window: time.Hour},
 			"dm":          {maxCalls: 10, window: time.Minute},
 			"memory":      {maxCalls: 20, window: time.Minute},
+			"shell":       {maxCalls: 30, window: time.Minute},
 			"default":     {maxCalls: 60, window: time.Minute},
 		},
 		state: make(map[string]map[string]*ringEntry),

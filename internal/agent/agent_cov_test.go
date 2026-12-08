@@ -69,10 +69,10 @@ func TestRuntimeStatusTransitions(t *testing.T) {
 func TestPromptBuilderMemoryAndDynamicLayers(t *testing.T) {
 	prof := Profile{ID: "a3", Name: "Bob", Role: "CTO"}
 	b := NewPromptBuilder(prof).
+		WithLocale(LocaleEN).
 		WithMemories([]MemorySnippet{
 			{Category: "preference", Importance: 0.9, Content: "prefers bullet points"},
 		}).
-		WithToolPrefix("mcp__srv__").
 		WithDynamicPersonality(&DynamicOffsets{ContextSnippet: "trust is high"})
 	prompt := b.Build()
 

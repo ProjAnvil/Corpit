@@ -711,23 +711,20 @@ func TestCcSyncRoleTemplates_NoCorp(t *testing.T) {
 }
 
 func TestCcToolsForLevel(t *testing.T) {
-	for _, lvl := range []string{"CEO", "VP", "Manager", "IC", "Unknown"} {
+	// IC is the only level that executes: it must see both exec tools, and no
+	// level may see a tool outside its grant set.
+	ic := toolsForLevel("IC")
+	assert.Contains(t, ic, "corpit_run_shell")
+	assert.Contains(t, ic, "corpit_run_python_script")
+
+	for _, lvl := range []string{"CEO", "VP", "Manager"} {
 		tools := toolsForLevel(lvl)
 		assert.NotEmpty(t, tools)
-		assert.Len(t, tools, len(defaultAgentTools)+ccExtraToolsFor(lvl))
+		assert.NotContains(t, tools, "corpit_run_shell", "%s must not hold shell execution", lvl)
+		assert.NotContains(t, tools, "corpit_run_python_script", "%s must not hold script execution", lvl)
 	}
-}
 
-// ccExtraToolsFor returns the number of level-specific extras for toolsForLevel.
-func ccExtraToolsFor(level string) int {
-	switch level {
-	case "CEO", "VP":
-		return 6
-	case "Manager":
-		return 4
-	case "IC":
-		return 1
-	default:
-		return 0
-	}
+	// An unknown level grants nothing: the capability table is fail-closed, so
+	// a level typo cannot inherit the previous level's powers.
+	assert.Empty(t, toolsForLevel("Unknown"))
 }

@@ -37,9 +37,9 @@ func TestMcCheckToolPermission(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var err error
 			if tt.permMgr == nil {
-				err = checkToolPermission(ctx, nil, tt.agentID, tt.tool)
+				err = checkToolPermission(ctx, nil, tt.agentID, tt.tool, nil)
 			} else {
-				err = checkToolPermission(ctx, pm, tt.agentID, tt.tool)
+				err = checkToolPermission(ctx, pm, tt.agentID, tt.tool, nil)
 			}
 			if tt.wantErr == "" {
 				assert.NoError(t, err)

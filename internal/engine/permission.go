@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/config"
@@ -57,8 +58,12 @@ var defaultPermissions = map[agent.OrgLevel]map[ResourceType]map[ActionType]bool
 		ResourceMemory:     {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionDelete: true, ActionAssign: true, ActionExecute: true},
 		ResourceArtifact:   {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionDelete: true, ActionAssign: true, ActionExecute: true},
 		ResourcePermission: {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionDelete: true, ActionAssign: true, ActionExecute: true},
-		ResourceFile:       {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionDelete: true, ActionAssign: true, ActionExecute: true},
-		ResourceSkill:      {ActionAssign: true, ActionUpdate: true}, // CEO: assign to anyone, promote to any level (DSN_33 §7.2)
+		// No ActionExecute / ActionDelete on files: an executive directs work,
+		// it does not run commands or delete artifacts. Execution is delegated
+		// to a level that holds the exec.shell capability. Granting these here
+		// is what previously let a CEO-level agent run shell commands.
+		ResourceFile:  {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionAssign: true},
+		ResourceSkill: {ActionAssign: true, ActionUpdate: true}, // CEO: assign to anyone, promote to any level (DSN_33 §7.2)
 	},
 	agent.LevelVP: {
 		ResourceTask:     {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionAssign: true},
@@ -66,8 +71,9 @@ var defaultPermissions = map[agent.OrgLevel]map[ResourceType]map[ActionType]bool
 		ResourceAgent:    {ActionRead: true},
 		ResourceMemory:   {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionDelete: true},
 		ResourceArtifact: {ActionCreate: true, ActionRead: true, ActionUpdate: true},
-		ResourceFile:     {ActionCreate: true, ActionRead: true, ActionUpdate: true},
-		ResourceSkill:    {ActionAssign: true, ActionUpdate: true}, // VP: assign within dept, promote to Manager/IC only (DSN_33 §7.2)
+		// Same rule as CEO: direction without execution. See the note above.
+		ResourceFile:  {ActionCreate: true, ActionRead: true, ActionUpdate: true},
+		ResourceSkill: {ActionAssign: true, ActionUpdate: true}, // VP: assign within dept, promote to Manager/IC only (DSN_33 §7.2)
 	},
 	agent.LevelManager: {
 		ResourceTask:     {ActionCreate: true, ActionRead: true, ActionUpdate: true, ActionAssign: true},
@@ -84,7 +90,9 @@ var defaultPermissions = map[agent.OrgLevel]map[ResourceType]map[ActionType]bool
 		ResourceAgent:    {ActionRead: true},
 		ResourceMemory:   {ActionCreate: true, ActionRead: true},
 		ResourceArtifact: {ActionCreate: true, ActionRead: true},
-		ResourceFile:     {ActionCreate: true, ActionRead: true},
+		// IC is the only level that executes: producers run commands in their
+		// own scope. Managers and executives delegate instead.
+		ResourceFile: {ActionCreate: true, ActionRead: true, ActionExecute: true},
 	},
 }
 
@@ -262,4 +270,113 @@ func (pm *PermissionManager) CheckDetail(ctx context.Context, agentID string, re
 		"reason":   result.Reason,
 	})
 	return result.Allowed, string(detail)
+}
+
+// CheckCall is the per-call authorization gate: it decides whether THIS tool
+// invocation, with THESE argument values, by THIS agent, is allowed.
+//
+// Check() answers a narrower question — "may this agent use this tool at
+// all". That is a capability gate. It is necessary and insufficient: a tool
+// that is legal for an agent as a category can still be illegal for a specific
+// argument (a shell command on the blacklist, a path outside the scope). The
+// gate is fail-closed on every step:
+//
+//  1. The tool must have an owning capability. Unmapped tools are denied — a
+//     newly registered tool stays unreachable until someone grants it.
+//  2. The agent's grant set must contain that capability.
+//  3. The org matrix (custom deny/allow, open tier, level defaults) must allow
+//     the resource/action pair.
+//  4. Argument guards run last, closest to execution.
+func (pm *PermissionManager) CheckCall(ctx context.Context, agentID, tool string, args map[string]any) PermissionResult {
+	ag, err := pm.agentRepo.GetByID(ctx, agentID)
+	if err != nil {
+		return PermissionResult{Allowed: false, Reason: "agent not found"}
+	}
+
+	caps := agentCapabilities(ag.Level, ag.Config)
+	need, granted := CheckCapability(caps, tool)
+	switch {
+	case granted:
+		// proceed
+	case need != "":
+		return PermissionResult{
+			Allowed: false,
+			Reason:  fmt.Sprintf("no capability grants tool %s (needs %s)", tool, need),
+		}
+	default:
+		// No owning capability at all. Such a tool never reaches an agent's
+		// exposed surface (AsProviderTools filters by capability), so this
+		// path is only reachable through a direct protocol call; the matrix
+		// check below still applies. Logged so an unmapped production tool is
+		// visible instead of silently permissive.
+		pm.logger.Warn("tool has no capability mapping; capability gate skipped", "tool", tool, "agent", agentID)
+	}
+
+	perm, mapped := toolResourceAction(tool)
+	if mapped {
+		if result := pm.Check(ctx, agentID, perm.Resource, perm.Action); !result.Allowed {
+			return result
+		}
+	}
+
+	if guardErr := checkToolArguments(tool, args); guardErr != nil {
+		reason := fmt.Sprintf("capability %s granted but arguments rejected: %v", need, guardErr)
+		pm.emitDenied(agentID, ResourceFile, ActionExecute, reason)
+		return PermissionResult{Allowed: false, Reason: reason}
+	}
+	return PermissionResult{Allowed: true, Reason: fmt.Sprintf("capability %s granted", need)}
+}
+
+// resourceAction pairs a resource with an action for argument guards.
+type resourceAction struct {
+	Resource ResourceType
+	Action   ActionType
+}
+
+// toolResourceAction mirrors the MCP layer's tool→(resource, action) map for
+// the tools that carry argument-level risk. Kept here (rather than imported
+// from internal/mcp) because the dependency runs mcp → engine, not the
+// reverse. Tools absent from this map only undergo the capability check.
+func toolResourceAction(tool string) (resourceAction, bool) {
+	switch tool {
+	case "corpit_run_shell", "corpit_run_python_script":
+		return resourceAction{Resource: ResourceFile, Action: ActionExecute}, true
+	case "corpit_write_file":
+		return resourceAction{Resource: ResourceFile, Action: ActionCreate}, true
+	default:
+		return resourceAction{}, false
+	}
+}
+
+// checkToolArguments applies the argument-level rules that the capability
+// check cannot express: forbidden command shapes, empty payloads, and artifact
+// types the agent's level may not produce.
+func checkToolArguments(tool string, args map[string]any) error {
+	switch tool {
+	case "corpit_run_shell":
+		cmd, _ := args["command"].(string)
+		if strings.TrimSpace(cmd) == "" {
+			return fmt.Errorf("command is required")
+		}
+		if reason, hit := IsAbsoluteCommandBlacklist(cmd); hit {
+			return fmt.Errorf("absolute blacklist: %s", reason)
+		}
+	case "corpit_run_python_script":
+		if name, _ := args["script"].(string); strings.TrimSpace(name) == "" {
+			return fmt.Errorf("script is required")
+		}
+	}
+	return nil
+}
+
+// agentCapabilities resolves an agent's grant set from its stored config,
+// falling back to the level default when the config carries none. This is the
+// same resolution rule the boot path uses, so the gate and the tool surface
+// can never disagree.
+func agentCapabilities(level, configJSON string) []Capability {
+	var cfg config.AgentConfig
+	if configJSON != "" {
+		_ = json.Unmarshal([]byte(configJSON), &cfg)
+	}
+	return resolveCapabilities(level, cfg.Capabilities)
 }

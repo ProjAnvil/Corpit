@@ -1,6 +1,19 @@
 # Indie game studio —— for indie games and small-scale game productions.
 # Built around a vertical slice first workflow: playable core loop before content.
 # Adding or removing roles is synced to the database by SyncRoleTemplates, edit name / display_name with care.
+
+# 角色能力（capabilities）说明
+# ---------------------------------------------------------------
+# 每个岗位的授权由 capabilities 决定，职级只是默认预设：
+#   CEO / VP  : core, task.create, subtask.create, task.assign, task.review,
+#               room.create, room.members, phase.transition, file.write,
+#               skill.assign, skill.promote           — 无 exec.*
+#   Manager   : core, task.create, subtask.create, task.assign, task.review,
+#               room.create, phase.transition, file.write, skill.assign
+#   IC        : core, subtask.create, file.write, exec.shell, exec.python
+# 省略 capabilities 即继承职级默认。只有需要收窄的岗位才显式声明，
+# 例如纯产出型岗位去掉 exec.*（本文件中的设计/文案类岗位即如此）。
+# 工具面由能力推导，未列在 engine/toolCapabilities 表里的工具一律不授予。
 id: game-studio
 name: 独立游戏工作室
 mission: 用一支小而精的团队，做出让人记住的独立游戏
@@ -60,6 +73,10 @@ roles:
   - name: narrative-designer
     display_name: 叙事设计师
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     skills:
@@ -100,6 +117,10 @@ roles:
   - name: concept-artist
     display_name: 概念美术
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     skills:
@@ -110,6 +131,10 @@ roles:
   - name: audio-designer
     display_name: 音频设计师
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     persona: |

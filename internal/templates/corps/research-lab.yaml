@@ -1,6 +1,19 @@
 # Research & Advisory Lab —— for industry research, market analysis and due diligence.
 # Deliverables are research reports, data appendices and executive summaries.
 # Every role is defined here; `persona` is injected into the agent system prompt as-is.
+
+# 角色能力（capabilities）说明
+# ---------------------------------------------------------------
+# 每个岗位的授权由 capabilities 决定，职级只是默认预设：
+#   CEO / VP  : core, task.create, subtask.create, task.assign, task.review,
+#               room.create, room.members, phase.transition, file.write,
+#               skill.assign, skill.promote           — 无 exec.*
+#   Manager   : core, task.create, subtask.create, task.assign, task.review,
+#               room.create, phase.transition, file.write, skill.assign
+#   IC        : core, subtask.create, file.write, exec.shell, exec.python
+# 省略 capabilities 即继承职级默认。只有需要收窄的岗位才显式声明，
+# 例如纯产出型岗位去掉 exec.*（本文件中的设计/文案类岗位即如此）。
+# 工具面由能力推导，未列在 engine/toolCapabilities 表里的工具一律不授予。
 id: research-lab
 name: 研究与咨询机构
 mission: 用可复核的证据，回答客户不敢下判断的问题
@@ -60,6 +73,10 @@ roles:
   - name: primary-researcher
     display_name: 一手访谈员
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     skills:
@@ -70,6 +87,10 @@ roles:
   - name: report-writer
     display_name: 报告撰写
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     skills:
@@ -80,6 +101,10 @@ roles:
   - name: fact-checker
     display_name: 事实核查
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: engineering
     max_count: 0
     skills:
@@ -90,6 +115,10 @@ roles:
   - name: data-visualization-designer
     display_name: 数据可视化设计师
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     persona: |

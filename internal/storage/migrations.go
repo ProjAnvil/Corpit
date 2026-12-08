@@ -42,6 +42,7 @@ var migrations = []Migration{
 	{Version: 26, SQL: ddlCorpV21},                   // task_runs: background work-cycle attempts
 	{Version: 27, SQL: ddlCorpV22},                   // task_steps: assignee's published plan
 	{Version: 28, SQL: ddlCorpV23},                   // P1b: step results + task archiving
+	{Version: 29, SQL: ddlGlobalV8},                  // role_templates.capabilities (capability-based grants)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -53,6 +54,7 @@ var globalMigrations = []Migration{
 	{Version: 5, SQL: ddlV21b},     // DSN_47: retire legacy claude default_provider in role_templates
 	{Version: 6, SQL: ddlGlobalV6}, // DSN_47: strip retired model key from provider_configs.config
 	{Version: 7, SQL: ddlGlobalV7}, // corp templates: corps.template_id
+	{Version: 8, SQL: ddlGlobalV8}, // role_templates.capabilities
 }
 var corpMigrations = []Migration{
 	{Version: 1, SQL: ddlCorpV1},
@@ -1035,6 +1037,20 @@ CREATE INDEX IF NOT EXISTS idx_task_steps_task ON task_steps(task_id);
 const ddlCorpV23 = `
 ALTER TABLE task_steps ADD COLUMN result TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN archived_at DATETIME;
+`
+
+// ddlGlobalV8 adds the capability grant set to role templates.
+//
+// Capabilities replace job titles as the authorization unit: a tool is exposed
+// only when its owning capability is granted, so an executive position that
+// lacks exec.shell cannot emit a shell call at all. The column starts empty;
+// SyncRoleTemplates fills it on the next boot from the template YAML, and
+// PatchAgentDefaults re-derives every agent's tool surface from it.
+//
+// role_templates lives in the global database, so this belongs to the global
+// chain (V8) and the full-schema chain (V29).
+const ddlGlobalV8 = `
+ALTER TABLE role_templates ADD COLUMN capabilities TEXT NOT NULL DEFAULT '';
 `
 
 // ddlGlobalV7 records which corp template a company was seeded from.

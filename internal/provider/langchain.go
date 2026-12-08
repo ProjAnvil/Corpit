@@ -448,7 +448,7 @@ func (p *LangChainProvider) QuerySync(ctx context.Context, prompt string, opts *
 		if err != nil {
 			return nil, err
 		}
-		out, err := agent.Invoke(ctx, toLangChainMessages(prompt))
+		out, err := agent.Invoke(ctx, toLangChainMessages(withBoundaryReminder(prompt, opts)))
 		if err != nil {
 			return nil, fmt.Errorf("langchain query: %w", err)
 		}
@@ -537,24 +537,24 @@ func (p *LangChainProvider) queryStream(ctx context.Context, prompt string, opts
 			return nil, err
 		}
 
-		stream, err := agent.StreamEvents(ctx, toLangChainMessages(prompt))
+		stream, err := agent.StreamEvents(ctx, toLangChainMessages(withBoundaryReminder(prompt, opts)))
 		if err != nil {
 			return nil, fmt.Errorf("langchain stream: %w", err)
 		}
 		defer stream.Close()
 
-			var result []ProviderMessage
-			var terminalErr error
-			sawTerminal := false
-			// Thinking streams changed shape across langchain-golang
-			// versions: v0.15's bridge surfaced one reasoning SLICE per
-			// content-block finish; v0.16 (Python block-merge parity)
-			// carries the CUMULATIVE reasoning on each finish. The cb
-			// contract is append-only deltas, so finish payloads are
-			// delta-ified here: a payload extending the already-sent text
-			// emits only its suffix; a non-extending payload (slice shape,
-			// or a fresh reasoning block) is emitted whole.
-			thinkingSent := ""
+		var result []ProviderMessage
+		var terminalErr error
+		sawTerminal := false
+		// Thinking streams changed shape across langchain-golang
+		// versions: v0.15's bridge surfaced one reasoning SLICE per
+		// content-block finish; v0.16 (Python block-merge parity)
+		// carries the CUMULATIVE reasoning on each finish. The cb
+		// contract is append-only deltas, so finish payloads are
+		// delta-ified here: a payload extending the already-sent text
+		// emits only its suffix; a non-extending payload (slice shape,
+		// or a fresh reasoning block) is emitted whole.
+		thinkingSent := ""
 
 		for {
 			ev, ok, err := stream.Next(ctx)

@@ -55,15 +55,21 @@ type ProviderMessage struct {
 
 // QueryOptions holds common options for querying an AI provider.
 type QueryOptions struct {
-	SystemPrompt            string
-	Model                   string
-	MaxTurns                int
-	Tools                   []ToolDefinition
-	WorkingDir              string
-	AllowedTools            []string
+	SystemPrompt string
+	Model        string
+	MaxTurns     int
+	Tools        []ToolDefinition
+	WorkingDir   string
+	AllowedTools []string
+	// BoundaryReminder is a short role/authority contract appended to the
+	// human turn on every call (not once at agent build). Persona adherence
+	// decays with conversation length: by turn 8 (~8k tokens) models fall
+	// back to their training distribution, so a turn-0 system prompt alone
+	// does not hold. Re-stating the contract per call keeps it in the local
+	// context window where it actually competes with the recent turns.
+	BoundaryReminder        string
 	Temperature             float64
 	ToolMode                string   // "restricted" (default) or "open"
-	DisabledBuiltinTools    []string // built-in tools to exclude in restricted mode
 	DisallowedWritePatterns []string // glob patterns for directories the agent cannot write to
 	AddDirs                 []string // additional directories the agent can access beyond CWD
 	APIKey                  string   // runtime-decrypted API key, takes priority over env vars
@@ -108,13 +114,6 @@ type QueryOptions struct {
 	// Providers without supervised support (langchain) ignore it.
 	ToolApprovalCallback ToolApprovalCallback
 
-	// SandboxEnforcer, when non-nil, evaluates every Claude built-in tool
-	// call (Bash/Write/Edit/Read) against agent sandbox policy before the
-	// CLI executes it. A non-empty DenyReason blocks the call. It is
-	// implemented by the engine layer; the provider depends only on this
-	// abstraction (dependency inversion per DSN_9).
-	SandboxEnforcer ToolSandboxEnforcer
-
 	// StopValidator, when non-nil, is invoked on the CLI Stop hook — the
 	// moment the agent finishes its reply. Returning a non-empty reason
 	// blocks the stop and feeds the reason back to the agent so it
@@ -146,21 +145,6 @@ type PostToolObserverFunc func(ctx context.Context, toolName string, toolInput m
 // CompactContextProviderFunc returns additional context injected into the
 // compaction prompt. Empty string means nothing to inject.
 type CompactContextProviderFunc func(ctx context.Context) string
-
-// ToolSandboxEnforcer evaluates a Claude built-in tool invocation against an
-// agent's sandbox policy.
-//
-// EvaluateTool returns a non-empty denyReason to block the tool call, or "" to
-// allow it. toolName is a Claude built-in (Bash/Write/Edit/Read); toolInput is
-// the tool's argument map (e.g. {"command": "..."}). The audited flag is true
-// when the call is allowed but recorded (e.g. a dangerous command that policy
-// permits only under audit).
-//
-// Implementations must be safe for concurrent use; the same enforcer is shared
-// across all tool calls of one provider instance.
-type ToolSandboxEnforcer interface {
-	EvaluateTool(ctx context.Context, toolName string, toolInput map[string]any) (denyReason string, audited bool)
-}
 
 // ToolDefinition defines a tool that can be called by the AI.
 type ToolDefinition struct {

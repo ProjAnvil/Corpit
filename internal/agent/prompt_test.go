@@ -26,7 +26,7 @@ func TestPromptBuilder_PermissionLayer_Open(t *testing.T) {
 		Build()
 
 	assert.Contains(t, prompt, "open", "open-tier prompt should mention the open tier")
-	assert.Contains(t, prompt, "Your Execution Permission",
+	assert.Contains(t, prompt, "你的执行权限",
 		"prompt should include the permission context section")
 	// PROD P2-1 open: "directly execute ... without approval"
 	assert.True(t,
@@ -42,7 +42,7 @@ func TestPromptBuilder_PermissionLayer_Restricted(t *testing.T) {
 		Build()
 
 	assert.Contains(t, prompt, "restricted")
-	assert.Contains(t, prompt, "Your Execution Permission")
+	assert.Contains(t, prompt, "你的执行权限")
 }
 
 // TestPromptBuilder_PermissionLayer_Supervised verifies the supervised tier.
@@ -52,7 +52,7 @@ func TestPromptBuilder_PermissionLayer_Supervised(t *testing.T) {
 		Build()
 
 	assert.Contains(t, prompt, "supervised")
-	assert.Contains(t, prompt, "逐个批准")
+	assert.Contains(t, prompt, "需要用户批准")
 }
 
 // TestPromptBuilder_PermissionLayer_Empty verifies that an unset/empty tier
@@ -63,7 +63,7 @@ func TestPromptBuilder_PermissionLayer_Supervised(t *testing.T) {
 func TestPromptBuilder_PermissionLayer_Empty(t *testing.T) {
 	prompt := agent.NewPromptBuilder(sampleProfile()).Build()
 
-	assert.NotContains(t, prompt, "# Your Execution Permission",
+	assert.NotContains(t, prompt, "# 你的执行权限",
 		"empty tier must not emit a permission layer section header")
 }
 
@@ -77,7 +77,7 @@ func TestPromptBuilder_AntiFabricationGuideline(t *testing.T) {
 		WithPermissionTier("open").
 		Build()
 
-	assert.Contains(t, prompt, "Never fabricate permission requests",
+	assert.Contains(t, prompt, "权限由系统处理",
 		"anti-fabrication rule must be present")
 	// PROD P2-2: "do not assume it was approved or denied — truthfully report"
 	assert.True(t,
@@ -96,27 +96,25 @@ func TestPromptBuilder_Rule9PointsToPermissionTier(t *testing.T) {
 
 	assert.NotContains(t, prompt, "Stay within your authorized permissions",
 		"old vague rule 9 must be gone")
-	assert.Contains(t, prompt, "Your Execution Permission",
-		"rule 9 should reference the permission section")
+	assert.Contains(t, prompt, "你的执行权限",
+		"rule should reference the permission section by its localized title")
 }
 
-// TestPromptBuilder_InviteRuleForbidsBash (DSN_29 P0-C) verifies that Work
-// Principles rule 1 now explicitly forbids using Bash (or any built-in shell
-// tool) to manage room membership. The previous rule text said "do NOT
-// proactively invite" but did not name Bash, so Claude's agent — which has
-// Bash as a default built-in — would attempt member management via Bash and
-// fail. The fix preserves the "no proactive invites" semantics while adding the
-// explicit tool-selection guard.
-func TestPromptBuilder_InviteRuleForbidsBash(t *testing.T) {
+// TestPromptBuilder_InviteRuleUsesDedicatedTools verifies the membership rule
+// names the dedicated tools and keeps shell out of membership management.
+//
+// The rule used to say "NEVER use Bash" — Bash no longer exists (DSN_45), so
+// naming it documented a tool the model cannot call. The guard is now expressed
+// against shell in general.
+func TestPromptBuilder_InviteRuleUsesDedicatedTools(t *testing.T) {
 	prompt := agent.NewPromptBuilder(sampleProfile()).
 		WithPermissionTier("open").
 		Build()
 
-	// The rule must explicitly name Bash as forbidden for member management.
-	assert.Contains(t, prompt, "NEVER use Bash",
-		"Work Principles rule 1 must explicitly forbid Bash for member management")
+	assert.NotContains(t, prompt, "NEVER use Bash",
+		"the removed built-in must not be named as if it still existed")
 	assert.Contains(t, prompt, "shell",
-		"rule must cover shell/any built-in tool, not just Bash by name")
+		"rule must forbid shell-based membership management")
 	assert.Contains(t, prompt, "corpit_invite_agent",
 		"rule must point to corpit_invite_agent as the canonical invite tool")
 	assert.Contains(t, prompt, "corpit_remove_member",
@@ -132,10 +130,10 @@ func TestPromptBuilder_InviteRule_PreservesNoProactiveInviteSemantics(t *testing
 		WithPermissionTier("open").
 		Build()
 
-	assert.Contains(t, prompt, "Do NOT proactively invite",
-		"original 'no proactive invite' semantics must remain after P0-C strengthening")
-	assert.Contains(t, prompt, "explicitly asks",
-		"rule must still require explicit user request before inviting")
+	assert.Contains(t, prompt, "不主动邀请",
+		"'no proactive invite' semantics must survive the rewrite")
+	assert.Contains(t, prompt, "明确要求",
+		"rule must still require an explicit user request before inviting")
 }
 
 // TestBuildSkillsLayer_Level0_IndexOnly_NoContentBody guards the DSN_33 §6.3

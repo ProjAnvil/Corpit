@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/engine"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 	"github.com/stretchr/testify/assert"
@@ -174,7 +175,7 @@ func TestObserveToolLanding_AuditsInScopeFlag(t *testing.T) {
 
 func TestWorkspaceConstraintText(t *testing.T) {
 	eng := &engine.Engine{}
-	text := eng.WorkspaceConstraintText("/ws/acme/src", "/agents/bob/output")
+	text := eng.WorkspaceConstraintText(agent.LocaleZH, "/ws/acme/src", "/agents/bob/output")
 	require.NotEmpty(t, strings.TrimSpace(text))
 	assert.Contains(t, text, "/ws/acme/src")
 	assert.Contains(t, text, "/agents/bob/output")

@@ -28,15 +28,6 @@ func ccRegisterRuntimeFailingProvider(t *testing.T, eng *Engine, ag *repository.
 	return ccRegisterRuntime(t, eng, ag, &ccMockProvider{err: assert.AnError})
 }
 
-// riskName case bodies.
-func TestCcRiskNameCases(t *testing.T) {
-	assert.Equal(t, "safe", riskName(RiskSafe))
-	assert.Equal(t, "moderate", riskName(RiskModerate))
-	assert.Equal(t, "dangerous", riskName(RiskDangerous))
-	assert.Equal(t, "unknown", riskName(RiskUnknown))
-	assert.Equal(t, "risk(9)", riskName(CommandRisk(9)))
-}
-
 // AssignTask: UpdateAssignee succeeds but the follow-up UpdateStatus fails.
 func TestCcTask_AssignStatusUpdateFailure(t *testing.T) {
 	eng, corp, _ := ccReadyEngine(t)

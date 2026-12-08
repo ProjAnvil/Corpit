@@ -1,6 +1,19 @@
 # 软件工作室 —— Corpit 的默认公司模板。
 # 存量公司全部落在这个模板上，改动此文件会影响所有已有 it-studio 公司。
 # 新增或删除岗位会经 SyncRoleTemplates 同步到数据库，请谨慎修改 name / display_name。
+
+# 角色能力（capabilities）说明
+# ---------------------------------------------------------------
+# 每个岗位的授权由 capabilities 决定，职级只是默认预设：
+#   CEO / VP  : core, task.create, subtask.create, task.assign, task.review,
+#               room.create, room.members, phase.transition, file.write,
+#               skill.assign, skill.promote           — 无 exec.*
+#   Manager   : core, task.create, subtask.create, task.assign, task.review,
+#               room.create, phase.transition, file.write, skill.assign
+#   IC        : core, subtask.create, file.write, exec.shell, exec.python
+# 省略 capabilities 即继承职级默认。只有需要收窄的岗位才显式声明，
+# 例如纯产出型岗位去掉 exec.*（本文件中的设计/文案类岗位即如此）。
+# 工具面由能力推导，未列在 engine/toolCapabilities 表里的工具一律不授予。
 id: it-studio
 name: 软件工作室
 mission: 以 AI 驱动的精英团队，高效交付卓越的软件产品
@@ -128,6 +141,10 @@ roles:
   - name: uiux-designer
     display_name: UI/UX 设计师
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     persona: |
@@ -136,6 +153,10 @@ roles:
   - name: visual-designer
     display_name: 视觉设计师
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     persona: |
@@ -144,6 +165,10 @@ roles:
   - name: user-researcher
     display_name: 用户研究员
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     skills:
@@ -154,6 +179,10 @@ roles:
   - name: technical-writer
     display_name: 技术文档工程师
     level: IC
+    capabilities:
+      - core
+      - subtask.create
+      - file.write
     category: product
     max_count: 0
     persona: |

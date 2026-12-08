@@ -14,11 +14,13 @@ import (
 // (corp, departments, agents, providers, permissions, scheduler)
 // is stored in the database.
 type Config struct {
+	// Locale is the default prompt language for agents that do not set their
+	// own ("zh-CN" or "en"). Resolved by agent.ResolveLocale.
+	Locale   string         `mapstructure:"locale"`
 	Server   ServerConfig   `mapstructure:"server"`
 	Storage  StorageConfig  `mapstructure:"storage"`
 	Logging  LoggingConfig  `mapstructure:"logging"`
 	Frontend FrontendConfig `mapstructure:"frontend"`
-	Sandbox  SandboxConfig  `mapstructure:"sandbox"`
 	Features FeaturesConfig `mapstructure:"features"`
 	Social   SocialConfig   `mapstructure:"social"`
 }
@@ -63,20 +65,6 @@ type FeaturesConfig struct {
 	// Requires ContextAssemblerEnabled to have any effect (the assembler
 	// path itself must be active for the selector to be reached).
 	ContextMemoryEnabled bool `mapstructure:"context_memory_enabled"`
-}
-
-// SandboxConfig holds runtime toggles for the DSN_23/26 sandbox enforcement
-// layer. Today the only knob is the emergency-disable escape hatch; the
-// sandbox is ON by default so that production wirings (which construct the
-// Engine via cmd/corpit) get the PreToolUse hook attached without further
-// configuration.
-type SandboxConfig struct {
-	// EnforcementDisabled is the emergency kill-switch for the sandbox
-	// PreToolUse hook. When true, bootAgent skips wiring NewSandboxEnforcer
-	// into provider.QueryOptions even when SandboxManager is present. This is
-	// intended only for incident response (e.g. a sandbox bug blocking all
-	// tool use); the default false keeps the sandbox active in production.
-	EnforcementDisabled bool `mapstructure:"enforcement_disabled"`
 }
 
 type ServerConfig struct {
@@ -204,23 +192,29 @@ func ResolvePermissionMode(mode string) string {
 	}
 }
 
-// DefaultBuiltinTools are the Claude CLI built-in tools enabled by default in restricted mode.
-var DefaultBuiltinTools = []string{"Read", "Write", "Edit", "Bash"}
-
 type AgentConfig struct {
-	Name                 string            `json:"name"                  yaml:"name"`
-	Role                 string            `json:"role"                  yaml:"role"`
-	Level                string            `json:"level"                 yaml:"level"`
-	ReportsTo            string            `json:"reports_to"            yaml:"reports_to"`
-	Provider             string            `json:"provider"              yaml:"provider"`
-	Model                string            `json:"model"                 yaml:"model"`
-	Personality          PersonalityConfig `json:"personality"           yaml:"personality"`
-	AllowedTools         []string          `json:"allowed_tools"         yaml:"allowed_tools"`
-	MaxTurns             int               `json:"max_turns"             yaml:"max_turns"`
-	ExternalSkills       []string          `json:"external_skills"       yaml:"external_skills"`
-	ToolMode             string            `json:"tool_mode"             yaml:"tool_mode"`
-	DisabledBuiltinTools []string          `json:"disabled_builtin_tools" yaml:"disabled_builtin_tools"`
-	PermissionMode       string            `json:"permission_mode"        yaml:"permission_mode"`
+	Name      string `json:"name"                  yaml:"name"`
+	Role      string `json:"role"                  yaml:"role"`
+	Level     string `json:"level"                 yaml:"level"`
+	ReportsTo string `json:"reports_to"            yaml:"reports_to"`
+	Provider  string `json:"provider"              yaml:"provider"`
+	Model     string `json:"model"                 yaml:"model"`
+	// Locale overrides the corp-level prompt language for this agent.
+	Locale      string            `json:"locale,omitempty"      yaml:"locale"`
+	Personality PersonalityConfig `json:"personality"           yaml:"personality"`
+	// Capabilities is the authoritative grant set for this agent. Tools are
+	// derived from it (engine.ToolsForCapabilities); AllowedTools below is
+	// that derived snapshot, kept for UI display and audit only. An empty
+	// list falls back to the level's default grants at boot.
+	Capabilities []string `json:"capabilities"         yaml:"capabilities"`
+	// AllowedTools is the resolved tool name list. Never hand-edited: the
+	// boot-time capability resolution overwrites it. Kept as a field so the
+	// existing API can display it without recomputing the grant table.
+	AllowedTools   []string `json:"allowed_tools"         yaml:"allowed_tools"`
+	MaxTurns       int      `json:"max_turns"             yaml:"max_turns"`
+	ExternalSkills []string `json:"external_skills"       yaml:"external_skills"`
+	ToolMode       string   `json:"tool_mode"             yaml:"tool_mode"`
+	PermissionMode string   `json:"permission_mode"        yaml:"permission_mode"`
 	// WorkspaceScope narrows this agent's working directory (CWD) to a
 	// subpath of the corp workspace, e.g. "src" pins the agent to
 	// <corp>/workspace/src. The empty string and "corp" keep the default

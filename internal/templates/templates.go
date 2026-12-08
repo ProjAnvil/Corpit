@@ -47,6 +47,11 @@ type Role struct {
 	MaxCount    int      `yaml:"max_count"`
 	Skills      []string `yaml:"skills"`
 	Persona     string   `yaml:"persona"`
+	// Capabilities narrows or widens the level's default grant set for this
+	// position. Omit it to inherit the level default; list it to pin the exact
+	// powers (e.g. an executive role that must never run commands simply
+	// repeats the executive set without exec.shell).
+	Capabilities []string `yaml:"capabilities"`
 }
 
 // Member is one pre-seeded employee. ReportsTo names another Member in the

@@ -220,9 +220,6 @@ func TestCcStartWithCorpID_FullBootWithSandboxAndSkills(t *testing.T) {
 	_, err = eng.MemoryManager.Store(ctx, ag.ID, memory.ScopeAgent, "fact", "boot memory", 0.9, nil)
 	require.NoError(t, err)
 
-	eng.EnableSandboxEnforcement = true
-	eng.SandboxReadMode = ReadDeny
-
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
 
 	// Agent booted and registered.
@@ -234,7 +231,6 @@ func TestCcStartWithCorpID_FullBootWithSandboxAndSkills(t *testing.T) {
 	require.NotNil(t, env.cap.opts)
 	assert.Equal(t, "sk-cc-boot", env.cap.opts.APIKey)
 	assert.Equal(t, "https://cc.example", env.cap.opts.BaseURL)
-	assert.NotNil(t, env.cap.opts.SandboxEnforcer, "sandbox enforcer must be wired")
 	assert.NotNil(t, env.cap.opts.ToolApprovalCallback, "supervised tier must carry approval callback")
 	assert.Equal(t, config.PermissionModeSupervised, env.cap.opts.PermissionMode)
 	assert.NotEmpty(t, env.cap.opts.AddDirs, "agent workspace zone should extend AddDirs")
@@ -281,7 +277,7 @@ func TestCcBootAgent_MCPBridgeTools(t *testing.T) {
 // ccMCPBridge is a minimal MCPToolBridge stub.
 type ccMCPBridge struct{}
 
-func (ccMCPBridge) AsProviderTools(agentID, agentName, corpID string) []provider.ToolDefinition {
+func (ccMCPBridge) AsProviderTools(agentID, agentName, corpID string, allowed []string) []provider.ToolDefinition {
 	return []provider.ToolDefinition{{
 		Name:        "cc_bridge_tool",
 		Description: "bridge tool",
@@ -361,13 +357,6 @@ func TestCcResolveProviderCredentials_ErrorPaths(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, k)
 	assert.Empty(t, b)
-}
-
-func TestCcComputeDisabledBuiltins_NilPermissionManager(t *testing.T) {
-	eng := newPartnerTestEngine(t)
-	eng.PermissionManager = nil
-	got := eng.computeDisabledBuiltins("a", []string{"Write"})
-	assert.Equal(t, []string{"Write"}, got)
 }
 
 // --- *ConfigFromSettings family ------------------------------------------------

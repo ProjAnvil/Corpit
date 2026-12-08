@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/ProjAnvil/Corpit/internal/agent"
 )
 
 // harness.go implements the mechanical behavior-control layer that keeps
@@ -239,15 +241,80 @@ func (e *Engine) ObserveToolLanding(ctx context.Context, agentID, toolName strin
 }
 
 // WorkspaceConstraintText returns the compact constraint block re-injected
-// on PreCompact (③) so boundary rules survive conversation compaction.
-// Exported for direct testing and potential reuse by the API layer.
-func (e *Engine) WorkspaceConstraintText(scopeDir, privateDir string) string {
+// on PreCompact so boundary rules survive conversation compaction. Localized to
+// match the rest of the agent's prompt.
+func (e *Engine) WorkspaceConstraintText(locale agent.Locale, scopeDir, privateDir string) string {
 	var sb strings.Builder
+	if locale == agent.LocaleEN {
+		sb.WriteString("[Workspace contract — still in effect after compaction]\n")
+		sb.WriteString(fmt.Sprintf("- Your working directory is %s; deliverables must be written inside it.\n", scopeDir))
+		if privateDir != "" {
+			sb.WriteString(fmt.Sprintf("- Put drafts and intermediates in your private directory %s.\n", privateDir))
+		}
+		sb.WriteString("- Reads/writes outside the working directory are blocked or require approval; sudo and rm -rf are refused everywhere.\n")
+		return sb.String()
+	}
 	sb.WriteString("【工作范围约束（压缩后仍然有效）】\n")
 	sb.WriteString(fmt.Sprintf("- 你的工作目录是 %s；交付物必须写在此目录内。\n", scopeDir))
 	if privateDir != "" {
 		sb.WriteString(fmt.Sprintf("- 草稿和中间产物写进私有目录 %s。\n", privateDir))
 	}
-	sb.WriteString("- 工作目录之外的读写会被沙箱拦截或触发人工审批；sudo/rm -rf 等命令在任何情况下都被禁止。\n")
+	sb.WriteString("- 工作目录之外的读写会被拦截或触发人工审批；sudo/rm -rf 等命令在任何情况下都被禁止。\n")
 	return sb.String()
 }
+
+// codeArtifactExts are the file types that only a producing level writes.
+// Executing a build and hand-writing source are the same act: both mean the
+// agent is doing implementation rather than directing it.
+var codeArtifactExts = map[string]bool{
+	".go": true, ".py": true, ".js": true, ".jsx": true, ".ts": true, ".tsx": true,
+	".rs": true, ".java": true, ".kt": true, ".c": true, ".cc": true, ".cpp": true,
+	".h": true, ".hpp": true, ".rb": true, ".php": true, ".cs": true, ".swift": true,
+	".sh": true, ".bash": true, ".zsh": true, ".sql": true, ".ipynb": true,
+}
+
+// nonProducingLevels may not author code artifacts. They direct, review and
+// decide; implementation belongs to a level holding exec.shell. This is the
+// artifact-side twin of the capability gate: even with file.write granted
+// (executives need it for decision records), the extension decides.
+var nonProducingLevels = map[string]bool{"CEO": true, "VP": true}
+
+// CheckArtifactType is the artifact contract (harness layer ② extended from
+// task artifacts to artifact types). It answers "may this agent produce this
+// kind of file at all", independent of path and task.
+//
+// Failure is a rejection with an actionable message, not a silent skip: the
+// agent is told to delegate. Downgrading to a warning would leave the drift
+// intact — the agent would still be writing code, only with a log line.
+func (e *Engine) CheckArtifactType(ctx context.Context, agentID, absPath string) error {
+	if e.OrgManager == nil {
+		return nil
+	}
+	ag, err := e.OrgManager.GetAgent(ctx, agentID)
+	if err != nil {
+		return nil // fail open on infrastructure failure, consistent with the artifact gate
+	}
+	if !nonProducingLevels[ag.Level] {
+		return nil
+	}
+	ext := strings.ToLower(filepath.Ext(absPath))
+	if !codeArtifactExts[ext] {
+		return nil
+	}
+	if e.AuditLogger != nil {
+		e.AuditLogger.Log(ctx, agentID, auditActionRoleBoundaryViolation, map[string]any{
+			"level":  ag.Level,
+			"role":   ag.Role,
+			"path":   absPath,
+			"reason": "non-producing level attempted a code artifact",
+		})
+	}
+	return fmt.Errorf(
+		"角色边界：%s（%s）不产出代码文件（%s）。请把实现拆成任务指派给执行层同事，你只交付决策、拆解与验收。",
+		ag.Role, ag.Level, filepath.Base(absPath))
+}
+
+// auditActionRoleBoundaryViolation records attempts to exceed the role's
+// artifact contract. Kept separate from task.artifact_missing so operators can
+// alert on drift rather than on unfinished work.
+const auditActionRoleBoundaryViolation = "role.boundary_violation"

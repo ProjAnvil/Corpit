@@ -27,7 +27,7 @@ func TestPromptBuilder_WorkspaceLayer_Included(t *testing.T) {
 	assert.Contains(t, prompt, "/agents/bob/output")
 	assert.Contains(t, prompt, "workspace_scope")
 	// The guidelines layer must still be present after the new layer.
-	assert.Contains(t, prompt, "Behavioral Guidelines")
+	assert.Contains(t, prompt, "行为准则")
 }
 
 func TestPromptBuilder_WorkspaceLayer_WithoutPrivateDir(t *testing.T) {

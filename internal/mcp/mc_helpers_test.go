@@ -193,4 +193,8 @@ var mcAllToolNames = []string{
 	"corpit_social_similar",
 	// file surface (scoped write/read — the Write-tool gap DSN_45 left)
 	"corpit_write_file", "corpit_read_file",
+	// native shell surface (bash in the working scope)
+	"corpit_run_shell",
+	// org structure (read-only tree + own position)
+	"corpit_org_tree",
 }

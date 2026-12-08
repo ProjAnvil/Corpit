@@ -60,13 +60,12 @@ type HireRequest struct {
 	// under "provider_profile" so bootAgent resolves credentials by exact
 	// provider-config name. Pointer so nil (unset) is distinguishable from
 	// an empty string. Existence is not validated here — boot fails fast.
-	ProviderProfile      *string
-	ReportsTo            string // Agent ID
-	Persona              string
-	Temperament          string
-	DeptID               string // Resolved department ID
-	ToolMode             string
-	DisabledBuiltinTools []string
+	ProviderProfile *string
+	ReportsTo       string // Agent ID
+	Persona         string
+	Temperament     string
+	DeptID          string // Resolved department ID
+	ToolMode        string
 }
 
 // HireAgent creates a new agent in the organization.
@@ -96,8 +95,7 @@ func (m *OrgManager) HireAgent(ctx context.Context, req HireRequest) (*repositor
 			Persona:     req.Persona,
 			Temperament: req.Temperament,
 		},
-		ToolMode:             toolMode,
-		DisabledBuiltinTools: req.DisabledBuiltinTools,
+		ToolMode: toolMode,
 	}
 	cfgJSON, _ := json.Marshal(agentCfg)
 

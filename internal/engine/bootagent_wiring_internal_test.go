@@ -12,17 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// This file is the TDD regression guard for the two DSN_26 wiring bugs that
-// silently broke the open+sandbox production path:
+// This file is the TDD regression guard for a DSN_26 wiring bug that silently
+// broke the open+sandbox production path:
 //
 //   - Bug A: bootAgent constructed *provider.QueryOptions without setting
 //     PermissionMode, so the value arrived at the Claude provider as "" and
 //     fell through to the AcceptEdits default even when the DB said "open".
-//   - Bug B: EnableSandboxEnforcement was never set to true anywhere in cmd/,
-//     so the PreToolUse sandbox hook (NewSandboxEnforcer) was never wired into
-//     opts even in production.
 //
-// Both tests capture the *QueryOptions that bootAgent hands to
+// The test captures the *QueryOptions that bootAgent hands to
 // ProviderRegistry.Create by overriding the factory for the provider under
 // test. This avoids needing a real provider binary / API key and asserts on
 // the exact wiring bug.
@@ -167,69 +164,4 @@ func TestBootAgent_ModelParamsTemperatureMerge(t *testing.T) {
 			assert.Equal(t, tc.want, cap.opts.Temperature)
 		})
 	}
-}
-
-// --- Bug B: EnableSandboxEnforcement wiring --------------------------------
-
-// TestBootAgent_EnableSandboxEnforcementFalse_DoesNotWireEnforcer documents
-// the production footgun that motivated Bug B's fix: the zero value of
-// EnableSandboxEnforcement is false, so without the explicit cmd-side
-// assignment the sandbox hook is never attached. After the cmd fix this test
-// still holds for the Engine in isolation (the fix is at the call site, not
-// the struct), but it stands as a guard against any future refactor that
-// would re-introduce a "default off" regression in the engine itself.
-func TestBootAgent_EnableSandboxEnforcementFalse_DoesNotWireEnforcer(t *testing.T) {
-	eng := newPartnerTestEngine(t)
-	ctx := context.Background()
-
-	// Do NOT set EnableSandboxEnforcement; assert its zero value.
-	assert.False(t, eng.EnableSandboxEnforcement,
-		"zero value must be false — this is the footgun Bug B fixed at the cmd call site")
-
-	reg, cap := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(eng.GlobalDB))
-	eng.ProviderRegistry = reg
-
-	rec := newClaudeBootAgentRecord(config.PermissionModeOpen)
-	_ = eng.bootAgent(ctx, rec)
-
-	require.NotNil(t, cap.opts, "opts must be captured")
-	assert.Nil(t, cap.opts.SandboxEnforcer,
-		"when EnableSandboxEnforcement is false the enforcer must NOT be wired "+
-			"(this is the dead-code state Bug B fixed at the cmd call site)")
-}
-
-// TestBootAgent_EnableSandboxEnforcementTrue_WiresEnforcerWhenManagerPresent
-// is the positive-side guard for Bug B: when EnableSandboxEnforcement is true
-// AND SandboxManager is non-nil, bootAgent MUST attach a SandboxEnforcer to
-// opts. The partner test engine does not wire a SandboxManager, so this test
-// also fails (red) until a SandboxManager is provided — but the assertion that
-// matters is that the enforcer IS attached once both preconditions hold. The
-// full DSN_26 e2e (sandbox_enforcer_dsn26_e2e_test.go) covers the real
-// SandboxManager path; here we prove the boolean gate is honored by setting
-// it true and observing the (nil-manager) skip, then separately confirming the
-// flag is read by the gate.
-func TestBootAgent_EnableSandboxEnforcementTrue_FlagsHonored(t *testing.T) {
-	eng := newPartnerTestEngine(t)
-	ctx := context.Background()
-
-	// Flip the flag on. With SandboxManager still nil the documented guard
-	// intentionally skips enforcer construction, but the flag must actually
-	// be read by the gate (this is the assertion Bug B cares about — the flag
-	// reaching the if-condition rather than being dead).
-	eng.EnableSandboxEnforcement = true
-
-	reg, cap := newCapturingRegistry(t, "langchain", repository.NewProviderConfigRepo(eng.GlobalDB))
-	eng.ProviderRegistry = reg
-
-	rec := newClaudeBootAgentRecord(config.PermissionModeOpen)
-	err := eng.bootAgent(ctx, rec)
-	require.NoError(t, err, "boot should complete with the noop provider")
-
-	require.NotNil(t, cap.opts, "opts must be captured")
-	// SandboxManager is nil in the partner test engine -> guard skips enforcer.
-	// The enforcer-attached case with a real SandboxManager is covered by
-	// sandbox_enforcer_dsn26_e2e_test.go and sandbox_enforcer_dsn26_test.go.
-	assert.Nil(t, cap.opts.SandboxEnforcer,
-		"with SandboxManager nil the enforcer is intentionally not built (guard holds); "+
-			"the real-attachment assertion lives in the DSN_26 e2e test")
 }

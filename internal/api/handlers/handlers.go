@@ -478,11 +478,10 @@ type createAgentReq struct {
 	// the agent's config JSON under "provider_profile" and resolved by exact
 	// provider-config name at boot. Existence is not validated on create —
 	// boot fails fast on a missing/disabled profile.
-	ProviderProfile      *string  `json:"provider_profile,omitempty"`
-	Persona              string   `json:"persona"`
-	Temperament          string   `json:"temperament"`
-	ToolMode             string   `json:"tool_mode"`
-	DisabledBuiltinTools []string `json:"disabled_builtin_tools"`
+	ProviderProfile *string `json:"provider_profile,omitempty"`
+	Persona         string  `json:"persona"`
+	Temperament     string  `json:"temperament"`
+	ToolMode        string  `json:"tool_mode"`
 }
 
 // CreateAgent hires a new agent and boots its runtime.
@@ -520,18 +519,17 @@ func (h *Handler) CreateAgent(c fiber.Ctx) error {
 	}
 
 	agentRec, err := h.eng.HireAndBoot(ctx, engine.HireRequest{
-		Name:                 req.Name,
-		Role:                 req.Role,
-		Level:                req.Level,
-		DeptID:               req.DeptID,
-		Provider:             req.Provider,
-		Model:                req.Model,
-		Partner:              req.Partner,
-		ProviderProfile:      req.ProviderProfile,
-		Persona:              req.Persona,
-		Temperament:          req.Temperament,
-		ToolMode:             req.ToolMode,
-		DisabledBuiltinTools: req.DisabledBuiltinTools,
+		Name:            req.Name,
+		Role:            req.Role,
+		Level:           req.Level,
+		DeptID:          req.DeptID,
+		Provider:        req.Provider,
+		Model:           req.Model,
+		Partner:         req.Partner,
+		ProviderProfile: req.ProviderProfile,
+		Persona:         req.Persona,
+		Temperament:     req.Temperament,
+		ToolMode:        req.ToolMode,
 	})
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
@@ -1904,17 +1902,20 @@ func (h *Handler) SearchAllMessages(c fiber.Ctx) error {
 // ---------------------------------------------------------------------------
 
 type agentSettingsDTO struct {
-	Personality          personalityDTO `json:"personality"`
-	AllowedTools         []string       `json:"allowed_tools"`
-	MaxTurns             int            `json:"max_turns"`
-	Provider             string         `json:"provider"`
-	Model                string         `json:"model"`
-	Partner              string         `json:"partner,omitempty"`
-	ProviderProfile      string         `json:"provider_profile,omitempty"`
-	ExternalSkills       []string       `json:"external_skills"`
-	ToolMode             string         `json:"tool_mode"`
-	DisabledBuiltinTools []string       `json:"disabled_builtin_tools"`
-	PermissionMode       string         `json:"permission_mode"`
+	Personality personalityDTO `json:"personality"`
+	// Capabilities is the authoritative grant set. AllowedTools is the derived
+	// tool surface and is read-only: it is recomputed from capabilities on
+	// every save and boot.
+	Capabilities    []string `json:"capabilities"`
+	AllowedTools    []string `json:"allowed_tools"`
+	MaxTurns        int      `json:"max_turns"`
+	Provider        string   `json:"provider"`
+	Model           string   `json:"model"`
+	Partner         string   `json:"partner,omitempty"`
+	ProviderProfile string   `json:"provider_profile,omitempty"`
+	ExternalSkills  []string `json:"external_skills"`
+	ToolMode        string   `json:"tool_mode"`
+	PermissionMode  string   `json:"permission_mode"`
 	// MCP assembly (DSN_40): allow_all_mcp omitted = true (default).
 	MCPServices []string `json:"mcp_services,omitempty"`
 	AllowAllMCP *bool    `json:"allow_all_mcp,omitempty"`
@@ -1959,6 +1960,7 @@ func (h *Handler) GetAgentSettings(c fiber.Ctx) error {
 			Persona:     cfg.Personality.Persona,
 			Temperament: cfg.Personality.Temperament,
 		},
+		Capabilities:         cfg.Capabilities,
 		AllowedTools:         cfg.AllowedTools,
 		MaxTurns:             cfg.MaxTurns,
 		Provider:             a.Provider,
@@ -1967,7 +1969,6 @@ func (h *Handler) GetAgentSettings(c fiber.Ctx) error {
 		ProviderProfile:      cfg.ProviderProfile,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
-		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
 		PermissionMode:       cfg.PermissionMode,
 		MCPServices:          cfg.MCPServices,
 		AllowAllMCP:          cfg.AllowAllMCP,
@@ -1982,16 +1983,18 @@ type agentConfigJSON struct {
 		Persona     string `json:"persona"`
 		Temperament string `json:"temperament"`
 	} `json:"personality"`
-	AllowedTools         []string `json:"allowed_tools"`
-	MaxTurns             int      `json:"max_turns"`
-	ExternalSkills       []string `json:"external_skills"`
-	ToolMode             string   `json:"tool_mode"`
-	DisabledBuiltinTools []string `json:"disabled_builtin_tools"`
-	PermissionMode       string   `json:"permission_mode"`
-	MCPServices          []string `json:"mcp_services,omitempty"`
-	AllowAllMCP          *bool    `json:"allow_all_mcp,omitempty"`
-	Partner              string   `json:"partner,omitempty"`
-	ProviderProfile      string   `json:"provider_profile,omitempty"`
+	// Capabilities must round-trip: UpdateAgentSettings rebuilds the config
+	// from this struct, so an absent field is silently erased on save.
+	Capabilities    []string `json:"capabilities"`
+	AllowedTools    []string `json:"allowed_tools"`
+	MaxTurns        int      `json:"max_turns"`
+	ExternalSkills  []string `json:"external_skills"`
+	ToolMode        string   `json:"tool_mode"`
+	PermissionMode  string   `json:"permission_mode"`
+	MCPServices     []string `json:"mcp_services,omitempty"`
+	AllowAllMCP     *bool    `json:"allow_all_mcp,omitempty"`
+	Partner         string   `json:"partner,omitempty"`
+	ProviderProfile string   `json:"provider_profile,omitempty"`
 	// Round-trip preservation (DSN_47 §3.2 MAJOR-2): these keys already live
 	// in agents.config but were previously absent here, so UpdateAgentSettings
 	// silently dropped them on save.
@@ -2010,10 +2013,14 @@ type modelParamsJSON struct {
 }
 
 type updateAgentSettingsReq struct {
-	Personality  *personalityDTO `json:"personality,omitempty"`
-	AllowedTools *[]string       `json:"allowed_tools,omitempty"`
-	MaxTurns     *int            `json:"max_turns,omitempty"`
-	Provider     string          `json:"provider,omitempty"`
+	Personality *personalityDTO `json:"personality,omitempty"`
+	// Capabilities replaces the agent's grant set. When set, the tool surface
+	// is recomputed from it and any allowed_tools in the same request is
+	// ignored — capabilities are the source of truth.
+	Capabilities *[]string `json:"capabilities,omitempty"`
+	AllowedTools *[]string `json:"allowed_tools,omitempty"`
+	MaxTurns     *int      `json:"max_turns,omitempty"`
+	Provider     string    `json:"provider,omitempty"`
 	// Model (DSN_47 T17): nil = leave unchanged; "" clears the stored model
 	// so the agent falls back to the provider default; non-empty updates it.
 	Model   *string `json:"model,omitempty"`
@@ -2022,13 +2029,12 @@ type updateAgentSettingsReq struct {
 	// boot falls back to legacy type+partner credential resolution; a
 	// non-empty value must reference an existing *enabled* provider config
 	// and is resolved by exact name at boot.
-	ProviderProfile      *string   `json:"provider_profile,omitempty"`
-	ExternalSkills       *[]string `json:"external_skills,omitempty"`
-	ToolMode             *string   `json:"tool_mode,omitempty"`
-	DisabledBuiltinTools *[]string `json:"disabled_builtin_tools,omitempty"`
-	PermissionMode       *string   `json:"permission_mode,omitempty"`
-	MCPServices          *[]string `json:"mcp_services,omitempty"`
-	AllowAllMCP          *bool     `json:"allow_all_mcp,omitempty"`
+	ProviderProfile *string   `json:"provider_profile,omitempty"`
+	ExternalSkills  *[]string `json:"external_skills,omitempty"`
+	ToolMode        *string   `json:"tool_mode,omitempty"`
+	PermissionMode  *string   `json:"permission_mode,omitempty"`
+	MCPServices     *[]string `json:"mcp_services,omitempty"`
+	AllowAllMCP     *bool     `json:"allow_all_mcp,omitempty"`
 	// ModelParams (DSN_47 §3.2): nil = leave unchanged; a non-nil object
 	// replaces the stored overrides (an empty `{}` clears them so boot falls
 	// back to the temperament-derived default).
@@ -2062,6 +2068,11 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 	if req.AllowedTools != nil {
 		cfg.AllowedTools = *req.AllowedTools
 	}
+	if req.Capabilities != nil {
+		caps := engine.NormalizeCapabilities(*req.Capabilities)
+		cfg.Capabilities = engine.CapabilityStrings(caps)
+		cfg.AllowedTools = engine.ToolsForCapabilities(caps)
+	}
 	if req.MaxTurns != nil {
 		cfg.MaxTurns = *req.MaxTurns
 	}
@@ -2084,9 +2095,6 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 			return fiber.NewError(fiber.StatusBadRequest, "tool_mode must be 'restricted' or 'open'")
 		}
 		cfg.ToolMode = mode
-	}
-	if req.DisabledBuiltinTools != nil {
-		cfg.DisabledBuiltinTools = *req.DisabledBuiltinTools
 	}
 	if req.PermissionMode != nil {
 		mode := *req.PermissionMode
@@ -2189,6 +2197,7 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 			Persona:     cfg.Personality.Persona,
 			Temperament: cfg.Personality.Temperament,
 		},
+		Capabilities:         cfg.Capabilities,
 		AllowedTools:         cfg.AllowedTools,
 		MaxTurns:             cfg.MaxTurns,
 		Provider:             a.Provider,
@@ -2197,7 +2206,6 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		ProviderProfile:      cfg.ProviderProfile,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
-		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
 		PermissionMode:       cfg.PermissionMode,
 		MCPServices:          cfg.MCPServices,
 		AllowAllMCP:          cfg.AllowAllMCP,

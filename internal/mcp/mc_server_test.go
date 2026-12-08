@@ -462,10 +462,27 @@ func TestMcAuditToolCall(t *testing.T) {
 
 // ─── provider bridge ────────────────────────────────────────────────
 
+// TestMcAsProviderTools_CapabilityFilter pins the tool-surface gate: a
+// non-nil allow list hides every tool outside it, an empty list hides all, and
+// nil keeps the legacy expose-everything behaviour. Without this gate an
+// executive agent could see (and emit) corpit_run_shell.
+func TestMcAsProviderTools_CapabilityFilter(t *testing.T) {
+	env := mcNewEnv(t)
+
+	none := env.server.AsProviderTools(env.agents["CEO"].ID, "Alice", env.corp.ID, []string{})
+	assert.Empty(t, none, "empty allow list must expose nothing")
+
+	onlyCore := env.server.AsProviderTools(env.agents["CEO"].ID, "Alice", env.corp.ID,
+		[]string{"corpit_whoami", "corpit_read_file"})
+	require.Len(t, onlyCore, 2)
+	names := []string{onlyCore[0].Name, onlyCore[1].Name}
+	assert.ElementsMatch(t, []string{"corpit_whoami", "corpit_read_file"}, names)
+}
+
 func TestMcAsProviderTools(t *testing.T) {
 	env := mcNewEnv(t)
 
-	defs := env.server.AsProviderTools(env.agents["CEO"].ID, "Alice", env.corp.ID)
+	defs := env.server.AsProviderTools(env.agents["CEO"].ID, "Alice", env.corp.ID, nil)
 	require.Len(t, defs, len(mcAllToolNames))
 
 	byName := map[string]int{}

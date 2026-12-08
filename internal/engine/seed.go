@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/ProjAnvil/Corpit/internal/config"
@@ -14,64 +15,25 @@ import (
 	"github.com/ProjAnvil/Corpit/internal/templates"
 )
 
-// defaultAgentTools are always available and cannot be removed.
-var defaultAgentTools = []string{
-	"corpit_whoami",
-	"corpit_list_colleagues",
-	"corpit_get_agent_status",
-	"corpit_send_message",
-	"corpit_get_messages",
-	"corpit_list_rooms",
-	"corpit_list_members",
-	"corpit_invite_agent",
-	"corpit_direct_message",
-	"corpit_leave_room",
-	"corpit_store_memory",
-	"corpit_search_memory",
-	"corpit_recall_memory",
-	"corpit_list_my_tasks",
-	"corpit_update_task_status",
-}
-
 // defaultTemplateProvider is the engine every templated agent runs on.
 const defaultTemplateProvider = "langchain"
 
-// toolsForLevel returns the full list of tools an agent at the given level should have.
-func toolsForLevel(level string) []string {
-	base := make([]string, len(defaultAgentTools))
-	copy(base, defaultAgentTools)
-	switch level {
-	case "CEO":
-		return append(base,
-			"corpit_create_room",
-			"corpit_create_task",
-			"corpit_create_subtask",
-			"corpit_assign_task",
-			"corpit_remove_member",
-			"corpit_transition_phase",
-		)
-	case "VP":
-		return append(base,
-			"corpit_create_room",
-			"corpit_create_task",
-			"corpit_create_subtask",
-			"corpit_assign_task",
-			"corpit_remove_member",
-			"corpit_transition_phase",
-		)
-	case "Manager":
-		return append(base,
-			"corpit_create_room",
-			"corpit_create_task",
-			"corpit_create_subtask",
-			"corpit_transition_phase",
-		)
-	case "IC":
-		return append(base,
-			"corpit_create_subtask",
-		)
+// resolveCapabilities returns the grant set a new agent of this level starts
+// with: the explicit template/agent list when present, otherwise the level's
+// default grants. Unknown names are dropped by NormalizeCapabilities; an
+// explicit list that normalizes to nothing also falls back, so a typo cannot
+// leave an agent with no tools at all.
+func resolveCapabilities(level string, explicit []string) []Capability {
+	if caps := NormalizeCapabilities(explicit); len(caps) > 0 {
+		return caps
 	}
-	return base
+	return CapabilitiesForLevel(level)
+}
+
+// toolsForLevel returns the tool names a level's default grant set exposes.
+// Kept as a thin wrapper so seeding and tests share one derivation path.
+func toolsForLevel(level string) []string {
+	return ToolsForCapabilities(CapabilitiesForLevel(level))
 }
 
 // defaultPersonaForRole returns a fallback persona for roles seeded before
@@ -122,14 +84,50 @@ func (e *Engine) personaByRoleFromTemplates(ctx context.Context) map[string]stri
 	return out
 }
 
-// PatchAgentDefaults fills in empty persona and allowed_tools for existing agents.
-// This is safe to call on every startup — only agents with missing data are updated.
+// capabilitiesByRoleFromTemplates maps a role display name to the capability
+// grants its role template carries. Templates are the reviewable source of
+// truth: the DB row is seeded from YAML and re-synced on every boot, so an
+// operator editing the template changes every new hire's grant set.
+func (e *Engine) capabilitiesByRoleFromTemplates(ctx context.Context) map[string][]string {
+	out := make(map[string][]string)
+	if e.corpID == "" {
+		return out
+	}
+	list, err := e.CorpManager.ListRoleTemplates(ctx, e.corpID)
+	if err != nil {
+		e.logger.Warn("could not read role templates for capability patch", "error", err)
+		return out
+	}
+	for _, t := range list {
+		if strings.TrimSpace(t.Capabilities) == "" {
+			continue
+		}
+		var caps []string
+		if err := json.Unmarshal([]byte(t.Capabilities), &caps); err != nil {
+			continue
+		}
+		out[t.DisplayName] = caps
+	}
+	return out
+}
+
+// PatchAgentDefaults fills in missing persona, capability grants and the
+// derived tool surface for agents that already exist in the database.
+//
+// Safe to call on every startup. Two rules:
+//   - Capabilities are filled only when empty; an existing grant set is never
+//     overwritten, because an operator may have narrowed it deliberately.
+//   - AllowedTools is RECOMPUTED on every run from the capability set. It is a
+//     derived field, and the pre-capability versions of it were never enforced
+//     — which is exactly how CEO-level agents ended up carrying shell tools in
+//     their stored list. Recomputing migrates those rows on first boot.
 func (e *Engine) PatchAgentDefaults(ctx context.Context) error {
 	agents, err := e.OrgManager.ListAgents(ctx)
 	if err != nil {
 		return fmt.Errorf("list agents for patch: %w", err)
 	}
 	fromTemplates := e.personaByRoleFromTemplates(ctx)
+	capsFromTemplates := e.capabilitiesByRoleFromTemplates(ctx)
 
 	for _, ag := range agents {
 		var cfg config.AgentConfig
@@ -148,8 +146,15 @@ func (e *Engine) PatchAgentDefaults(ctx context.Context) error {
 			}
 		}
 
-		if len(cfg.AllowedTools) == 0 {
-			cfg.AllowedTools = toolsForLevel(ag.Level)
+		if len(cfg.Capabilities) == 0 {
+			caps := resolveCapabilities(ag.Level, capsFromTemplates[ag.Role])
+			cfg.Capabilities = CapabilityStrings(caps)
+			changed = true
+		}
+
+		derived := ToolsForCapabilities(NormalizeCapabilities(cfg.Capabilities))
+		if !slices.Equal(cfg.AllowedTools, derived) {
+			cfg.AllowedTools = derived
 			changed = true
 		}
 
@@ -164,7 +169,8 @@ func (e *Engine) PatchAgentDefaults(ctx context.Context) error {
 			if err := e.OrgManager.UpdateAgent(ctx, ag); err != nil {
 				e.logger.Warn("failed to patch agent defaults", "agent", ag.Name, "error", err)
 			} else {
-				e.logger.Info("patched agent defaults", "agent", ag.Name, "role", ag.Role)
+				e.logger.Info("patched agent defaults", "agent", ag.Name, "role", ag.Role,
+					"capabilities", cfg.Capabilities, "tools", len(cfg.AllowedTools))
 			}
 		}
 	}
@@ -270,6 +276,7 @@ func (e *Engine) seedCorp(ctx context.Context, tmpl *templates.CorpTemplate, cor
 	for _, member := range tmpl.Team {
 		role := rolesByName[member.Role]
 
+		caps := resolveCapabilities(role.Level, role.Capabilities)
 		agentCfg := config.AgentConfig{
 			Name:     member.Name,
 			Role:     role.DisplayName,
@@ -280,7 +287,8 @@ func (e *Engine) seedCorp(ctx context.Context, tmpl *templates.CorpTemplate, cor
 				Persona:     role.Persona,
 				Temperament: member.Temperament,
 			},
-			AllowedTools: toolsForLevel(role.Level),
+			Capabilities: CapabilityStrings(caps),
+			AllowedTools: ToolsForCapabilities(caps),
 			ToolMode:     config.ToolModeRestricted,
 		}
 		cfgJSON, _ := json.Marshal(agentCfg)
@@ -400,9 +408,22 @@ func roleTemplatesFor(corpID string, tmpl *templates.CorpTemplate) []repository.
 			DefaultModel:    model,
 			Skills:          skills,
 			Personality:     rolePersonalityJSON(r.Persona),
+			Capabilities:    roleCapabilitiesJSON(r.Level, r.Capabilities),
 		})
 	}
 	return out
+}
+
+// roleCapabilitiesJSON renders the Capabilities column for a role template:
+// the template's explicit list when it has one, otherwise the level default.
+// Templates therefore always carry a concrete grant set, which is what the
+// agent seeder and the startup patch read back.
+func roleCapabilitiesJSON(level string, explicit []string) string {
+	data, err := json.Marshal(CapabilityStrings(resolveCapabilities(level, explicit)))
+	if err != nil {
+		return "[]"
+	}
+	return string(data)
 }
 
 // rolePersonalityJSON renders the Personality column for a role template.

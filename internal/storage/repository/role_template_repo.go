@@ -9,17 +9,21 @@ import (
 
 // RoleTemplate represents a row in the role_templates table.
 type RoleTemplate struct {
-	ID                   string
-	CorpID               string
-	Name                 string
-	DisplayName          string
-	Level                string
-	Category             string // executive, engineering, product, operations
-	MaxCount             int    // 0 = unlimited
-	DefaultProvider      string
-	DefaultModel         string
-	Personality          string // JSON
-	Skills               string // JSON
+	ID              string
+	CorpID          string
+	Name            string
+	DisplayName     string
+	Level           string
+	Category        string // executive, engineering, product, operations
+	MaxCount        int    // 0 = unlimited
+	DefaultProvider string
+	DefaultModel    string
+	Personality     string // JSON
+	Skills          string // JSON
+	// Capabilities is a JSON array of capability names. It is the reviewable
+	// grant set for this position: agents hired from the template inherit it,
+	// and the startup patch re-derives each agent's tool surface from it.
+	Capabilities         string
 	SystemPromptTemplate string
 	CreatedAt            time.Time
 }
@@ -38,11 +42,12 @@ func (r *RoleTemplateRepo) Create(ctx context.Context, tmpl *RoleTemplate) error
 		tmpl.ID = NewID()
 	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO role_templates (id, corp_id, name, display_name, level, category, max_count, default_provider, default_model, personality, skills, system_prompt_template)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO role_templates (id, corp_id, name, display_name, level, category, max_count, default_provider, default_model, personality, skills, capabilities, system_prompt_template)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		tmpl.ID, tmpl.CorpID, tmpl.Name, tmpl.DisplayName, tmpl.Level,
 		tmpl.Category, tmpl.MaxCount,
-		tmpl.DefaultProvider, tmpl.DefaultModel, tmpl.Personality, tmpl.Skills, tmpl.SystemPromptTemplate)
+		tmpl.DefaultProvider, tmpl.DefaultModel, tmpl.Personality, tmpl.Skills,
+		tmpl.Capabilities, tmpl.SystemPromptTemplate)
 	if err != nil {
 		return fmt.Errorf("insert role template: %w", err)
 	}
@@ -54,12 +59,13 @@ func (r *RoleTemplateRepo) GetByID(ctx context.Context, id string) (*RoleTemplat
 	err := r.db.QueryRowContext(ctx,
 		`SELECT id, corp_id, name, display_name, level, COALESCE(category,'engineering'), COALESCE(max_count,0),
 		        default_provider, default_model,
-		        COALESCE(personality,''), COALESCE(skills,''), COALESCE(system_prompt_template,''), created_at
+		        COALESCE(personality,''), COALESCE(skills,''), COALESCE(capabilities,''),
+		        COALESCE(system_prompt_template,''), created_at
 		 FROM role_templates WHERE id = ?`, id).
 		Scan(&tmpl.ID, &tmpl.CorpID, &tmpl.Name, &tmpl.DisplayName, &tmpl.Level,
 			&tmpl.Category, &tmpl.MaxCount,
 			&tmpl.DefaultProvider, &tmpl.DefaultModel, &tmpl.Personality, &tmpl.Skills,
-			&tmpl.SystemPromptTemplate, &tmpl.CreatedAt)
+			&tmpl.Capabilities, &tmpl.SystemPromptTemplate, &tmpl.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("get role template: %w", err)
 	}
@@ -70,7 +76,8 @@ func (r *RoleTemplateRepo) ListByCorpID(ctx context.Context, corpID string) ([]*
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT id, corp_id, name, display_name, level, COALESCE(category,'engineering'), COALESCE(max_count,0),
 		        default_provider, default_model,
-		        COALESCE(personality,''), COALESCE(skills,''), COALESCE(system_prompt_template,''), created_at
+		        COALESCE(personality,''), COALESCE(skills,''), COALESCE(capabilities,''),
+		        COALESCE(system_prompt_template,''), created_at
 		 FROM role_templates WHERE corp_id = ? ORDER BY created_at`, corpID)
 	if err != nil {
 		return nil, fmt.Errorf("list role templates: %w", err)
@@ -83,7 +90,7 @@ func (r *RoleTemplateRepo) ListByCorpID(ctx context.Context, corpID string) ([]*
 		if err := rows.Scan(&tmpl.ID, &tmpl.CorpID, &tmpl.Name, &tmpl.DisplayName, &tmpl.Level,
 			&tmpl.Category, &tmpl.MaxCount,
 			&tmpl.DefaultProvider, &tmpl.DefaultModel, &tmpl.Personality, &tmpl.Skills,
-			&tmpl.SystemPromptTemplate, &tmpl.CreatedAt); err != nil {
+			&tmpl.Capabilities, &tmpl.SystemPromptTemplate, &tmpl.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan role template: %w", err)
 		}
 		templates = append(templates, tmpl)
@@ -96,12 +103,13 @@ func (r *RoleTemplateRepo) FindByName(ctx context.Context, corpID, name string) 
 	err := r.db.QueryRowContext(ctx,
 		`SELECT id, corp_id, name, display_name, level, COALESCE(category,'engineering'), COALESCE(max_count,0),
 		        default_provider, default_model,
-		        COALESCE(personality,''), COALESCE(skills,''), COALESCE(system_prompt_template,''), created_at
+		        COALESCE(personality,''), COALESCE(skills,''), COALESCE(capabilities,''),
+		        COALESCE(system_prompt_template,''), created_at
 		 FROM role_templates WHERE corp_id = ? AND name = ?`, corpID, name).
 		Scan(&tmpl.ID, &tmpl.CorpID, &tmpl.Name, &tmpl.DisplayName, &tmpl.Level,
 			&tmpl.Category, &tmpl.MaxCount,
 			&tmpl.DefaultProvider, &tmpl.DefaultModel, &tmpl.Personality, &tmpl.Skills,
-			&tmpl.SystemPromptTemplate, &tmpl.CreatedAt)
+			&tmpl.Capabilities, &tmpl.SystemPromptTemplate, &tmpl.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("find role template by name: %w", err)
 	}
@@ -112,11 +120,11 @@ func (r *RoleTemplateRepo) Update(ctx context.Context, tmpl *RoleTemplate) error
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE role_templates SET name=?, display_name=?, level=?, category=?, max_count=?,
 		        default_provider=?, default_model=?,
-		        personality=?, skills=?, system_prompt_template=?
+		        personality=?, skills=?, capabilities=?, system_prompt_template=?
 		 WHERE id = ?`,
 		tmpl.Name, tmpl.DisplayName, tmpl.Level, tmpl.Category, tmpl.MaxCount,
 		tmpl.DefaultProvider, tmpl.DefaultModel,
-		tmpl.Personality, tmpl.Skills, tmpl.SystemPromptTemplate, tmpl.ID)
+		tmpl.Personality, tmpl.Skills, tmpl.Capabilities, tmpl.SystemPromptTemplate, tmpl.ID)
 	if err != nil {
 		return fmt.Errorf("update role template: %w", err)
 	}
@@ -136,6 +144,7 @@ func (r *RoleTemplateRepo) Upsert(ctx context.Context, tmpl *RoleTemplate) error
 		existing.DefaultModel = tmpl.DefaultModel
 		existing.Personality = tmpl.Personality
 		existing.Skills = tmpl.Skills
+		existing.Capabilities = tmpl.Capabilities
 		existing.SystemPromptTemplate = tmpl.SystemPromptTemplate
 		return r.Update(ctx, existing)
 	}

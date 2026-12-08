@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Prompt locale infrastructure: `agent.Locale` (`zh-CN` default, `en`), resolved per agent from `agents.config.locale`, falling back to the corp-level `locale` setting. Every prompt layer now renders from `internal/agent/promptstrings.go`, so one prompt never mixes languages. The per-turn role contract and the compaction workspace contract follow the same locale.
+- Org-tree prompt layer (`# 汇报关系` / `# Reporting Line`): manager, direct reports, chain of command and department purpose, resolved through `Engine.ReportingLineFor`. An executive that cannot name its reports has only one way to get work done — doing it itself.
+- `corpit_org_tree` tool: read-only corporate tree plus the caller's own position (manager, direct reports, chain). Core capability, so every agent can look up who owns what instead of guessing or executing.
+- Capability-based authorization (DSN_53): job level no longer decides what an agent can do. Twelve capabilities are bound to the tool registry (`internal/engine/capability.go`); an agent's grant set is seeded from its role template, stored in `agents.config.capabilities`, and resolved to a concrete tool surface at boot. `exec.shell` / `exec.python` are granted only at IC, so an executive position cannot see or emit a shell call — the reported "CEO became the executor" drift.
+- `PermissionManager.CheckCall` — per-call authorization: capability ownership, org matrix, and argument guards (empty command, absolute blacklist) all fail closed. Wired into both MCP dispatch paths alongside the existing resource/action check.
+- `Engine.CheckArtifactType` — artifact contract: CEO / VP may write documents but not code files; violations return an actionable delegation message and emit a `role.boundary_violation` audit row.
+- System prompt `# 你的职权（capabilities）` layer, stating grants and, explicitly, what is not granted.
+- `Provider.QueryOptions.BoundaryReminder` — the role/authority contract is appended to every turn instead of being stated once at agent boot, because adherence decays with conversation length.
+- `role_templates.capabilities` (migration: global V8 / full V29), plus optional `roles[].capabilities` in corp template YAML. Templates ship level defaults; roles that only produce artifacts (designers, writers, editors) opt out of `exec.*` explicitly.
+- Native shell surface: `corpit_run_shell` runs `bash -c` in the caller's working scope (corp workspace, or the agent's narrowed `workspace_scope`), with an optional in-scope `cwd`, a 120 s default / 600 s maximum timeout, 64 KiB caps per stream, process-group kill on timeout, credential-shaped env vars stripped, and the absolute command blacklist applied before spawn. Non-zero exits are returned as `exit_code` with output, not raised as tool errors. Gated by `File/Execute` permission and a dedicated `shell` rate-limit bucket.
+- `engine.ShellRunner` / `engine.RunShell` — the executor behind the tool, testable without an Engine.
+
+### Changed
+- Behavioral guidelines no longer embed a tool catalogue. Tool descriptions reach the model through the tool schema; the prose copy had drifted (it still forbade "Bash", a built-in removed in DSN_45). Guidelines are behaviour only, 12 rules, localized.
+- `MCPToolBridge.AsProviderTools` takes the agent's allowed tool list and filters the exposed surface. A tool with no owning capability is never exposed — a new tool stays unreachable until someone decides which capability grants it.
+- The level permission matrix no longer grants `File/Execute` (or `File/Delete`) to CEO, VP or Manager; IC keeps execute, which is where production happens.
+- `PatchAgentDefaults` now backfills `capabilities` for existing agents and recomputes `allowed_tools` from them on every boot. The stored list was never enforced, so this pass also removes shell tools from executive rows that had inherited them.
+- Agent settings API carries `capabilities` (authoritative) and returns `allowed_tools` as a derived, read-only surface.
+- `corpit_run_shell` is registered on the same MCP bridge as every other `corpit_*` tool, so it inherits permission checks, rate limiting, auditing and tool-call trace aspects.
+
+### Removed
+- Dead Claude-CLI era surface that no production path consumed: `config.DefaultBuiltinTools`, `AgentConfig.DisabledBuiltinTools` (plus its API fields), `provider.QueryOptions.DisabledBuiltinTools`, `provider.ToolSandboxEnforcer`, `provider.QueryOptions.SandboxEnforcer`, `engine.SandboxEnforcer` (DSN_26 state machine) and its tests, `engine.Engine.EnableSandboxEnforcement` / `SandboxReadMode`, `config.SandboxConfig`, and `computeDisabledBuiltins`. The langchain engine never read any of them, so they documented a sandbox that could not run.
+
 ## [0.1.1] - 2026-12-07
 
 ### Added

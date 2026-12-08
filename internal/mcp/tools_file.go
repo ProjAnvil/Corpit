@@ -89,6 +89,9 @@ func (s *Server) handleWriteFile(ctx context.Context, session *Session, args map
 	if err != nil {
 		return nil, err
 	}
+	if err := s.engine.CheckArtifactType(ctx, session.AgentID, abs); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return nil, fmt.Errorf("create parent dirs: %w", err)
 	}

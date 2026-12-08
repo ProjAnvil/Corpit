@@ -95,7 +95,9 @@ func TestOpenBypass_RestrictedDoesNotBypass(t *testing.T) {
 	for _, lvl := range []string{"VP", "Manager", "IC"} {
 		ag := createTestAgentWithConfig(t, db, corp.ID, "Agent-"+lvl, "Role", lvl, "restricted")
 
-		result := permMgr.Check(ctx, ag.ID, engine.ResourceFile, engine.ActionExecute)
+		// file/delete is denied at every level; it is the pair that proves
+		// the restricted tier is still subject to the role matrix.
+		result := permMgr.Check(ctx, ag.ID, engine.ResourceFile, engine.ActionDelete)
 		assert.False(t, result.Allowed, "%s on restricted tier must NOT bypass role-default deny", lvl)
 	}
 }
@@ -109,7 +111,7 @@ func TestOpenBypass_SupervisedDoesNotBypass(t *testing.T) {
 
 	ic := createTestAgentWithConfig(t, db, corp.ID, "Dev", "SWE", "IC", "supervised")
 
-	result := permMgr.Check(ctx, ic.ID, engine.ResourceFile, engine.ActionExecute)
+	result := permMgr.Check(ctx, ic.ID, engine.ResourceFile, engine.ActionDelete)
 	assert.False(t, result.Allowed, "supervised tier must NOT bypass role-default deny")
 }
 
@@ -136,7 +138,7 @@ func TestOpenBypass_MissingPermissionModeDefaultsToRestricted(t *testing.T) {
 
 	ic := createTestAgentWithConfig(t, db, corp.ID, "Dev", "SWE", "IC", "")
 
-	result := permMgr.Check(ctx, ic.ID, engine.ResourceFile, engine.ActionExecute)
+	result := permMgr.Check(ctx, ic.ID, engine.ResourceFile, engine.ActionDelete)
 	assert.False(t, result.Allowed, "empty permission_mode must resolve to restricted (no bypass)")
 }
 

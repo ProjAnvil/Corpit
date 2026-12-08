@@ -25,6 +25,9 @@ func makeTestProfile() agent.Profile {
 			Persona: "我是一个注重数据驱动的技术领导者，喜欢用架构图和代码审查来推动团队前进。沟通风格偏正式，做决策讲究有理有据。",
 		},
 		MaxTurns: 10,
+		// English assertions in this file: pin the prompt language so a
+		// default-locale change cannot silently rewrite what is asserted.
+		Locale: "en",
 	}
 }
 
@@ -76,16 +79,16 @@ func TestPromptBuilder_ReportsTo_Empty(t *testing.T) {
 	profile.ReportsTo = ""
 	builder := agent.NewPromptBuilder(profile).WithCorp("Corp", "M")
 	prompt := builder.Build()
-	assert.Contains(t, prompt, "Board of Directors")
+	assert.Contains(t, prompt, "None (you report directly to the user)")
 }
 
 func TestPromptBuilder_GroupConversationProtocol(t *testing.T) {
 	profile := makeTestProfile()
 	builder := agent.NewPromptBuilder(profile).WithCorp("TestCorp", "Mission")
 	prompt := builder.Build()
-	assert.Contains(t, prompt, "Group Conversation Protocol")
+	assert.Contains(t, prompt, "Group conversation")
 	assert.Contains(t, prompt, "[PASS]")
-	assert.Contains(t, prompt, "Speak only when you have value to add")
+	assert.Contains(t, prompt, "Speak only when you add value")
 	assert.Contains(t, prompt, "Never repeat")
 }
 

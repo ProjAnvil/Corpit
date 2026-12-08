@@ -41,6 +41,8 @@ type Profile struct {
 	// short handle. Resolution is case-insensitive and must be unique
 	// across the corp to fire. Omit or leave nil to disable alias matching.
 	Aliases []string `json:"aliases,omitempty"`
+	// Locale selects the prompt language ("zh-CN" default, "en").
+	Locale string `json:"locale,omitempty"`
 }
 
 // Temperament represents the agent's personality style, mapped to a provider temperature.

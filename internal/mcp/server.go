@@ -304,7 +304,7 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 
 	// Permission check (RBAC)
 	if s.engine != nil && s.engine.PermissionManager != nil {
-		if err := checkToolPermission(ctx, s.engine.PermissionManager, session.AgentID, params.Name); err != nil {
+		if err := checkToolPermission(ctx, s.engine.PermissionManager, session.AgentID, params.Name, params.Arguments); err != nil {
 			s.logToolEvent(session, params.Name, "permission_denied", map[string]any{
 				"error": err.Error(),
 				"args":  redactArgs(params.Arguments),
@@ -524,6 +524,8 @@ func (s *Server) registerAllTools() {
 	s.registerWebTools()
 	s.registerSocialTools()
 	s.registerFileTools()
+	s.registerShellTools()
+	s.registerOrgTools()
 }
 
 // toolRateCategory maps tool names to rate limit categories.
@@ -537,6 +539,8 @@ func toolRateCategory(tool string) string {
 		return "dm"
 	case strings.HasPrefix(tool, "corpit_store_memory") || strings.HasPrefix(tool, "corpit_search_memory"):
 		return "memory"
+	case tool == "corpit_run_shell":
+		return "shell"
 	default:
 		return "default"
 	}
@@ -656,16 +660,33 @@ func (s *Server) getLastCreatedRoom(agentID string) (lastRoomEntry, bool) {
 
 // ─── Agent tool bridge ─────────────────────────────────────────────
 
-// AsProviderTools converts all registered MCP tools into provider.ToolDefinition
+// AsProviderTools converts registered MCP tools into provider.ToolDefinition
 // by binding an internal session for the given agent. This allows agents to call
 // MCP tools directly (with rate limiting, auditing, and logging) without HTTP.
-func (s *Server) AsProviderTools(agentID, agentName, corpID string) []provider.ToolDefinition {
+//
+// allowed is the agent's capability-derived tool surface. A non-nil slice is
+// enforced: tools outside it are never converted, so the model cannot see —
+// let alone emit — a call it has no capability for. nil keeps the legacy
+// "expose everything" behaviour, used by tests and by callers that have not
+// resolved a grant set.
+func (s *Server) AsProviderTools(agentID, agentName, corpID string, allowed []string) []provider.ToolDefinition {
 	session := s.CreateInternalSession(agentID, agentName, corpID)
 	schemas := s.tools.List()
+
+	var allow map[string]bool
+	if allowed != nil {
+		allow = make(map[string]bool, len(allowed))
+		for _, name := range allowed {
+			allow[name] = true
+		}
+	}
 
 	defs := make([]provider.ToolDefinition, 0, len(schemas))
 	for _, schema := range schemas {
 		toolName := schema.Name
+		if allow != nil && !allow[toolName] {
+			continue
+		}
 		defs = append(defs, provider.ToolDefinition{
 			Name:        schema.Name,
 			Description: schema.Description,
@@ -687,7 +708,7 @@ func (s *Server) bridgeHandler(session *Session, toolName string) provider.ToolH
 
 		// Permission check (RBAC)
 		if s.engine != nil && s.engine.PermissionManager != nil {
-			if err := checkToolPermission(ctx, s.engine.PermissionManager, session.AgentID, toolName); err != nil {
+			if err := checkToolPermission(ctx, s.engine.PermissionManager, session.AgentID, toolName, args); err != nil {
 				slog.Warn("mcp bridge: permission denied", "tool", toolName, "agent", session.AgentID, "error", err)
 				s.logToolEvent(session, toolName, "permission_denied", map[string]any{
 					"error": err.Error(),

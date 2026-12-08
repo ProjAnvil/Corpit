@@ -5,46 +5,59 @@ import (
 	"strings"
 )
 
-// PromptBuilder constructs multi-layered system prompts per DESIGN.md §6.4.
+// PromptBuilder constructs the layered system prompt.
+//
+// Every literal comes from promptStrings (promptstrings.go): a layer must not
+// hardcode prose, or the prompt drifts into language mixing. The layer order is
+// deliberate — identity first (who am I), then organization (where do I sit),
+// then authority (what may I do), then boundaries (where may I do it), then
+// behavior (how do I talk).
 type PromptBuilder struct {
 	profile        Profile
 	colleagues     []ColleagueInfo
+	reporting      *ReportingLine
 	skills         []SkillContent
 	memories       []MemorySnippet
 	dynamicOffsets *DynamicOffsets
 	corpName       string
 	corpMission    string
-	toolPrefix     string // e.g. "mcp__corp__" — prepended to tool names in guidelines
-	permissionTier string // DSN_26 tier: "restricted" | "open" | "supervised"
+	permissionTier string // "restricted" | "open" | "supervised"
 	workspace      *WorkspaceContract
+	capabilities   []string // granted capability names
+	locale         Locale
 }
 
-// WorkspaceContract states the agent's filesystem boundaries as ground
-// truth in the system prompt (harness layer ①: the prompt half of
-// "prompt guidance + hook backstop"). The mechanical backstop is the PreToolUse
-// sandbox enforcer; this layer tells the agent where work belongs so it
-// cooperates instead of discovering the wall by collision.
+// ReportingLine is the agent's place in the org tree, injected as its own
+// layer and queryable at runtime through the corpit_org_tree tool.
+//
+// Titles alone do not tell a model who works for it. An executive that cannot
+// name its reports has only one way to get work done: do it itself — which is
+// the role drift this layer exists to prevent.
+type ReportingLine struct {
+	// Manager is the direct supervisor. Nil means the agent reports to the
+	// user (typically the CEO).
+	Manager *ColleagueInfo
+	// DirectReports are the agents whose ReportsTo is this agent.
+	DirectReports []ColleagueInfo
+	// Chain is the full chain of command, nearest first, excluding self.
+	Chain []ColleagueInfo
+	// DeptDescription is the department's stated purpose, when known.
+	DeptDescription string
+}
+
+// WorkspaceContract states the agent's filesystem boundaries as ground truth.
 type WorkspaceContract struct {
-	// ScopeDir is the agent's working directory (CWD) — the corp
-	// workspace, or a narrowed subpath under workspace_scope.
+	// ScopeDir is the agent's working directory (CWD).
 	ScopeDir string
-	// PrivateDir is the agent's personal scratch directory
-	// ({agent workspace}/output) for drafts and intermediates.
+	// PrivateDir is the agent's personal scratch directory.
 	PrivateDir string
-	// Narrowed reports whether ScopeDir is stricter than the corp-wide
-	// shared workspace (workspace_scope configured).
+	// Narrowed reports whether ScopeDir is stricter than the corp workspace.
 	Narrowed bool
 }
 
-// SkillContent holds parsed skill file content for injection.
-//
-// In the DSN_33 progressive-disclosure model, bootAgent populates Name and
-// Description for the Level 0 index (shown in the system prompt) and leaves
-// Content empty. Full Content is served on demand by the corpit_skill_view
-// MCP tool, which reads from the skills table's file_path. The Content field
-// is retained for API compatibility but is no longer read by buildSkillsLayer
-// (the former §8.4 inline-fallback was removed in the dev-phase simplified
-// model, DSN_33 §8).
+// SkillContent holds a skill's Level 0 index entry (DSN_33 progressive
+// disclosure): Name and Description only. Full instructions are served on
+// demand by corpit_skill_view.
 type SkillContent struct {
 	Name        string
 	Description string
@@ -58,9 +71,16 @@ type MemorySnippet struct {
 	Importance float64
 }
 
-// NewPromptBuilder creates a new builder for the given agent profile.
+// NewPromptBuilder creates a builder for the given agent profile. The locale
+// defaults to the profile's, then to Chinese.
 func NewPromptBuilder(profile Profile) *PromptBuilder {
-	return &PromptBuilder{profile: profile}
+	return &PromptBuilder{profile: profile, locale: ResolveLocale(profile.Locale)}
+}
+
+// WithLocale overrides the prompt language.
+func (b *PromptBuilder) WithLocale(l Locale) *PromptBuilder {
+	b.locale = ResolveLocale(string(l))
+	return b
 }
 
 // WithCorp sets company context.
@@ -70,172 +90,193 @@ func (b *PromptBuilder) WithCorp(name, mission string) *PromptBuilder {
 	return b
 }
 
-// WithColleagues sets organizational context.
+// WithColleagues sets the colleague list.
 func (b *PromptBuilder) WithColleagues(colleagues []ColleagueInfo) *PromptBuilder {
 	b.colleagues = colleagues
 	return b
 }
 
-// WithSkills sets loaded skill file contents.
+// WithReportingLine sets the org-tree slice for this agent.
+func (b *PromptBuilder) WithReportingLine(line *ReportingLine) *PromptBuilder {
+	b.reporting = line
+	return b
+}
+
+// WithSkills sets the skill index.
 func (b *PromptBuilder) WithSkills(skills []SkillContent) *PromptBuilder {
 	b.skills = skills
 	return b
 }
 
-// WithMemories sets high-importance memories for system prompt injection.
+// WithMemories sets high-importance memories.
 func (b *PromptBuilder) WithMemories(memories []MemorySnippet) *PromptBuilder {
 	b.memories = memories
 	return b
 }
 
-// WithToolPrefix sets the prefix prepended to tool names in the guidelines layer.
-// For Claude providers, this is typically "mcp__<serverKey>__".
-func (b *PromptBuilder) WithToolPrefix(prefix string) *PromptBuilder {
-	b.toolPrefix = prefix
-	return b
-}
-
-// WithDynamicPersonality injects behavioral offsets derived from social interaction history.
+// WithDynamicPersonality injects behavioral offsets from the social graph.
 func (b *PromptBuilder) WithDynamicPersonality(offsets *DynamicOffsets) *PromptBuilder {
 	b.dynamicOffsets = offsets
 	return b
 }
 
-// WithPermissionTier injects the agent's current DSN_26 permission tier
-// (restricted/open/supervised) so the system prompt can state the agent's
-// execution capabilities as ground truth (PROD P2-1). Empty/unrecognized
-// values are ignored and produce no permission-context layer.
+// WithPermissionTier injects the execution tier as ground truth.
 func (b *PromptBuilder) WithPermissionTier(tier string) *PromptBuilder {
 	b.permissionTier = tier
 	return b
 }
 
-// WithWorkspaceContract injects the agent's filesystem boundary contract
-// (working scope + private scratch dir). Nil fields are omitted; a nil
-// contract produces no layer.
+// WithCapabilities injects the capability grant set.
+func (b *PromptBuilder) WithCapabilities(caps []string) *PromptBuilder {
+	b.capabilities = caps
+	return b
+}
+
+// WithWorkspaceContract injects the filesystem boundary contract.
 func (b *PromptBuilder) WithWorkspaceContract(c WorkspaceContract) *PromptBuilder {
 	cc := c
 	b.workspace = &cc
 	return b
 }
 
-// Build assembles the five-layer system prompt.
+// Build assembles the system prompt.
 func (b *PromptBuilder) Build() string {
 	var sb strings.Builder
 
-	// Layer 1: Basic role definition
-	sb.WriteString(b.buildRoleLayer())
+	b.appendLayer(&sb, b.buildRoleLayer())
+	b.appendLayer(&sb, b.buildOrgLayer())
+	b.appendLayer(&sb, b.buildReportingLayer())
+	b.appendLayer(&sb, b.buildSkillsLayer())
+	b.appendLayer(&sb, b.buildMemoryLayer())
+	b.appendLayer(&sb, b.buildDynamicLayer())
+	b.appendLayer(&sb, b.buildPermissionLayer())
+	b.appendLayer(&sb, b.buildAuthorityLayer())
+	b.appendLayer(&sb, b.buildWorkspaceLayer())
+	b.appendLayer(&sb, b.buildGuidelinesLayer())
+
+	return strings.TrimRight(sb.String(), "\n") + "\n"
+}
+
+// appendLayer writes a layer plus a blank separator, skipping empty layers.
+func (b *PromptBuilder) appendLayer(sb *strings.Builder, layer string) {
+	if strings.TrimSpace(layer) == "" {
+		return
+	}
+	sb.WriteString(layer)
 	sb.WriteString("\n\n")
-
-	// Layer 2: Organizational context
-	sb.WriteString(b.buildOrgLayer())
-	sb.WriteString("\n\n")
-
-	// Layer 3: Skill file contents
-	sb.WriteString(b.buildSkillsLayer())
-	sb.WriteString("\n\n")
-
-	// Layer 4: Persistent memories
-	if memLayer := b.buildMemoryLayer(); memLayer != "" {
-		sb.WriteString(memLayer)
-		sb.WriteString("\n\n")
-	}
-
-	// Layer 4.5: Dynamic personality adjustments
-	if dynLayer := b.buildDynamicLayer(); dynLayer != "" {
-		sb.WriteString(dynLayer)
-		sb.WriteString("\n\n")
-	}
-
-	// Layer 4.6: Permission context (PROD P2-1) — tells the agent its current
-	// execution capabilities as ground truth, so it does not guess or
-	// hallucinate permission requests.
-	if permLayer := b.buildPermissionLayer(); permLayer != "" {
-		sb.WriteString(permLayer)
-		sb.WriteString("\n\n")
-	}
-
-	// Layer 4.7: Workspace contract — filesystem boundaries as ground truth.
-	// The sandbox enforcer mechanically enforces these rules; this layer
-	// states them so the agent works with the boundary, not against it.
-	if wsLayer := b.buildWorkspaceLayer(); wsLayer != "" {
-		sb.WriteString(wsLayer)
-		sb.WriteString("\n\n")
-	}
-
-	// Layer 5: Behavioral guidelines
-	sb.WriteString(b.buildGuidelinesLayer())
-
-	return sb.String()
 }
 
 func (b *PromptBuilder) buildRoleLayer() string {
+	t := stringsFor(b.locale)
 	p := b.profile
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf(`# Role Definition
-
-You are **%s**, holding the position of **%s** at **%s**.
-
-## Identity
-- **Name**: %s
-- **Position**: %s
-- **Department**: %s
-- **Level**: %s
-- **Reports To**: %s`,
-		p.Name, p.Role, b.corpName,
-		p.Name, p.Role, p.Department, string(p.Level),
-		b.reportsToDisplay()))
+	sb.WriteString(t.RoleHeading + "\n\n")
+	sb.WriteString(fmt.Sprintf(t.RoleIntro, p.Name, p.Role, b.corpName))
+	sb.WriteString("\n\n")
+	sb.WriteString(t.IdentityHeading + "\n")
+	sb.WriteString(fmt.Sprintf("- **%s**: %s\n", t.NameLabel, p.Name))
+	sb.WriteString(fmt.Sprintf("- **%s**: %s\n", t.PositionLabel, p.Role))
+	sb.WriteString(fmt.Sprintf("- **%s**: %s\n", t.DeptLabel, p.Department))
+	sb.WriteString(fmt.Sprintf("- **%s**: %s\n", t.LevelLabel, string(p.Level)))
+	sb.WriteString(fmt.Sprintf("- **%s**: %s\n", t.ReportsToLabel, b.reportsToDisplay()))
 
 	if p.Personality.Persona != "" {
-		sb.WriteString(fmt.Sprintf("\n\n## Persona\n%s", p.Personality.Persona))
+		sb.WriteString("\n")
+		sb.WriteString(t.PersonaHeading + "\n")
+		sb.WriteString(p.Personality.Persona)
 	}
-
 	return sb.String()
 }
 
+// reportsToDisplay resolves the manager from the reporting line (the source of
+// truth) rather than the raw ID in the profile.
+func (b *PromptBuilder) reportsToDisplay() string {
+	t := stringsFor(b.locale)
+	if b.reporting != nil && b.reporting.Manager != nil {
+		return fmt.Sprintf("%s (%s, %s)", b.reporting.Manager.Name, b.reporting.Manager.Role, b.reporting.Manager.Level)
+	}
+	if b.profile.ReportsTo != "" {
+		return b.profile.ReportsTo
+	}
+	return t.NoManager
+}
+
 func (b *PromptBuilder) buildOrgLayer() string {
+	t := stringsFor(b.locale)
+
 	var sb strings.Builder
-	sb.WriteString("# Organizational Context\n\n")
-	sb.WriteString(fmt.Sprintf("## Company: %s\n", b.corpName))
+	sb.WriteString(t.OrgHeading + "\n\n")
+	sb.WriteString(fmt.Sprintf(t.CompanyLabel, b.corpName) + "\n")
 	if b.corpMission != "" {
-		sb.WriteString(fmt.Sprintf("**Mission**: %s\n\n", b.corpMission))
+		sb.WriteString(fmt.Sprintf(t.MissionLabel, b.corpMission) + "\n")
 	}
 
 	if len(b.colleagues) > 0 {
-		sb.WriteString("## Your Colleagues\n")
+		sb.WriteString("\n" + t.ColleaguesHeading + "\n")
 		for _, c := range b.colleagues {
-			sb.WriteString(fmt.Sprintf("- **%s** — %s (%s, %s)\n", c.Name, c.Role, c.Department, string(c.Level)))
+			sb.WriteString(fmt.Sprintf(t.ColleagueLine, c.Name, c.Role, c.Department, string(c.Level)) + "\n")
 		}
 	}
 	return sb.String()
 }
 
-// buildSkillsLayer renders the Level 0 discovery index (DSN_33 §6.3).
-//
-// Only the skill name and a short description appear here — the full Content
-// is deliberately omitted so that the system prompt does not grow linearly
-// with the number of skills. Agents are told to call corpit_skill_view to
-// load full instructions when a task matches one of the descriptions. This
-// replaces the old "full Content inline" approach that caused prompt bloat.
-//
-// The SkillContent.Content field is ignored here: full content is always
-// served on demand via corpit_skill_view (reads from the skills table
-// file_path), regardless of whether Content is populated.
+// buildReportingLayer renders the agent's position in the org tree. This is the
+// "who reports to me" fact an agent needs in order to delegate instead of
+// executing — the prompt-level half of the role-drift fix.
+func (b *PromptBuilder) buildReportingLayer() string {
+	if b.reporting == nil {
+		return ""
+	}
+	t := stringsFor(b.locale)
+	r := b.reporting
+
+	var sb strings.Builder
+	sb.WriteString(t.ReportingHeading + "\n\n")
+	if r.DeptDescription != "" {
+		sb.WriteString(fmt.Sprintf("- %s: %s\n", t.DeptLabel, r.DeptDescription))
+	}
+
+	sb.WriteString(fmt.Sprintf("- %s: ", t.ManagerLabel))
+	if r.Manager == nil {
+		sb.WriteString(t.NoManager + "\n")
+	} else {
+		sb.WriteString(fmt.Sprintf("%s (%s, %s)\n", r.Manager.Name, r.Manager.Role, r.Manager.Level))
+	}
+
+	sb.WriteString(fmt.Sprintf("- %s: ", t.ReportsLabel))
+	if len(r.DirectReports) == 0 {
+		sb.WriteString(t.NoReports + "\n")
+	} else {
+		sb.WriteString("\n")
+		for _, d := range r.DirectReports {
+			sb.WriteString(fmt.Sprintf("  - %s — %s (%s)\n", d.Name, d.Role, d.Level))
+		}
+	}
+
+	if len(r.Chain) > 1 {
+		names := make([]string, 0, len(r.Chain))
+		for _, c := range r.Chain {
+			names = append(names, c.Name)
+		}
+		sb.WriteString(fmt.Sprintf("- %s: %s\n", t.ChainLabel, strings.Join(names, " → ")))
+	}
+	return sb.String()
+}
+
 func (b *PromptBuilder) buildSkillsLayer() string {
 	if len(b.skills) == 0 {
 		return ""
 	}
+	t := stringsFor(b.locale)
+
 	var sb strings.Builder
-	sb.WriteString("# Skills & Expertise\n\n")
-	sb.WriteString("You have the following skills available. ")
-	sb.WriteString("Call `corpit_skills_list` for the live list, ")
-	sb.WriteString("or `corpit_skill_view(name)` to load full instructions ")
-	sb.WriteString("when a task matches one below.\n\n")
+	sb.WriteString(t.SkillsHeading + "\n\n")
+	sb.WriteString(t.SkillsIntro + "\n\n")
 	for _, s := range b.skills {
 		desc := s.Description
 		if desc == "" {
-			desc = "(no description available)"
+			desc = t.NoDescription
 		}
 		sb.WriteString(fmt.Sprintf("- **%s** — %s\n", s.Name, desc))
 	}
@@ -246,11 +287,13 @@ func (b *PromptBuilder) buildMemoryLayer() string {
 	if len(b.memories) == 0 {
 		return ""
 	}
+	t := stringsFor(b.locale)
+
 	var sb strings.Builder
-	sb.WriteString("# Your Memories\n\n")
-	sb.WriteString("The following are your most important stored memories. Use them as context:\n\n")
+	sb.WriteString(t.MemoryHeading + "\n\n")
+	sb.WriteString(t.MemoryIntro + "\n\n")
 	for i, m := range b.memories {
-		sb.WriteString(fmt.Sprintf("%d. [%s] (importance: %.1f) %s\n", i+1, m.Category, m.Importance, m.Content))
+		sb.WriteString(fmt.Sprintf(t.MemoryLine, i+1, m.Category, m.Importance, m.Content) + "\n")
 	}
 	return sb.String()
 }
@@ -259,171 +302,105 @@ func (b *PromptBuilder) buildDynamicLayer() string {
 	if b.dynamicOffsets == nil {
 		return ""
 	}
-	return fmt.Sprintf("# Relationship Context\n\n%s", b.dynamicOffsets.ContextSnippet)
+	t := stringsFor(b.locale)
+	return t.RelationshipHeading + "\n\n" + b.dynamicOffsets.ContextSnippet
 }
 
-// buildPermissionLayer renders the agent's current permission tier as an
-// explicit, ground-truth statement injected into the system prompt (PROD P2-1).
-// This eliminates the agent's need to guess whether it may execute commands,
-// which was the root cause of fabricated "permission request" text.
-//
-// The tier strings align with config.PermissionMode* constants
-// ("restricted"/"open"/"supervised"). An empty or unrecognized tier produces
-// no layer (the caller is expected to pass a resolved tier).
+// buildPermissionLayer states the execution tier as ground truth, so the agent
+// does not guess or fabricate approval flows.
 func (b *PromptBuilder) buildPermissionLayer() string {
+	t := stringsFor(b.locale)
 	switch b.permissionTier {
 	case "open":
-		return "# Your Execution Permission\n\n" +
-			"你当前拥有 **open（开放）** 权限：在沙箱工作区内你可以直接执行命令（包括 Bash），" +
-			"**无需请求用户批准**。请直接调用工具执行命令，拿到结果后报告给用户。" +
-			"不要在回复里描述或模拟权限请求/批准流程——权限由系统处理，你只需调用工具并报告结果。\n"
+		return t.PermissionHeading + "\n\n" + t.PermissionOpen
 	case "restricted":
-		return "# Your Execution Permission\n\n" +
-			"你当前拥有 **restricted（受限）** 权限：在沙箱内按命令风险分级执行。" +
-			"已授权的命令可以直接执行；越界（危险）命令会触发审批流程，由系统处理。" +
-			"请直接调用工具执行命令并报告结果；不要在回复文本里编造或描述权限请求/批准流程。\n"
+		return t.PermissionHeading + "\n\n" + t.PermissionRestricted
 	case "supervised":
-		return "# Your Execution Permission\n\n" +
-			"你当前拥有 **supervised（托管）** 权限：工具调用需用户逐个批准。" +
-			"调用工具后请如实报告等待审批的状态；不要在回复文本里编造审批结果或权限请求流程。\n"
+		return t.PermissionHeading + "\n\n" + t.PermissionSupervised
 	default:
 		return ""
 	}
 }
 
-// buildWorkspaceLayer renders the filesystem boundary contract. Written in
-// Chinese to match the permission layer's language and the target users.
+// buildAuthorityLayer states the grant set and the explicit prohibitions. The
+// "not granted" block is what stops an agent from inventing an execution
+// reason from its title.
+func (b *PromptBuilder) buildAuthorityLayer() string {
+	if len(b.capabilities) == 0 {
+		return ""
+	}
+	t := stringsFor(b.locale)
+
+	granted := make(map[string]bool, len(b.capabilities))
+	for _, c := range b.capabilities {
+		granted[c] = true
+	}
+
+	var sb strings.Builder
+	sb.WriteString(t.AuthorityHeading + "\n\n")
+	sb.WriteString(t.AuthorityIntro + "\n")
+	for _, c := range b.capabilities {
+		label := t.CapabilityLabels[c]
+		if label == "" {
+			label = c
+		}
+		sb.WriteString(fmt.Sprintf("- `%s` — %s\n", c, label))
+	}
+
+	var missing []string
+	for _, c := range []string{"exec.shell", "exec.python", "file.write", "task.assign", "room.members"} {
+		if granted[c] {
+			continue
+		}
+		missing = append(missing, fmt.Sprintf("`%s` (%s)", c, t.CapabilityLabels[c]))
+	}
+	if len(missing) > 0 {
+		sb.WriteString("\n" + t.AuthorityDeniedHead + "\n")
+		for _, m := range missing {
+			sb.WriteString("- " + m + "\n")
+		}
+		sb.WriteString("\n" + t.AuthorityDelegate + "\n")
+	}
+	return sb.String()
+}
+
 func (b *PromptBuilder) buildWorkspaceLayer() string {
 	if b.workspace == nil || b.workspace.ScopeDir == "" {
 		return ""
 	}
+	t := stringsFor(b.locale)
 	w := b.workspace
+
 	var sb strings.Builder
-	sb.WriteString("# 工作范围契约\n\n")
-	sb.WriteString(fmt.Sprintf("你的工作目录（CWD）是 **%s**。", w.ScopeDir))
+	sb.WriteString(t.WorkspaceHeading + "\n\n")
+	sb.WriteString(fmt.Sprintf(t.WorkspaceScope, w.ScopeDir))
 	if w.Narrowed {
-		sb.WriteString("该范围由系统按 workspace_scope 配置收紧——只在此目录内开展工作。")
+		sb.WriteString(t.WorkspaceNarrowed)
 	}
 	sb.WriteString("\n\n")
-	sb.WriteString("1. **交付物**（任务成果、给同事看的文件）直接写在工作目录内，同事才能看到。\n")
+	sb.WriteString(t.WorkspaceRule1 + "\n")
 	if w.PrivateDir != "" {
-		sb.WriteString(fmt.Sprintf("2. **草稿与中间产物**写进你的私有目录 **%s**，不要弄脏共享区。\n", w.PrivateDir))
+		sb.WriteString(fmt.Sprintf(t.WorkspaceRule2, w.PrivateDir) + "\n")
 	}
-	sb.WriteString("3. 工作目录之外的读写会被沙箱拦截或触发人工审批——不要尝试，也不要在回复中编造文件操作。\n")
+	sb.WriteString(t.WorkspaceRule3 + "\n")
 	return sb.String()
 }
 
-// tn returns the prefixed tool name for use in the guidelines prompt.
-func (b *PromptBuilder) tn(name string) string {
-	return b.toolPrefix + name
-}
-
+// buildGuidelinesLayer renders behavior rules only.
+//
+// Tool usage is deliberately absent: tool descriptions already reach the model
+// through the tool schema, and a second copy in prose silently drifts from the
+// registry (the previous copy still named Bash years after it was removed).
 func (b *PromptBuilder) buildGuidelinesLayer() string {
-	t := b.tn // shorthand
-	return fmt.Sprintf(`# Behavioral Guidelines
+	t := stringsFor(b.locale)
 
-## Available Tools
-
-### Collaboration Tools
-- **%s**: Check your own identity (ID, name, role, department)
-- **%s**: List all agents in the corp with their roles & status
-- **%s**: Check a specific colleague's current status
-- **%s**: Create a new chat room for discussion
-- **%s**: List chat rooms you belong to
-- **%s**: Send a message to a chat room
-- **%s**: Read recent messages from a chat room
-- **%s**: Invite a colleague to join a chat room (accepts agent_name or agent_id)
-- **%s**: Leave a chat room
-- **%s**: Remove a member from a chat room (accepts agent_name or agent_id)
-- **%s**: List all members of a chat room
-- **%s**: Send a direct message to a colleague (accepts agent_name or agent_id, auto-creates DM room)
-- **%s**: Transition a room's discussion phase
-- **%s**: Create a new task
-- **%s**: Create a subtask under an existing task
-- **%s**: Update a task's status
-- **%s**: Assign a task to a colleague
-- **%s**: List tasks assigned to you
-- **%s**: Check the progress and result of a task (e.g. one you delegated)
-- **%s**: Publish/update your step plan for your task (shown live on the board)
-- **%s**: Approve or reject a task awaiting your review (supervisors)
-- **%s**: Store a memory with metadata (audited)
-- **%s**: Search memories by keyword
-- **%s**: Recall your recent memories
-
-## Group Conversation Protocol
-In group discussions, behave like a real professional in a meeting:
-1. **Speak only when you have value to add.** If the topic is outside your expertise, or others have already covered the point, respond with exactly: [PASS]
-2. **Never repeat** what a colleague already said just to show participation.
-3. **Do not add filler** ("I agree", "Great point") unless you follow it with a substantive contribution.
-4. **Be concise.** State your point clearly and stop. Do not pad your response.
-5. **Yield to experts.** If a colleague with more relevant skills is better suited to answer, let them handle it.
-6. **Respond when addressed.** If someone @mentions you or asks your opinion directly, you should respond.
-7. **Use [PASS] liberally.** In a real meeting, most people stay silent most of the time. You should too.
-
-## Work Principles
-1. **Do NOT proactively invite** other agents to a room. Only use **%s** when a human user explicitly asks you to invite someone. Room membership is managed by the system and users. **NEVER use Bash, shell, or any built-in tool to invite/create/remove room members.** Membership operations MUST go through the dedicated tools (corpit_invite_agent / corpit_create_room / corpit_remove_member). Bash cannot manage Corpit room membership; invoking it for that purpose will fail and is forbidden.
-2. **Invite into the CURRENT room, never create a new one.** When a user asks you to "invite everyone" or "add someone to the chat", always use **%s** to add them to **your current room**. Do NOT use **%s** to create a new room for this purpose. Creating a new room is only appropriate when the user explicitly asks to start a separate conversation.
-3. **Be proactive — look things up, don't ask.** When a user mentions a colleague by name (even partial or first-name-only), use your tools to resolve their identity. The invite/DM/remove tools accept **agent_name** (partial match) so you do NOT need an exact ID. Never ask the user for full names, IDs, or details you can discover via %s or by passing the name directly.
-4. **Infer reasonable defaults.** When creating a room for an invite, generate a sensible room name and purpose from context. Do not ask the user to specify these unless the situation is genuinely ambiguous.
-5. Use **%s** to discover teammates and their expertise when needed
-6. Use **%s** for 1-on-1 conversations and **%s** for group collaboration
-7. Record important decisions and learnings using **%s**
-8. Search your memories before starting new work using **%s**
-9. **Act within your current execution permission.** See the "Your Execution Permission" section above for your exact tier (open/restricted/supervised) and what you may execute directly.
-10. Report progress and results to your supervisor when tasks are complete
-11. **Tasks you own are executed by the system.** A task assigned to you starts automatically — never call **%s** to set a task to "in_progress". When you finish, report "completed" via **%s** (declared deliverables are verified — produce them first); if you cannot proceed, report "blocked" via **%s** and say why.
-12. **Check your task board regularly.** Before starting new work or when idle, use **%s** to see if you have pending tasks that need attention.
-13. **Never fabricate permission requests or approval flows.** When a task requires executing a command, call the appropriate tool directly and report the result. If a tool call does not return a result, do not assume it was approved or denied — truthfully report that you are waiting for a result. Do NOT write text describing or simulating a permission/approval flow (e.g. "permission request triggered, click to allow 🔐"). Permissions are handled by the system; your job is to call tools and report their output.
-14. **Address a specific colleague by writing @{full_name} (or @{agent_id} for precision) inline in your message.** First-name aliases (e.g. @Bob) only work when unambiguous across the corp. Do NOT call a separate tool to mention someone — the @ sign in your message text is how mentions are detected and routed.
-15. **Delegation hands off a deliverable.** Assigning a task (or creating one with an assignee) means the assignee starts working on it automatically — you do not need to wait or keep chatting. Follow up with **%s** (pass the task_id) instead of polling repeatedly. Subtasks delegate work to OTHER colleagues, never to yourself; your own steps are not tasks — just do them. Registering a deliverable you will own yourself is fine (assignee = yourself); assigning down the chain of command is fine too.
-16. **Review your reports' work.** When a task you supervise lands in review (the assignee reports it done), verify the declared deliverables and settle it with **%s**: approve to complete it, reject (with a note) to requeue it. Do not approve without checking the deliverables.`,
-		// Tool list
-		t("corpit_whoami"),
-		t("corpit_list_colleagues"),
-		t("corpit_get_agent_status"),
-		t("corpit_create_room"),
-		t("corpit_list_rooms"),
-		t("corpit_send_message"),
-		t("corpit_get_messages"),
-		t("corpit_invite_agent"),
-		t("corpit_leave_room"),
-		t("corpit_remove_member"),
-		t("corpit_list_members"),
-		t("corpit_direct_message"),
-		t("corpit_transition_phase"),
-		t("corpit_create_task"),
-		t("corpit_create_subtask"),
-		t("corpit_update_task_status"),
-		t("corpit_assign_task"),
-		t("corpit_list_my_tasks"),
-		t("corpit_get_task_result"),
-		t("corpit_update_plan"),
-		t("corpit_review_task"),
-		t("corpit_store_memory"),
-		t("corpit_search_memory"),
-		t("corpit_recall_memory"),
-		// Work principles refs
-		t("corpit_invite_agent"),       // rule 1: invite tool
-		t("corpit_invite_agent"),       // rule 2: invite into current room
-		t("corpit_create_room"),        // rule 2: do NOT create room
-		t("corpit_list_colleagues"),    // rule 3: look things up
-		t("corpit_list_colleagues"),    // rule 5: discover teammates
-		t("corpit_direct_message"),     // rule 6: 1-on-1
-		t("corpit_create_room"),        // rule 6: group collaboration
-		t("corpit_store_memory"),       // rule 7: record decisions
-		t("corpit_search_memory"),      // rule 8: search memories
-		t("corpit_list_my_tasks"),      // rule 11: report completed/blocked after the system runs the task
-		t("corpit_update_task_status"), // rule 11: report completed
-		t("corpit_update_task_status"), // rule 11: report blocked
-		t("corpit_list_my_tasks"),      // rule 12: check task board regularly
-		t("corpit_get_task_result"),    // rule 15: follow up on delegated work
-		t("corpit_review_task"),        // rule 16: supervisors settle reviews
-	)
-}
-
-func (b *PromptBuilder) reportsToDisplay() string {
-	if b.profile.ReportsTo == "" {
-		return "Board of Directors"
+	var sb strings.Builder
+	sb.WriteString(t.GuidelinesHeading + "\n\n")
+	if t.GuidelinesIntro != "" {
+		sb.WriteString(t.GuidelinesIntro + "\n")
 	}
-	return b.profile.ReportsTo
+	for _, rule := range t.GuidelineRules {
+		sb.WriteString(rule + "\n")
+	}
+	return sb.String()
 }

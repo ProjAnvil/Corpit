@@ -40,7 +40,10 @@ const (
 // MCPToolBridge provides MCP tools as provider-compatible tool definitions.
 // This interface decouples the engine from the MCP package to avoid circular imports.
 type MCPToolBridge interface {
-	AsProviderTools(agentID, agentName, corpID string) []provider.ToolDefinition
+	// allowed restricts the exposed tools to the agent's capability grant
+	// set. nil exposes every registered tool; an empty (non-nil) slice
+	// exposes none.
+	AsProviderTools(agentID, agentName, corpID string, allowed []string) []provider.ToolDefinition
 }
 
 // UvBridge is the subset of uv operations exposed by uvbridge.UvManager.
@@ -85,6 +88,10 @@ type Engine struct {
 	SandboxManager    *SandboxManager
 	AuditLogger       *AuditLogger
 
+	// ShellRunner executes corpit_run_shell commands in the agent's working
+	// scope. Lazily constructed on first use; replaceable in tests.
+	ShellRunner *ShellRunner
+
 	// SkillRegistry manages corp-level skill registration, authorization
 	// filtering, and multi-agent grant/promote (DSN_24/DSN_33). Constructed
 	// in NewEngine; its dependent managers (PermissionManager, OrgManager,
@@ -102,15 +109,6 @@ type Engine struct {
 	// read it per CONSIDER-zone evaluation via DecisionEngineConfig —
 	// lock-free, mirroring the SocialGraph published-snapshot pattern.
 	decisionCfg atomic.Pointer[decision.EngineConfig]
-
-	// EnableSandboxEnforcement toggles the PreToolUse sandbox hook. When true
-	// (default) every Claude built-in tool call (Bash/Write/Edit/Read) is
-	// evaluated by SandboxManager before execution. Operators may set this to
-	// false to disable enforcement for troubleshooting. See DSN_23.
-	EnableSandboxEnforcement bool
-	// SandboxReadMode governs only the Read path: ReadDeny (default) blocks
-	// out-of-zone reads; ReadAuditOnly allows them but logs an audit entry.
-	SandboxReadMode SandboxReadMode
 
 	// Artifact & strategy managers
 	ArtifactManager  *ArtifactManager
@@ -589,6 +587,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 			Temperament: agent.Temperament(agentCfg.Personality.Temperament),
 		},
 		AllowedTools: agentCfg.AllowedTools,
+		Locale:       agentCfg.Locale,
 		MaxTurns:     agentCfg.MaxTurns,
 		Aliases:      agentCfg.Aliases,
 		// Participation defaults (or the config JSON's "participation"
@@ -620,6 +619,24 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 			})
 		}
 		builder.WithColleagues(colleagues)
+	}
+
+	// Prompt language: agent override beats the corp default. Resolved before
+	// any layer is built so every layer speaks the same language.
+	locale := agent.ResolveLocale(agentCfg.Locale)
+	if strings.TrimSpace(agentCfg.Locale) == "" && e.Config != nil {
+		locale = agent.ResolveLocale(e.Config.Locale)
+	}
+	builder.WithLocale(locale)
+
+	// Org-tree slice (who manages me, who reports to me). Without this an
+	// executive that cannot name its reports has one way left to get work
+	// done: do it itself.
+	if line, err := e.ReportingLineFor(ctx, agentRec.ID); err == nil {
+		builder.WithReportingLine(line)
+	} else {
+		e.logger.Warn("resolve reporting line failed; prompt omits org tree",
+			"agent", agentRec.Name, "error", err)
 	}
 
 	// Load skills — DSN_33 progressive disclosure (Level 0 index).
@@ -692,6 +709,15 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	permissionTier := config.ResolvePermissionMode(agentCfg.PermissionMode)
 	builder.WithPermissionTier(permissionTier)
 
+	// Capability resolution (capability.go). The grant set is the authority
+	// unit: job level only supplies a default. Everything downstream — the
+	// prompt's authority layer, the tool surface handed to the model, and the
+	// per-call gate in the MCP bridge — reads this one list, so an executive
+	// position without exec.shell cannot reach a shell at any layer.
+	caps := resolveCapabilities(agentRec.Level, agentCfg.Capabilities)
+	allowedTools := ToolsForCapabilities(caps)
+	builder.WithCapabilities(CapabilityStrings(caps))
+
 	// Workspace contract (harness ①): state filesystem boundaries in the
 	// system prompt so the agent cooperates with the sandbox instead of
 	// discovering it by collision. The hook layer enforces the same rules
@@ -726,7 +752,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	var tools []provider.ToolDefinition
 	if e.mcpBridge != nil {
 		// MCP tools include memory operations; skip built-in memTools to avoid duplication
-		tools = append(tools, e.mcpBridge.AsProviderTools(agentRec.ID, agentRec.Name, e.corpID)...)
+		tools = append(tools, e.mcpBridge.AsProviderTools(agentRec.ID, agentRec.Name, e.corpID, allowedTools)...)
 	} else {
 		// Fallback: use built-in memory tools + legacy tools directly
 		tempRT := agent.NewRuntime(profile, nil, e.MemoryManager)
@@ -757,9 +783,6 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	// workingDir was resolved above under workspace_scope rules (agent
 	// override > corp default > corp-wide shared workspace).
 
-	// Merge permission-derived disabled built-in tools with explicit config.
-	disabledBuiltins := e.computeDisabledBuiltins(agentRec.ID, agentCfg.DisabledBuiltinTools)
-
 	// Temperature merge (DSN_47 §3.2): an explicit agent-level
 	// model_params.temperature (including an explicit 0) overrides the
 	// temperament-derived default; absent model_params keeps it.
@@ -774,7 +797,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		MaxTurns:     maxTurns,
 		Tools:        tools,
 		WorkingDir:   workingDir,
-		AllowedTools: profile.AllowedTools,
+		AllowedTools: allowedTools,
 		Temperature:  temperature,
 		ToolMode:     agentCfg.ToolMode,
 		// Resolve the configured permission_mode to a canonical DSN_26 tier
@@ -783,9 +806,12 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		// otherwise DB-configured "open" agents leave PermissionMode as the
 		// zero value "" and the Claude provider falls through its tier switch
 		// to AcceptEdits instead of BypassPermissions (DSN_26 Bug A).
-		PermissionMode:       config.ResolvePermissionMode(agentCfg.PermissionMode),
-		DisabledBuiltinTools: disabledBuiltins,
+		PermissionMode: config.ResolvePermissionMode(agentCfg.PermissionMode),
 	}
+	// Per-turn boundary contract (see RoleBoundaryReminder): re-stated on
+	// every call because persona and role adherence decay with conversation
+	// length, and the recent turns outrank a turn-0 system prompt.
+	opts.BoundaryReminder = RoleBoundaryReminder(locale, agentRec.Name, agentRec.Role, agentRec.Level, caps)
 
 	// External MCP services assembled onto this agent (DSN_40 §5). Failure
 	// degrades to an empty set — the agent boots with corp tools only.
@@ -832,35 +858,10 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		}
 	}
 
-	// Wire the sandbox enforcer so every Claude built-in tool call
-	// (Bash/Write/Edit/Read) is evaluated against agent sandbox policy before
-	// the CLI executes it. This is the production Evaluate() call path
-	// (DSN_23 §7, evolved by DSN_26 §6). Defaults to enabled; disable via
-	// EnableSandboxEnforcement.
-	//
-	// DSN_26 wiring: the enforcer carries the agent's permission tier
-	// (restricted/open/supervised — resolved through ResolvePermissionMode so
-	// legacy "default"/"" configs keep working) and the shared
-	// ToolApprovalManager so the Ask loop can prompt + persist. When
-	// ToolApproval is nil the enforcer degrades to a hard Deny on the Ask path
-	// (never silently bypasses the sandbox).
-	if e.EnableSandboxEnforcement && e.SandboxManager != nil {
-		readMode := e.SandboxReadMode
-		if readMode == 0 {
-			readMode = ReadDeny // default when zero-valued
-		}
-		opts.SandboxEnforcer = NewSandboxEnforcer(
-			e.SandboxManager, agentRec.ID, workingDir, e.AuditLogger, readMode,
-			e.ToolApproval, agentRec.Name, permissionTier,
-		)
-	}
-
 	// Harness ②③ wiring (see harness.go): the Stop hook gates completion
 	// claims on expected task artifacts existing on disk; the PostToolUse
 	// hook audits where Write/Edit mutations land; the PreCompact hook
-	// re-injects boundary constraints so they survive compaction. These run
-	// regardless of EnableSandboxEnforcement — they are observation and
-	// acceptance, not sandbox enforcement.
+	// re-injects boundary constraints so they survive compaction.
 	agentID := agentRec.ID
 	scopeDir := workingDir
 	opts.StopValidator = func(ctx context.Context) string {
@@ -870,7 +871,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		e.ObserveToolLanding(ctx, agentID, toolName, toolInput, scopeDir)
 	}
 	opts.CompactContextProvider = func(_ context.Context) string {
-		return e.WorkspaceConstraintText(scopeDir, privateOutput)
+		return e.WorkspaceConstraintText(locale, scopeDir, privateOutput)
 	}
 
 	// Resolve the concrete registry provider name + partner for this agent.
@@ -1165,55 +1166,6 @@ func (e *Engine) resolveAgentCredentials(ctx context.Context, configJSON, provid
 		return decrypted, configData["base_url"], configData["api_style"], rowModel, eff, nil
 	}
 	return "", "", "", "", "", fmt.Errorf("provider profile %q not found or disabled", profile)
-}
-
-// computeDisabledBuiltins merges explicit config-level disabled tools with
-// permission-derived restrictions. The PermissionManager's ResourceFile
-// permissions are mapped to Claude CLI built-in tool names:
-//
-//	File.Create/Update denied → Write, Edit disabled
-//	File.Execute denied       → Bash disabled
-//	File.Read denied          → Read disabled
-//
-// Explicit config always wins (union of both sets).
-func (e *Engine) computeDisabledBuiltins(agentID string, configDisabled []string) []string {
-	seen := make(map[string]bool, len(configDisabled))
-	for _, t := range configDisabled {
-		seen[t] = true
-	}
-
-	if e.PermissionManager == nil {
-		return configDisabled
-	}
-
-	ctx := context.Background()
-
-	// Map ResourceFile permission checks → Claude CLI built-in tool names.
-	type mapping struct {
-		action ActionType
-		tools  []string
-	}
-	checks := []mapping{
-		{ActionCreate, []string{"Write"}},
-		{ActionUpdate, []string{"Edit"}},
-		{ActionExecute, []string{"Bash"}},
-		{ActionRead, []string{"Read"}},
-	}
-
-	for _, m := range checks {
-		result := e.PermissionManager.Check(ctx, agentID, ResourceFile, m.action)
-		if !result.Allowed {
-			for _, t := range m.tools {
-				seen[t] = true
-			}
-		}
-	}
-
-	out := make([]string, 0, len(seen))
-	for t := range seen {
-		out = append(out, t)
-	}
-	return out
 }
 
 // startMemoryDecay launches a background goroutine that periodically

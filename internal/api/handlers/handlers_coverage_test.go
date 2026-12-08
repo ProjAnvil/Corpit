@@ -633,7 +633,6 @@ func TestHCUpdateAgentSettings_AllFields(t *testing.T) {
 		"model": "gpt-4o-mini",
 		"partner": "",
 		"tool_mode": "open",
-		"disabled_builtin_tools": ["web_search"],
 		"permission_mode": "default"
 	}`
 	resp := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+ag.ID+"/settings", body)
@@ -648,7 +647,6 @@ func TestHCUpdateAgentSettings_AllFields(t *testing.T) {
 	assert.Equal(t, "openai", got["provider"])
 	assert.Equal(t, "gpt-4o-mini", got["model"])
 	assert.Equal(t, "open", got["tool_mode"])
-	assert.Equal(t, []any{"web_search"}, got["disabled_builtin_tools"])
 	assert.Equal(t, "default", got["permission_mode"])
 
 	// Model/provider must be persisted on the agent row itself.

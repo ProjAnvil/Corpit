@@ -11,6 +11,8 @@
 > | 参考 | `docs/design/DSN_appendix_b_adr.md` |
 > | 关联 TODO | TODO_20260411-supervised-permission、TODO_20260702-sdk-upgrade-permission-open |
 
+> **实现状态（2026-12-08）**：本 DSN 的判定器 `SandboxEnforcer` 已随 Claude CLI provider 一起删除——langchain 引擎从不读取它，等于一个不会执行的沙箱。可复用的部分（`SandboxManager.Evaluate`、`IsAbsoluteCommandBlacklist`、`ToolApprovalManager`）保留，供 `corpit_run_shell` 使用。现状见 `docs/research/20261208-agent-shell-tool-research.md`。
+
 ---
 
 ## 0. TL;DR（给 Lead 审计的核心结论）

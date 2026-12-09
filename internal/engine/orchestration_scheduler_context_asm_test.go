@@ -171,11 +171,11 @@ func buildOrchLegacyAndAssemblerPrompts(
 func expectedOrchModeInstruction(mode engine.ChatOrchestrationMode) string {
 	switch mode {
 	case engine.ModeSequential:
-		return "You are in a strict sequential turn chain (A→B→C). Speak directly to the topic. Do NOT use [PASS]."
+		return "You are in a strict sequential turn chain (A→B→C). Speak directly to the topic."
 	case engine.ModeHandoff:
-		return "You are in handoff mode. The current speaker holds the floor. To pass the floor, end your reply with '@name'. If you have nothing to add, briefly defer with '@<next>' instead of [PASS]."
+		return "You are in handoff mode. The current speaker holds the floor. To pass the floor, end your reply with '@name'. If you have nothing to add, briefly defer with '@<next>'."
 	case engine.ModeConcurrent:
-		return "This is a concurrent round. All members speak in parallel. Provide your independent perspective. Do NOT use [PASS]."
+		return "This is a concurrent round. All members speak in parallel. Provide your independent perspective."
 	case engine.ModeGroupChat:
 		return "This is an orchestrated group chat. The orchestrator decides who speaks next."
 	}

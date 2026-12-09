@@ -75,17 +75,6 @@ func convertTools(tds []ToolDefinition) ([]coretools.Tool, error) {
 // string (history is managed by the engine layer above the provider), so this
 // produces a single Human message. The SystemPrompt is supplied separately via
 // WithAgentSystemPrompt, not as a message, per the langchain agent contract.
-// withBoundaryReminder appends the per-call role/authority contract to the
-// human turn. Appending to the last message (rather than the system prompt)
-// keeps the reminder adjacent to the model's actual decision point, which is
-// what restores adherence late in a long conversation.
-func withBoundaryReminder(prompt string, opts *QueryOptions) string {
-	if opts == nil || opts.BoundaryReminder == "" {
-		return prompt
-	}
-	return prompt + "\n\n" + opts.BoundaryReminder
-}
-
 func toLangChainMessages(prompt string) []messages.Message {
 	return []messages.Message{messages.Human(prompt)}
 }

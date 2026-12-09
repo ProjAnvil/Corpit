@@ -782,74 +782,6 @@ func TestCcSkillMigration_ErrorBranches(t *testing.T) {
 
 // --- phase_evaluator.go remaining ------------------------------------------------------------
 
-func TestCcPhaseEvaluator_RemainingBranches(t *testing.T) {
-	eng, corp, _ := ccReadyEngine(t)
-	ctx := context.Background()
-
-	// A single-rule evaluator avoids the transition → system message →
-	// onMessage → transition recursion that a full rule set would enter when
-	// enteredAt is backdated.
-	oneRule := []PhaseTransitionRule{{
-		From: repository.RoomPhasePlanning, To: repository.RoomPhaseExecution,
-		MinMessages: 1, MinDuration: time.Minute, MaxDuration: 2 * time.Minute,
-	}}
-	pe := NewPhaseEvaluator(eng.ChatRoomManager, eng.TaskManager, eng.roomRepo, eng.EventBus, oneRule)
-	pe.Start(ctx)
-	t.Cleanup(pe.Stop)
-
-	// Empty roomID ignored.
-	pe.onTaskCompleted(Event{Data: map[string]string{"room_id": ""}})
-	pe.onPhaseChanged(Event{})
-
-	// Task with empty RoomID resolved to "" → return.
-	ceo := ccCreateAgent(t, eng.DB, corp.ID, "PE-T", "R", "IC")
-	task, err := eng.TaskManager.CreateTask(ctx, "pe-t", "d", ceo.ID, 1, "")
-	require.NoError(t, err)
-	pe.onTaskCompleted(Event{Data: map[string]string{"task_id": task.ID}})
-
-	// Unknown room in evaluateRoom → silent return.
-	pe.evaluateRoom(ctx, "ghost-room")
-
-	// maxDuration forced transition: backdate enteredAt beyond MaxDuration.
-	room, err := eng.ChatRoomManager.CreateRoom(ctx, "pe-max", "p", "human")
-	require.NoError(t, err)
-	pe.mu.Lock()
-	pe.rooms[room.ID] = &roomPhaseState{enteredAt: time.Now().Add(-time.Hour), messageCount: 0}
-	pe.mu.Unlock()
-	pe.evaluateRoom(ctx, room.ID)
-	phase, err := eng.ChatRoomManager.GetRoomPhase(ctx, room.ID)
-	require.NoError(t, err)
-	assert.Equal(t, repository.RoomPhaseExecution, phase, "MaxDuration must force the transition")
-
-	// An invalid target transition (planning → review) logs and swallows the error.
-	room2, err := eng.ChatRoomManager.CreateRoom(ctx, "pe-invalid", "p", "human")
-	require.NoError(t, err)
-	pe.mu.Lock()
-	pe.rooms[room2.ID] = &roomPhaseState{enteredAt: time.Now().Add(-time.Hour), messageCount: 5, consensusHits: 1}
-	pe.mu.Unlock()
-	oneRule[0].To = repository.RoomPhaseReview // invalid: planning → review
-	pe.evaluateRoom(ctx, room2.ID)
-	phase2, err := eng.ChatRoomManager.GetRoomPhase(ctx, room2.ID)
-	require.NoError(t, err)
-	assert.Equal(t, repository.RoomPhasePlanning, phase2, "invalid transition must be rejected")
-	oneRule[0].To = repository.RoomPhaseExecution
-
-	// ensureRoomState with a failing task list.
-	db2 := ccOpenDB(t)
-	eng2 := ccNewEngineOn(t, db2)
-	eng2.SetCorpID("cc-corp")
-	eng2.InitManagers()
-	_, err = db2.DB.Exec("DROP TABLE tasks")
-	require.NoError(t, err)
-	pe2 := NewPhaseEvaluator(eng2.ChatRoomManager, eng2.TaskManager, eng2.roomRepo, eng2.EventBus, DefaultPhaseRules())
-	pe2.mu.Lock()
-	st := pe2.ensureRoomState("r")
-	pe2.mu.Unlock()
-	require.NotNil(t, st)
-}
-
-// --- onboarding.go remaining ---------------------------------------------------------------------
-
 func TestCcOnboarder_RemainingBranches(t *testing.T) {
 	ctx := context.Background()
 
@@ -933,35 +865,20 @@ func TestCcTaskOrchestrator_RemainingBranches(t *testing.T) {
 		to.decomposeTask(ctx, &OrchestrationState{TaskID: parent.ID, CEOID: ceo.ID, Assignees: map[string]string{}})
 	})
 
-	t.Run("assemble and assign guards", func(t *testing.T) {
+	t.Run("decompose on a ghost room warns", func(t *testing.T) {
 		to, eng, corp := ccNewOrchestrator(t, DefaultOrchestrationConfig())
 		ceo := ccCreateAgent(t, eng.DB, corp.ID, "AG-CEO", "CEO", "CEO")
 		ccRegisterRuntime(t, eng, ceo, &ccMockProvider{resp: "ok"})
 
-		// Ghost room: JoinRoom warns during team assembly.
-		st := &OrchestrationState{TaskID: "t", RoomID: "ghost-room", CEOID: ceo.ID, Assignees: map[string]string{}}
-		to.mu.Lock()
-		to.states["t"] = st
-		to.mu.Unlock()
-		to.assembleTeam(ctx, st)
+		room, err := eng.ChatRoomManager.CreateRoom(ctx, "ag-room", "p", "human")
+		require.NoError(t, err)
+		parent, err := eng.TaskManager.CreateTask(ctx, "ag-parent", "d", ceo.ID, 1, room.ID)
+		require.NoError(t, err)
 
-		// No non-CEO agents available.
-		eng.AgentRegistry.Unregister(ceo.ID)
-		st2 := &OrchestrationState{TaskID: "t2", RoomID: "", CEOID: "x", Subtasks: []string{"s"}, Assignees: map[string]string{}}
-		to.mu.Lock()
-		to.states["t2"] = st2
-		to.mu.Unlock()
-		to.assignSubtasks(ctx, st2)
-
-		// AssignTask failure for a ghost subtask.
-		ic := ccCreateAgent(t, eng.DB, corp.ID, "AG-IC", "R", "IC")
-		ccRegisterRuntime(t, eng, ic, &ccMockProvider{resp: "ok"})
-		st3 := &OrchestrationState{TaskID: "t3", RoomID: "", CEOID: ceo.ID, Subtasks: []string{"ghost-sub"}, Assignees: map[string]string{}}
-		to.mu.Lock()
-		to.states["t3"] = st3
-		to.mu.Unlock()
-		to.assignSubtasks(ctx, st3)
-		assert.Equal(t, StageExecuting, st3.Stage)
+		// JoinRoom on a ghost room only warns; decomposition still runs.
+		to.onTaskCreated(Event{Data: &repository.Task{
+			ID: parent.ID, Title: parent.Title, RoomID: "ghost-room",
+		}})
 	})
 
 	t.Run("subtask completed with unorchestrated parent", func(t *testing.T) {

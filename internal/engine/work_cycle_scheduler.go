@@ -97,6 +97,15 @@ type WorkCycleScheduler struct {
 	// attempt, so a cancellation can stop exactly that attempt.
 	inflight map[string]context.CancelCauseFunc
 
+	// poolVersion identifies the current board pool (open task count + newest
+	// update). poolPrompted records which agents were already offered this
+	// version, so an idle agent is asked about a pool change once, not every
+	// poll. blockedNotified records the last run a blocked notice was sent
+	// for, so the reviewer is woken once per failure.
+	poolVersion     string
+	poolPrompted    map[string]string
+	blockedNotified map[string]string
+
 	// wg tracks the poll loop and in-flight work cycles. dispatch adds to it
 	// only while running is set under mu, so no Add races Stop's Wait.
 	wg sync.WaitGroup
@@ -111,12 +120,14 @@ func NewWorkCycleScheduler(engine *Engine, config WorkCycleConfig) *WorkCycleSch
 		config.MaxConcurrentPerAgent = 1
 	}
 	return &WorkCycleScheduler{
-		engine:   engine,
-		config:   config,
-		active:   make(map[string]int),
-		inflight: make(map[string]context.CancelCauseFunc),
-		done:     make(chan struct{}),
-		logger:   slog.With("component", "work_cycle_scheduler"),
+		engine:          engine,
+		config:          config,
+		active:          make(map[string]int),
+		inflight:        make(map[string]context.CancelCauseFunc),
+		poolPrompted:    make(map[string]string),
+		blockedNotified: make(map[string]string),
+		done:            make(chan struct{}),
+		logger:          slog.With("component", "work_cycle_scheduler"),
 	}
 }
 
@@ -321,6 +332,12 @@ func (wcs *WorkCycleScheduler) pollAssignWork(ctx context.Context) {
 	if wcs.config.AutoAssign {
 		wcs.autoAssignCreatedTasks(ctx)
 	}
+
+	// Pull model: offer the board pool to idle agents.
+	wcs.scanPool(ctx)
+	// Self-heal: a blocked task gets one automatic retry; past that its
+	// reviewer decides (reassign or cancel).
+	wcs.retryBlocked(ctx)
 }
 
 // dispatch starts a background work cycle for task when it is ready and its
@@ -409,8 +426,172 @@ func (wcs *WorkCycleScheduler) autoAssignCreatedTasks(ctx context.Context) {
 	}
 }
 
+// maxPoolOffers caps how many pool cards one claim prompt lists.
+const maxPoolOffers = 8
+
+// scanPool offers the board pool to every idle agent whose pool version has
+// not been offered yet. The pool is the pull side of the kanban: nobody
+// assigns these cards, an agent claims one with corpit_claim_task.
+func (wcs *WorkCycleScheduler) scanPool(ctx context.Context) {
+	tasks, err := wcs.engine.TaskManager.ListOpenTasks(ctx)
+	if err != nil {
+		wcs.logger.Warn("failed to list open tasks", "error", err)
+		return
+	}
+	version := poolVersionOf(tasks)
+	wcs.mu.Lock()
+	if version != wcs.poolVersion {
+		wcs.poolVersion = version
+		clear(wcs.poolPrompted)
+	}
+	wcs.mu.Unlock()
+	if len(tasks) == 0 {
+		return
+	}
+
+	for _, rt := range wcs.engine.AgentRegistry.List() {
+		agentID := rt.Profile.ID
+		switch rt.GetStatus() {
+		case agent.StatusOffline, agent.StatusWorking, agent.StatusReporting, agent.StatusSpeaking:
+			continue
+		}
+		if wcs.hasOpenWork(ctx, agentID) {
+			continue
+		}
+		wcs.mu.Lock()
+		eligible := wcs.running &&
+			wcs.active[agentID] < wcs.config.MaxConcurrentPerAgent &&
+			wcs.poolPrompted[agentID] != version
+		if eligible {
+			wcs.poolPrompted[agentID] = version
+			wcs.active[agentID]++
+		}
+		wcs.mu.Unlock()
+		if !eligible {
+			continue
+		}
+		rt := rt
+		offer := tasks
+		wcs.wg.Go(func() {
+			defer wcs.release(agentID)
+			wcs.offerPool(ctx, rt, offer)
+		})
+	}
+}
+
+// offerPool asks one idle agent whether it wants a pool card. The agent claims
+// at most one; a "no suitable task" reply writes nothing.
+func (wcs *WorkCycleScheduler) offerPool(ctx context.Context, rt *agent.Runtime, tasks []*repository.Task) {
+	var b strings.Builder
+	b.WriteString("You are idle. The board has unassigned tasks (the pool):\n")
+	for i, t := range tasks {
+		if i == maxPoolOffers {
+			fmt.Fprintf(&b, "- … and %d more\n", len(tasks)-maxPoolOffers)
+			break
+		}
+		fmt.Fprintf(&b, "- task_id=%s | %s | priority %d | room %s\n", t.ID, t.Title, t.Priority, t.RoomID)
+	}
+	b.WriteString("\nIf one of these fits your role, claim exactly one with corpit_claim_task and stop — it starts immediately. " +
+		"If none fits, reply \"no suitable task\" and do nothing else.\n")
+
+	wcs.logger.Info("offering pool to idle agent", "agent", rt.Profile.Name, "tasks", len(tasks))
+	if _, err := rt.Chat(ctx, b.String()); err != nil {
+		wcs.logger.Warn("pool offer failed", "agent", rt.Profile.ID, "error", err)
+	}
+}
+
+// hasOpenWork reports whether the agent already owns unfinished work. A
+// read failure counts as "has work": offering again later is harmless, a
+// double assignment is not.
+func (wcs *WorkCycleScheduler) hasOpenWork(ctx context.Context, agentID string) bool {
+	tasks, err := wcs.engine.TaskManager.ListTasksByAssignee(ctx, agentID)
+	if err != nil {
+		return true
+	}
+	for _, t := range tasks {
+		if t.Status == repository.TaskStatusAssigned || t.Status == repository.TaskStatusInProgress {
+			return true
+		}
+	}
+	return false
+}
+
+// poolVersionOf fingerprints the pool: size plus the newest update time. Any
+// new card or status change bumps the version and re-opens offers.
+func poolVersionOf(tasks []*repository.Task) string {
+	var newest time.Time
+	for _, t := range tasks {
+		if t.UpdatedAt.After(newest) {
+			newest = t.UpdatedAt
+		}
+	}
+	return fmt.Sprintf("%d@%d", len(tasks), newest.UnixNano())
+}
+
+// retryBlocked requeues a blocked task once. Past the first failure the task
+// stays blocked and its reviewer is woken once to reassign or cancel it —
+// retrying forever would burn attempts on a problem the agent cannot solve.
+func (wcs *WorkCycleScheduler) retryBlocked(ctx context.Context) {
+	tasks, err := wcs.engine.TaskManager.ListTasks(ctx, new(repository.TaskStatusBlocked))
+	if err != nil {
+		return
+	}
+	for _, task := range tasks {
+		if task.AssignedTo == "" {
+			continue
+		}
+		if !wcs.subtasksDone(ctx, task) {
+			continue
+		}
+		runs, err := wcs.engine.TaskManager.ListRuns(ctx, task.ID, 2)
+		if err != nil || len(runs) == 0 {
+			continue
+		}
+		latest := runs[0]
+		if latest.Status != repository.TaskRunFailed && latest.Status != repository.TaskRunInterrupted {
+			continue
+		}
+		failures := 0
+		for _, run := range runs {
+			if run.Status == repository.TaskRunFailed || run.Status == repository.TaskRunInterrupted {
+				failures++
+				continue
+			}
+			break
+		}
+
+		if failures == 1 {
+			if err := wcs.engine.TaskManager.AssignTask(ctx, task.ID, task.AssignedTo); err != nil {
+				wcs.logger.Warn("failed to requeue blocked task", "task", task.ID, "error", err)
+				continue
+			}
+			wcs.logger.Info("retrying blocked task once", "task", task.ID, "agent", task.AssignedTo)
+			wcs.sendRunEvent(task.RoomID, systemActor,
+				fmt.Sprintf("'%s' failed once. Retrying automatically (attempt 2).", task.Title),
+				TaskMessageMeta{TaskID: task.ID, Action: "auto_retry"})
+			continue
+		}
+
+		wcs.mu.Lock()
+		notified := wcs.blockedNotified[task.ID] == latest.ID
+		if !notified {
+			wcs.blockedNotified[task.ID] = latest.ID
+		}
+		wcs.mu.Unlock()
+		if notified {
+			continue
+		}
+		reason := latest.Error
+		if reason == "" {
+			reason = "the attempt did not finish"
+		}
+		content := fmt.Sprintf("Task '%s' is blocked after an automatic retry: %s. Reassign it with corpit_assign_task or cancel it — it will not retry again on its own.", task.Title, reason)
+		wcs.engine.TaskManager.WakeReviewer(ctx, task, wcs.engine.TaskManager.ReviewerFor(ctx, task), content,
+			TaskMessageMeta{TaskID: task.ID, Action: "blocked_escalated"})
+	}
+}
+
 // selectBestAgent picks the best idle agent for a task using load balancing.
-// Priority: fewest active tasks first; among equals, role-match wins.
 func (wcs *WorkCycleScheduler) selectBestAgent(_ context.Context, task *repository.Task) string {
 	wcs.mu.Lock()
 	defer wcs.mu.Unlock()
@@ -663,7 +844,7 @@ func (wcs *WorkCycleScheduler) settleCompletion(ctx context.Context, agentID str
 		return
 	}
 	// Deliverables check out: the claim still needs sign-off. The task moves
-	// to 待验证; the assignee's superior in the chain of command (the human
+	// to review; the assignee's superior in the chain of command (the human
 	// owner above the CEO) approves or rejects.
 	if err := tm.UpdateTaskStatusFromBy(ctx, fresh, repository.TaskStatusInReview, agentID); err != nil {
 		wcs.logger.Error("failed to move task to in_review", "task", task.ID, "error", err)

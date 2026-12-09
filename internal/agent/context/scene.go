@@ -22,16 +22,9 @@ import (
 //     the message-list format.
 //   - InstructionOverride is an escape hatch (P2 migration scaffolding).
 type SceneSpec struct {
-	// RoomType controls the conversation scene label and PASS instructions.
-	//   "direct" → DM scene: "Do NOT use [PASS]"
-	//   "group"  → group scene: full PASS instructions
-	// Other values fall back to "group" behaviour.
+	// RoomType selects the conversation scene label: "direct" for a DM,
+	// "group" for a group room. Other values fall back to "group".
 	RoomType string
-
-	// Phase is the current room phase (planning/execution/review). Empty
-	// for schedulers that don't track phase. When non-empty and the room
-	// is a group, rendered as "[Chat Room Conversation — Phase: {phase}]".
-	Phase string
 
 	// OrchestrationMode is the orchestration mode
 	// (sequential/handoff/concurrent/groupchat). Empty for
@@ -65,7 +58,7 @@ type SceneSpec struct {
 	IncludeRoomPurpose bool
 
 	// InstructionOverride replaces the auto-generated instruction footer.
-	// When empty, the footer is derived from RoomType + OrchestrationMode.
+	// When empty, the footer is derived from OrchestrationMode only.
 	// When set, it is appended verbatim after a "\n\n" separator.
 	//
 	// This is the P2 escape hatch: schedulers can supply their current
@@ -209,9 +202,6 @@ func (s SceneSpec) sceneLabel(room *repository.ChatRoom) (label, prefix string) 
 	if s.IncludeTimestamp {
 		return "", "Recent conversation:\n"
 	}
-	if s.Phase != "" {
-		return fmt.Sprintf("[Chat Room Conversation — Phase: %s]\n", s.Phase), ""
-	}
 	return "[Chat Room Conversation]\n", ""
 }
 
@@ -252,38 +242,21 @@ func (s SceneSpec) formatMessage(ctx context.Context, msg *repository.Message, o
 	return fmt.Sprintf("[%s] %s\n", sender, msg.Content)
 }
 
-// instructionFooter returns the trailing instruction block derived from
-// SceneSpec.RoomType + OrchestrationMode, or InstructionOverride when set.
-// The returned string includes any leading separator ("\n---\n" or "\n\n")
-// so the caller can simply append it to the message-list buffer.
+// instructionFooter returns the trailing instruction block.
+//
+// Only orchestration carries a footer: its text is a floor-control protocol
+// ("to pass the floor, end your reply with '@name'"), which the model cannot
+// infer from the transcript. Plain group and DM rooms have no footer — what
+// the agent says, and whether it speaks at all, is decided by the decide
+// stage before the answer call, not by a paragraph appended to the input.
 func (s SceneSpec) instructionFooter(room *repository.ChatRoom) string {
 	if s.InstructionOverride != "" {
 		return "\n" + s.InstructionOverride + "\n"
 	}
-
-	// Orchestration mode wins over the plain group/DM footer.
 	if s.OrchestrationMode != "" {
-		// OrchestrationScheduler style: leading "\n\n" + modeInstruction + "\n".
 		return "\n" + s.modeInstruction() + "\n"
 	}
-
-	if s.isDirect(room) {
-		// All DM paths use the same footer.
-		return "\n---\n" +
-			"This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n"
-	}
-
-	if s.IncludeTimestamp {
-		// AutoChat group style: trailing "\n\nRespond naturally...".
-		return "\nRespond naturally to the conversation. Be concise.\n"
-	}
-
-	// RoomScheduler / EventDrivenScheduler group style.
-	return "\n---\n" +
-		"Respond to the conversation above as yourself. Keep your response focused and relevant.\n" +
-		"If you have nothing new or meaningful to add — for example, the topic has been fully discussed, " +
-		"a consensus has been reached, or your expertise is not relevant — respond with exactly: [PASS]\n" +
-		"Do NOT repeat what others already said. Do NOT add filler like \"I agree\" unless you have a substantive point."
+	return ""
 }
 
 // modeInstruction mirrors OrchestrationScheduler.modeSpecificInstruction
@@ -292,11 +265,11 @@ func (s SceneSpec) instructionFooter(room *repository.ChatRoom) string {
 func (s SceneSpec) modeInstruction() string {
 	switch s.OrchestrationMode {
 	case ModeSequential:
-		return "You are in a strict sequential turn chain (A→B→C). Speak directly to the topic. Do NOT use [PASS]."
+		return "You are in a strict sequential turn chain (A→B→C). Speak directly to the topic."
 	case ModeHandoff:
-		return "You are in handoff mode. The current speaker holds the floor. To pass the floor, end your reply with '@name'. If you have nothing to add, briefly defer with '@<next>' instead of [PASS]."
+		return "You are in handoff mode. The current speaker holds the floor. To pass the floor, end your reply with '@name'. If you have nothing to add, briefly defer with '@<next>'."
 	case ModeConcurrent:
-		return "This is a concurrent round. All members speak in parallel. Provide your independent perspective. Do NOT use [PASS]."
+		return "This is a concurrent round. All members speak in parallel. Provide your independent perspective."
 	case ModeGroupChat:
 		return "This is an orchestrated group chat. The orchestrator decides who speaks next."
 	}

@@ -278,6 +278,12 @@ func (tm *TaskManager) UpdateTaskStatusFromBy(ctx context.Context, task *reposit
 		Data:    data,
 	})
 
+	// Entering review wakes the reviewer: the assignee's superior settles the
+	// task in the room, no board click required.
+	if newStatus == repository.TaskStatusInReview {
+		tm.requestReview(task)
+	}
+
 	// If task completed and has a parent, check if parent can be completed
 	if newStatus == repository.TaskStatusCompleted && task.ParentID != "" {
 		tm.checkParentCompletion(ctx, task.ParentID)
@@ -335,6 +341,49 @@ func (tm *TaskManager) ListArchivedTasks(ctx context.Context, status *repository
 // ListTasksByAssignee returns active tasks for a given agent.
 func (tm *TaskManager) ListTasksByAssignee(ctx context.Context, agentID string) ([]*repository.Task, error) {
 	return tm.taskRepo.ListByAssignee(ctx, agentID)
+}
+
+// ListOpenTasks returns the board pool: unassigned created tasks.
+func (tm *TaskManager) ListOpenTasks(ctx context.Context) ([]*repository.Task, error) {
+	return tm.taskRepo.ListOpen(ctx, tm.corpID)
+}
+
+// ClaimTask assigns an unassigned created task to agentID — the pull
+// counterpart of AssignTask. The status write is a compare-and-swap, so when
+// several agents claim the same card exactly one wins and the others get an
+// error instead of a duplicate assignment.
+func (tm *TaskManager) ClaimTask(ctx context.Context, taskID, agentID string) (*repository.Task, error) {
+	task, err := tm.taskRepo.GetByID(ctx, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("get task: %w", err)
+	}
+	if task.AssignedTo != "" {
+		return nil, fmt.Errorf("task %s is already assigned to %s", taskID, task.AssignedTo)
+	}
+	if task.Status != repository.TaskStatusCreated {
+		return nil, fmt.Errorf("only an unclaimed task can be claimed, this one is %s", task.Status)
+	}
+	ok, err := tm.taskRepo.UpdateStatusExpected(ctx, taskID, repository.TaskStatusCreated, repository.TaskStatusAssigned)
+	if err != nil {
+		return nil, fmt.Errorf("claim task: %w", err)
+	}
+	if !ok {
+		return nil, fmt.Errorf("task %s was claimed by someone else", taskID)
+	}
+	if err := tm.taskRepo.UpdateAssignee(ctx, taskID, agentID); err != nil {
+		return nil, fmt.Errorf("update assignee: %w", err)
+	}
+	if task.RoomID != "" && tm.chatMgr != nil {
+		tm.chatMgr.JoinRoom(ctx, task.RoomID, agentID)
+	}
+	tm.logger.Info("task claimed", "task", taskID, "agent", agentID)
+	tm.eventBus.Publish(Event{
+		Type:    EventTaskAssigned,
+		CorpID:  tm.corpID,
+		AgentID: agentID,
+		Data:    map[string]string{"task_id": taskID, "agent_id": agentID, "action": "claimed"},
+	})
+	return tm.taskRepo.GetByID(ctx, taskID)
 }
 
 // ListSubtasks returns direct children of a task.

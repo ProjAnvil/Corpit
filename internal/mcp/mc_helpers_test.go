@@ -172,13 +172,13 @@ var mcAllToolNames = []string{
 	"corpit_create_room", "corpit_list_rooms", "corpit_send_message",
 	"corpit_get_messages", "corpit_invite_agent", "corpit_leave_room",
 	"corpit_remove_member", "corpit_list_members", "corpit_direct_message",
-	"corpit_transition_phase",
 	// agent
 	"corpit_whoami", "corpit_list_departments", "corpit_list_colleagues", "corpit_get_agent_status",
 	// task
 	"corpit_create_task", "corpit_create_subtask", "corpit_update_task_status",
 	"corpit_assign_task", "corpit_list_my_tasks", "corpit_get_task_result",
 	"corpit_update_plan", "corpit_review_task",
+	"corpit_list_open_tasks", "corpit_claim_task",
 	// memory
 	"corpit_store_memory", "corpit_search_memory", "corpit_recall_memory",
 	// python

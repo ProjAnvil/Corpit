@@ -448,7 +448,7 @@ func (p *LangChainProvider) QuerySync(ctx context.Context, prompt string, opts *
 		if err != nil {
 			return nil, err
 		}
-		out, err := agent.Invoke(ctx, toLangChainMessages(withBoundaryReminder(prompt, opts)))
+		out, err := agent.Invoke(ctx, toLangChainMessages(prompt))
 		if err != nil {
 			return nil, fmt.Errorf("langchain query: %w", err)
 		}
@@ -537,7 +537,7 @@ func (p *LangChainProvider) queryStream(ctx context.Context, prompt string, opts
 			return nil, err
 		}
 
-		stream, err := agent.StreamEvents(ctx, toLangChainMessages(withBoundaryReminder(prompt, opts)))
+		stream, err := agent.StreamEvents(ctx, toLangChainMessages(prompt))
 		if err != nil {
 			return nil, fmt.Errorf("langchain stream: %w", err)
 		}

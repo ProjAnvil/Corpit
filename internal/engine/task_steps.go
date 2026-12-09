@@ -11,7 +11,7 @@ import (
 // Steps are published by the corpit_update_plan tool call — the call itself
 // persists them to the kanban, so board sync never depends on a second tool
 // call. An agent's completion claim never finishes a task directly: it lands
-// in in_review (待验证), where the assignee's superior (ReportsTo; the human
+// in in_review (awaiting review), where the assignee's superior (ReportsTo; the human
 // owner above the CEO) approves or rejects.
 
 // maxTaskSteps caps a published plan (UIUX: a readable step list, not a log).
@@ -83,9 +83,69 @@ func (tm *TaskManager) ListSteps(ctx context.Context, taskID string) ([]*reposit
 }
 
 // ClaimCompletion records an agent's completion claim: the task moves to
-// in_review (待验证) instead of completed — the chain of command decides.
+// in_review (awaiting review) instead of completed — the chain of command decides.
 func (tm *TaskManager) ClaimCompletion(ctx context.Context, taskID, agentID string) error {
 	return tm.UpdateTaskStatusBy(ctx, taskID, repository.TaskStatusInReview, agentID)
+}
+
+// ReviewerFor resolves the agent that reviews task: the assignee's direct
+// superior. Empty means the human owner reviews (top of the chain) or the
+// org tree is unreadable.
+func (tm *TaskManager) ReviewerFor(ctx context.Context, task *repository.Task) string {
+	if task.AssignedTo == "" || tm.agentRepo == nil {
+		return ""
+	}
+	assignee, err := tm.agentRepo.GetByID(ctx, task.AssignedTo)
+	if err != nil {
+		return ""
+	}
+	return assignee.ReportsTo
+}
+
+// WakeReviewer posts content in the task room, mentioning reviewer so the
+// room mention machinery turns it into a turn for that agent. It reports
+// whether a message was sent: the human owner has no agent to wake, and a
+// missing room/reviewer is a no-op.
+func (tm *TaskManager) WakeReviewer(ctx context.Context, task *repository.Task, reviewer, content string, meta TaskMessageMeta) bool {
+	if reviewer == "" || IsHumanSender(reviewer) || task.RoomID == "" || tm.chatMgr == nil {
+		return false
+	}
+	name := reviewer
+	if tm.agentRepo != nil {
+		if rt, err := tm.agentRepo.GetByID(ctx, reviewer); err == nil && rt.Name != "" {
+			name = rt.Name
+		}
+	}
+	if err := tm.chatMgr.JoinRoom(ctx, task.RoomID, reviewer); err != nil {
+		tm.logger.Warn("failed to add reviewer to task room", "task", task.ID, "reviewer", reviewer, "error", err)
+	}
+	if _, err := tm.chatMgr.SendTaskMessage(ctx, task.RoomID, systemActor, fmt.Sprintf("@%s %s", name, content), meta); err != nil {
+		tm.logger.Warn("failed to post reviewer notice", "task", task.ID, "error", err)
+		return false
+	}
+	return true
+}
+
+// requestReview announces a task that entered in_review. The reviewer is the
+// assignee's direct superior. The human owner takes over when the tree has no
+// superior above the assignee (a CEO) or is unreadable — reviewer is "human",
+// and no agent is woken.
+func (tm *TaskManager) requestReview(task *repository.Task) {
+	reviewer := tm.ReviewerFor(context.Background(), task)
+	if reviewer == "" {
+		reviewer = "human"
+	}
+	tm.eventBus.Publish(Event{
+		Type:   EventTaskReviewRequested,
+		CorpID: tm.corpID,
+		RoomID: task.RoomID,
+		Data: map[string]string{
+			"task_id":  task.ID,
+			"reviewer": reviewer,
+			"assignee": task.AssignedTo,
+		},
+	})
+	tm.logger.Info("review requested", "task", task.ID, "reviewer", reviewer)
 }
 
 // ReviewTask settles a task awaiting verification. decision is "approve"

@@ -153,33 +153,15 @@ func TestHCOrchestrationHandlers(t *testing.T) {
 	oh := handlers.NewOrchestrationHandler(env.eng.TaskOrchestrator)
 	api := env.app.Group("/api/v1")
 	api.Get("/orchestration/:id/state", oh.GetOrchestrationState)
-	api.Post("/orchestration/:id/approve", oh.ApprovePlan)
-	api.Post("/orchestration/:id/reject", oh.RejectPlan)
-	// Param-less mount exercises the "task id required" branches.
+	// Param-less mount exercises the "task id required" branch.
 	api.Get("/orchestration-state", oh.GetOrchestrationState)
-	api.Post("/orchestration-approve", oh.ApprovePlan)
-	api.Post("/orchestration-reject", oh.RejectPlan)
 
 	t.Run("missing task id 400", func(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, doGet(t, env.app, "/api/v1/orchestration-state").StatusCode)
-		assert.Equal(t, http.StatusBadRequest, doPost(t, env.app, http.MethodPost, "/api/v1/orchestration-approve", "").StatusCode)
-		assert.Equal(t, http.StatusBadRequest, doPost(t, env.app, http.MethodPost, "/api/v1/orchestration-reject", `{"feedback":"x"}`).StatusCode)
 	})
 	t.Run("unknown task state 404", func(t *testing.T) {
 		resp := doGet(t, env.app, "/api/v1/orchestration/no-such-task/state")
 		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
-	})
-	t.Run("approve unknown task 409", func(t *testing.T) {
-		resp := doPost(t, env.app, http.MethodPost, "/api/v1/orchestration/no-such-task/approve", "")
-		assert.Equal(t, http.StatusConflict, resp.StatusCode)
-	})
-	t.Run("reject validation", func(t *testing.T) {
-		assert.Equal(t, http.StatusBadRequest,
-			doPost(t, env.app, http.MethodPost, "/api/v1/orchestration/no-such-task/reject", `{oops`).StatusCode)
-		assert.Equal(t, http.StatusBadRequest,
-			doPost(t, env.app, http.MethodPost, "/api/v1/orchestration/no-such-task/reject", `{"feedback":""}`).StatusCode)
-		assert.Equal(t, http.StatusConflict,
-			doPost(t, env.app, http.MethodPost, "/api/v1/orchestration/no-such-task/reject", `{"feedback":"redo"}`).StatusCode)
 	})
 	t.Run("existing task state 200", func(t *testing.T) {
 		// A root task created with a room and a CEO present gets an

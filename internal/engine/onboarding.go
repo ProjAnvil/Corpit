@@ -233,7 +233,7 @@ func (o *AgentOnboarder) postGreeting(ctx context.Context, roomID, agentID strin
 	prompt := fmt.Sprintf(
 		"You just joined a group chat. Greet the team naturally in 1-2 sentences.\n"+
 			"%s%s%s"+
-			"Keep it brief, warm, and mention what you can contribute based on your role. Do NOT use [PASS].",
+			"Keep it brief, warm, and mention what you can contribute based on your role.",
 		roomInfo, topicInfo, membersInfo,
 	)
 

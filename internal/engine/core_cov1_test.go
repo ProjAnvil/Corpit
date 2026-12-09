@@ -231,30 +231,6 @@ func TestCcChatRoomTools_ListRooms(t *testing.T) {
 	assert.Contains(t, ccToolText(t, res), "room-a")
 }
 
-func TestCcChatRoomTools_TransitionPhase(t *testing.T) {
-	eng, _, _ := ccReadyEngine(t)
-	ctx := context.Background()
-	tools := CreateChatRoomTools("someone", eng.ChatRoomManager, eng.AgentRegistry)
-	room, err := eng.ChatRoomManager.CreateRoom(ctx, "r", "p", "human")
-	require.NoError(t, err)
-
-	res, err := ccFindTool(t, tools, "transition_phase").Handler(ctx, map[string]any{
-		"room_id": room.ID, "phase": "execution",
-	})
-	require.NoError(t, err)
-	assert.Contains(t, ccToolText(t, res), "execution")
-
-	// planning -> review is invalid.
-	room2, err := eng.ChatRoomManager.CreateRoom(ctx, "r2", "p", "human")
-	require.NoError(t, err)
-	_, err = ccFindTool(t, tools, "transition_phase").Handler(ctx, map[string]any{
-		"room_id": room2.ID, "phase": "review",
-	})
-	require.Error(t, err)
-}
-
-// --- task_tools.go -----------------------------------------------------------
-
 func TestCcTaskTools_CreateSubtask(t *testing.T) {
 	eng, corp, _ := ccReadyEngine(t)
 	ctx := context.Background()

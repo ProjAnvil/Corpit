@@ -52,7 +52,6 @@ describe('rooms store — DSN_30 retry / failed UX', () => {
       name: 'R1',
       purpose: '',
       room_type: 'group',
-      phase: 'active',
       status: 'active',
       created_by: 'u',
       created_at: '2024-01-01T00:00:00Z',

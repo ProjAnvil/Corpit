@@ -39,7 +39,6 @@ type EventDrivenScheduler struct {
 	streamOutput bool
 
 	// Planning phase round-robin state
-	planningStrategy ScheduleStrategy
 
 	cancel     context.CancelFunc
 	mu         sync.Mutex
@@ -106,11 +105,10 @@ func (s *EventDrivenScheduler) SetDecisionRepo(repo *repository.DecisionRecordRe
 
 // EventDrivenConfig holds configuration for the event-driven scheduler.
 type EventDrivenConfig struct {
-	MaxTurns         int
-	ContextLimit     int
-	PlanningStrategy ScheduleStrategy
-	ThinkTimeout     time.Duration
-	IdleTimeout      time.Duration
+	MaxTurns     int
+	ContextLimit int
+	ThinkTimeout time.Duration
+	IdleTimeout  time.Duration
 	// StreamOutput routes agent replies through ChatStream so the frontend
 	// receives stream.delta / stream.end events as the model produces tokens.
 	// Mirrors AutoChatConfig.StreamOutput (DSN_29 P0-B). Default true.
@@ -120,11 +118,10 @@ type EventDrivenConfig struct {
 // DefaultEventDrivenConfig returns sensible defaults.
 func DefaultEventDrivenConfig() EventDrivenConfig {
 	return EventDrivenConfig{
-		MaxTurns:         50,
-		ContextLimit:     20,
-		PlanningStrategy: &PriorityRoundRobin{},
-		ThinkTimeout:     120 * time.Second,
-		IdleTimeout:      30 * time.Minute,
+		MaxTurns:     50,
+		ContextLimit: 20,
+		ThinkTimeout: 120 * time.Second,
+		IdleTimeout:  30 * time.Minute,
 		// Default true to match AutoChatConfig — event-driven rooms stream by
 		// default unless the corp's settings explicitly disable it.
 		StreamOutput: true,
@@ -141,20 +138,19 @@ func NewEventDrivenScheduler(
 	eventBus *EventBus,
 ) *EventDrivenScheduler {
 	return &EventDrivenScheduler{
-		roomID:           roomID,
-		chatMgr:          chatMgr,
-		taskMgr:          taskMgr,
-		registry:         registry,
-		eventBus:         eventBus,
-		maxTurns:         cfg.MaxTurns,
-		contextLimit:     cfg.ContextLimit,
-		planningStrategy: cfg.PlanningStrategy,
-		thinkTimeout:     cfg.ThinkTimeout,
-		idleTimeout:      cfg.IdleTimeout,
-		streamOutput:     cfg.StreamOutput,
-		lastActivity:     time.Now(),
-		done:             make(chan struct{}),
-		logger:           slog.With("component", "event_scheduler", "room", roomID),
+		roomID:       roomID,
+		chatMgr:      chatMgr,
+		taskMgr:      taskMgr,
+		registry:     registry,
+		eventBus:     eventBus,
+		maxTurns:     cfg.MaxTurns,
+		contextLimit: cfg.ContextLimit,
+		thinkTimeout: cfg.ThinkTimeout,
+		idleTimeout:  cfg.IdleTimeout,
+		streamOutput: cfg.StreamOutput,
+		lastActivity: time.Now(),
+		done:         make(chan struct{}),
+		logger:       slog.With("component", "event_scheduler", "room", roomID),
 	}
 }
 
@@ -176,9 +172,6 @@ func (s *EventDrivenScheduler) WithCorpLogger(l *slog.Logger) *EventDrivenSchedu
 //   - IncludeTimestamp:   false (no "[HH:MM]" prefix)
 //   - IncludeRoomPurpose: true  (Purpose printed when non-empty)
 //   - RoomType: "" (derived per-call from room.IsDirect())
-//   - Phase: ""   (left empty at construction; step 2.1 will override
-//     per-call from the room's current phase in
-//     AssembleRequest.Scene.Phase)
 //
 // Engine.StartEventDrivenConversation is the only caller; it constructs the
 // assembler + spec once when the corp's feature flag is on, and skips the
@@ -233,7 +226,6 @@ func (s *EventDrivenScheduler) Start(ctx context.Context) {
 	// Subscribe to events that can trigger agent invocations
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomMessage, s.onRoomMessage))
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventAgentWorkDone, s.onAgentWorkDone))
-	s.subs = append(s.subs, s.eventBus.Subscribe(EventRoomPhaseChanged, s.onPhaseChanged))
 	s.subs = append(s.subs, s.eventBus.Subscribe(EventAgentJoinedRoom, s.onAgentJoined))
 	s.mu.Unlock()
 
@@ -299,23 +291,7 @@ func (s *EventDrivenScheduler) onRoomMessage(evt Event) {
 	s.mu.Unlock()
 
 	ctx := context.Background()
-	phase, err := s.chatMgr.GetRoomPhase(ctx, s.roomID)
-	if err != nil {
-		s.logger.Error("failed to get room phase", "error", err)
-		return
-	}
-
-	switch phase {
-	case repository.RoomPhasePlanning:
-		// In planning, use round-robin strategy for discussion
-		s.handlePlanningMessage(ctx, msg)
-	case repository.RoomPhaseExecution:
-		// In execution, only respond to @mentions or human messages
-		s.handleExecutionMessage(ctx, msg)
-	case repository.RoomPhaseReview:
-		// In review, only trigger reviewer agents
-		s.handleReviewMessage(ctx, msg)
-	}
+	s.handleFreeformMessage(ctx, msg)
 }
 
 // onAgentWorkDone counts a finished work cycle in this room as a turn. The
@@ -342,19 +318,6 @@ func (s *EventDrivenScheduler) onAgentWorkDone(evt Event) {
 	s.mu.Unlock()
 }
 
-func (s *EventDrivenScheduler) onPhaseChanged(evt Event) {
-	if evt.RoomID != s.roomID {
-		return
-	}
-	data, ok := evt.Data.(map[string]string)
-	if !ok {
-		return
-	}
-	newPhase := data["to"]
-	s.logger.Info("room phase changed", "new_phase", newPhase)
-	s.logCorp(slog.LevelInfo, "phase_changed", "phase", newPhase)
-}
-
 // onAgentJoined triggers the newly joined agent to introduce themselves during
 // the planning phase. In execution/review phases the join is noted but the agent
 // is not auto-invoked to avoid disrupting ongoing work.
@@ -371,17 +334,6 @@ func (s *EventDrivenScheduler) onAgentJoined(evt Event) {
 	s.lastActivity = time.Now()
 	s.mu.Unlock()
 
-	ctx := context.Background()
-	phase, err := s.chatMgr.GetRoomPhase(ctx, s.roomID)
-	if err != nil {
-		return
-	}
-
-	// Only auto-invoke during planning phase
-	if phase != repository.RoomPhasePlanning {
-		return
-	}
-
 	if s.checkTermination() {
 		return
 	}
@@ -394,19 +346,38 @@ func (s *EventDrivenScheduler) onAgentJoined(evt Event) {
 	}()
 }
 
-// --- Phase-specific message handling ---
+// --- Message handling ---
 
-func (s *EventDrivenScheduler) handlePlanningMessage(ctx context.Context, msg *repository.Message) {
+// handleFreeformMessage is the only message dispatch path. A group room has no
+// lifecycle phases: every member is a candidate speaker on every human
+// message, and the decide stage is what turns a candidate into a reply or a
+// silence. Agent-authored messages only wake the colleagues they @mention, so
+// the room cannot feed itself.
+func (s *EventDrivenScheduler) handleFreeformMessage(ctx context.Context, msg *repository.Message) {
 	if s.checkTermination() {
 		return
 	}
 
-	// Only invoke all agents for human messages; agent replies should
-	// not re-trigger a full round of invocations.
-	if _, isAgent := s.registry.Get(msg.SenderID); isAgent {
+	if IsHumanSender(msg.SenderID) {
+		s.broadcastToMembers(ctx, msg)
 		return
 	}
 
+	mentionedAgents := MentionIDs(FilterRoomMembers(ctx, ExtractMentions(msg.Content, s.registry), s.roomID, s.chatMgr))
+	s.publishMentionEvents(ctx, msg)
+	for _, agentID := range mentionedAgents {
+		aid := agentID
+		go func() {
+			if err := s.invokeAgent(context.Background(), aid); err != nil {
+				s.logger.Error("mentioned agent invocation failed", "agent", aid, "error", err)
+			}
+		}()
+	}
+}
+
+// broadcastToMembers invokes every member except the sender. Busy agents are
+// skipped so a slow model cannot be queued twice by one message.
+func (s *EventDrivenScheduler) broadcastToMembers(ctx context.Context, msg *repository.Message) {
 	members, err := s.chatMgr.ListMembers(ctx, s.roomID)
 	if err != nil || len(members) == 0 {
 		s.logger.Warn("no members to invoke", "room", s.roomID, "error", err)
@@ -414,13 +385,11 @@ func (s *EventDrivenScheduler) handlePlanningMessage(ctx context.Context, msg *r
 		return
 	}
 
-	// Invoke all member agents concurrently (excluding the sender).
 	invoked := 0
 	for _, member := range members {
 		if member.AgentID == msg.SenderID {
 			continue
 		}
-		// Skip agents that are already thinking to avoid redundant invocations.
 		if rt, ok := s.registry.Get(member.AgentID); ok && rt.GetStatus() == agent.StatusThinking {
 			s.logger.Debug("skipping busy agent", "agent", member.AgentID)
 			s.logCorp(slog.LevelDebug, "skip_busy_agent", "agent", member.AgentID)
@@ -433,86 +402,8 @@ func (s *EventDrivenScheduler) handlePlanningMessage(ctx context.Context, msg *r
 			}
 		}(member.AgentID)
 	}
-	s.logCorp(slog.LevelInfo, "planning_invoke",
+	s.logCorp(slog.LevelInfo, "freeform_invoke",
 		"members", len(members), "invoked", invoked, "sender", msg.SenderID)
-}
-
-func (s *EventDrivenScheduler) handleExecutionMessage(ctx context.Context, msg *repository.Message) {
-	if s.checkTermination() {
-		return
-	}
-
-	// Only respond to @mentions or user messages during execution
-	if IsHumanSender(msg.SenderID) {
-		// Human message: invoke the most relevant agent
-		members, err := s.chatMgr.ListMembers(ctx, s.roomID)
-		if err != nil || len(members) == 0 {
-			return
-		}
-		// Use planning strategy to pick someone to respond to human
-		room, _ := s.chatMgr.GetRoom(ctx, s.roomID)
-		nextAgent, err := s.planningStrategy.NextSpeaker(ctx, room, members, msg, s.registry)
-		if err != nil || nextAgent == "" {
-			return
-		}
-		go func() {
-			if err := s.invokeAgent(context.Background(), nextAgent); err != nil {
-				s.logger.Error("agent invocation failed", "agent", nextAgent, "error", err)
-			}
-		}()
-		return
-	}
-
-	// Check for @mentions (DSN_31 §3.5 — unified ExtractMentions helper
-	// replaces the per-scheduler local implementation; first-name/alias
-	// resolution is now consistent across all 4 scheduler paths).
-	mentionedAgents := MentionIDs(FilterRoomMembers(ctx, ExtractMentions(msg.Content, s.registry), s.roomID, s.chatMgr))
-	s.publishMentionEvents(ctx, msg)
-	for _, agentID := range mentionedAgents {
-		aid := agentID
-		go func() {
-			if err := s.invokeAgent(context.Background(), aid); err != nil {
-				s.logger.Error("mentioned agent invocation failed", "agent", aid, "error", err)
-			}
-		}()
-	}
-}
-
-func (s *EventDrivenScheduler) handleReviewMessage(ctx context.Context, msg *repository.Message) {
-	if s.checkTermination() {
-		return
-	}
-
-	// In review, similar to execution: respond to @mentions and user input
-	if IsHumanSender(msg.SenderID) {
-		members, err := s.chatMgr.ListMembers(ctx, s.roomID)
-		if err != nil || len(members) == 0 {
-			return
-		}
-		// Pick the highest-ranking member to respond
-		room, _ := s.chatMgr.GetRoom(ctx, s.roomID)
-		nextAgent, err := s.planningStrategy.NextSpeaker(ctx, room, members, msg, s.registry)
-		if err != nil || nextAgent == "" {
-			return
-		}
-		go func() {
-			if err := s.invokeAgent(context.Background(), nextAgent); err != nil {
-				s.logger.Error("reviewer invocation failed", "agent", nextAgent, "error", err)
-			}
-		}()
-		return
-	}
-
-	mentionedAgents := MentionIDs(FilterRoomMembers(ctx, ExtractMentions(msg.Content, s.registry), s.roomID, s.chatMgr))
-	s.publishMentionEvents(ctx, msg)
-	for _, agentID := range mentionedAgents {
-		aid := agentID
-		go func() {
-			if err := s.invokeAgent(context.Background(), aid); err != nil {
-				s.logger.Error("mentioned agent invocation failed", "agent", aid, "error", err)
-			}
-		}()
-	}
 }
 
 // --- Core operations ---
@@ -932,22 +823,11 @@ func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID s
 	// compaction never triggers — producing a byte-equal prompt to the
 	// legacy path below (DSN_36 §6.3).
 	//
-	// Unlike RoomScheduler (step 1.3), EventDrivenScheduler must override
-	// Scene.Phase per-call: the legacy group path always renders
-	// "[Chat Room Conversation — Phase: {phase}]" with the room's current
-	// phase, so the assembler needs the same value in scene.Phase to match.
-	// The DB schema guarantees phase is never empty (NOT NULL DEFAULT
-	// 'planning' CHECK(phase IN ('planning','execution','review'))), so the
-	// sceneLabel branch that omits the Phase tag (Phase == "") is
-	// unreachable for a valid room — byte-equality holds.
 	if s.contextAssembler != nil {
-		scene := s.sceneSpec
-		phase, _ := s.chatMgr.GetRoomPhase(ctx, s.roomID)
-		scene.Phase = string(phase)
 		result, err := s.contextAssembler.Assemble(ctx, ctxasm.AssembleRequest{
 			AgentID: agentID,
 			RoomID:  s.roomID,
-			Scene:   scene,
+			Scene:   s.sceneSpec,
 		})
 		if err != nil {
 			return "", fmt.Errorf("context assembler: %w", err)
@@ -961,8 +841,6 @@ func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID s
 	if err != nil {
 		return "", fmt.Errorf("get messages: %w", err)
 	}
-
-	phase, _ := s.chatMgr.GetRoomPhase(ctx, s.roomID)
 
 	var sb strings.Builder
 
@@ -980,7 +858,7 @@ func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID s
 	if isDirect {
 		sb.WriteString("[Direct Conversation]\n\n")
 	} else {
-		sb.WriteString(fmt.Sprintf("[Chat Room Conversation — Phase: %s]\n\n", phase))
+		sb.WriteString("[Chat Room Conversation]\n\n")
 	}
 
 	for _, msg := range msgs {
@@ -997,15 +875,6 @@ func (s *EventDrivenScheduler) buildContextPrompt(ctx context.Context, agentID s
 		}
 	}
 
-	sb.WriteString("\n---\n")
-	if isDirect {
-		sb.WriteString("This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n")
-	} else {
-		sb.WriteString("Respond to the conversation above as yourself. Keep your response focused and relevant.\n")
-		sb.WriteString("If you have nothing new or meaningful to add \u2014 for example, the topic has been fully discussed, ")
-		sb.WriteString("a consensus has been reached, or your expertise is not relevant \u2014 respond with exactly: [PASS]\n")
-		sb.WriteString("Do NOT repeat what others already said. Do NOT add filler like \"I agree\" unless you have a substantive point.")
-	}
 	return sb.String(), nil
 }
 

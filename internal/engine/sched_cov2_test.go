@@ -885,51 +885,6 @@ func TestScOrchFanout_PinMembersFailureIsNonFatal(t *testing.T) {
 	require.True(t, scWaitClosed(t, sched.Done(), 2*time.Second), "Stop must close done")
 }
 
-// Groupchat mode with round-robin selection posts a reply through the
-// coordinator (covers the ModeGroupChat prompt branch).
-func TestScOrchGroupChat_RoundRobinReplies(t *testing.T) {
-	f := setupOrchTest(t, "sc gc reply")
-	ctx := context.Background()
-
-	coordCfg := engine.DefaultSpeakingCoordinatorConfig()
-	coordCfg.BatchWindow = 50 * time.Millisecond
-	coord := engine.NewSpeakingCoordinator(coordCfg, f.chatMgr)
-	coord.Start(ctx)
-	defer coord.Stop()
-
-	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
-		RoomID:      f.roomID,
-		Mode:        engine.ModeGroupChat,
-		Config:      engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
-		ChatMgr:     f.chatMgr,
-		Registry:    f.registry,
-		EventBus:    f.eventBus,
-		Coordinator: coord,
-		MaxTurns:    10,
-	})
-	require.NoError(t, err)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	f.eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomMessage,
-		RoomID: f.roomID,
-		Data:   &repository.Message{ID: "sc-gc-trig", RoomID: f.roomID, SenderID: "user", Content: "pick someone", Type: repository.MessageTypeText},
-	})
-
-	require.Eventually(t, func() bool {
-		msgs, _ := f.chatMgr.GetMessages(ctx, f.roomID, 30)
-		for _, m := range msgs {
-			if m.Content == "sc gc reply" {
-				return true
-			}
-		}
-		return false
-	}, 5*time.Second, 50*time.Millisecond, "groupchat round-robin should produce a reply")
-}
-
-// A sequential PASS records a SILENCE decision (the SendMessage PASS guard
-// makes the post fail; the decision path still records SILENCE).
 func TestScOrchSequential_PassRecordsSilence(t *testing.T) {
 	f := setupOrchTestWithProvider(t, &stubProvider{reply: "[PASS]"})
 	ctx := context.Background()

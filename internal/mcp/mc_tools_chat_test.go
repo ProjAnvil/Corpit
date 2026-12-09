@@ -460,46 +460,6 @@ func TestMcToolDirectMessage(t *testing.T) {
 
 // ─── corpit_transition_phase ────────────────────────────────────────
 
-func TestMcToolTransitionPhase(t *testing.T) {
-	t.Run("both fields required", func(t *testing.T) {
-		env := mcNewEnv(t)
-		_, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_transition_phase",
-			map[string]any{"room_id": "r"})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "room_id and phase are required")
-	})
-
-	t.Run("membership enforced", func(t *testing.T) {
-		env := mcNewEnv(t)
-		roomID := mcSetupRoom(t, env, "phase", "IC1")
-		_, err := mcCall(t, env.server, env.mcSession("IC2"), "corpit_transition_phase",
-			map[string]any{"room_id": roomID, "phase": "execution"})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "not a member")
-	})
-
-	t.Run("success transitions", func(t *testing.T) {
-		env := mcNewEnv(t)
-		roomID := mcSetupRoom(t, env, "phase2", "CEO")
-		res, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_transition_phase",
-			map[string]any{"room_id": roomID, "phase": "execution"})
-		require.NoError(t, err)
-		assert.Equal(t, "transitioned", res["status"])
-		phase, err := env.eng.ChatRoomManager.GetRoomPhase(context.Background(), roomID)
-		require.NoError(t, err)
-		assert.Equal(t, "execution", string(phase))
-	})
-
-	t.Run("repo failure surfaces", func(t *testing.T) {
-		s := mcClosedDBServer(t)
-		_, err := mcCall(t, s, &Session{AgentID: "a"}, "corpit_transition_phase",
-			map[string]any{"room_id": "r", "phase": "review"})
-		require.Error(t, err)
-	})
-}
-
-// ─── requireMembership + resolveAgentID branches ────────────────────
-
 func TestMcRequireMembership(t *testing.T) {
 	env := mcNewEnv(t)
 	ctx := context.Background()

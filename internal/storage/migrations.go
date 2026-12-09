@@ -45,6 +45,7 @@ var migrations = []Migration{
 	{Version: 29, SQL: ddlGlobalV8},                  // role_templates.capabilities (capability-based grants)
 	{Version: 30, SQL: ddlCorpV24},                   // chatrooms.admin_agent_id (room admin approval)
 	{Version: 31, SQL: ddlCorpV25},                   // decision_records.thinking_text (decide-stage reasoning)
+	{Version: 32, SQL: ddlCorpV26},                   // drop chatrooms.phase + scheduler_configs.default_strategy
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -85,6 +86,7 @@ var corpMigrations = []Migration{
 	{Version: 24, SQL: ddlCorpV23},                   // P1b: step results + task archiving
 	{Version: 25, SQL: ddlCorpV24},                   // chatrooms.admin_agent_id (room admin approval)
 	{Version: 26, SQL: ddlCorpV25},                   // decision_records.thinking_text (decide-stage reasoning)
+	{Version: 27, SQL: ddlCorpV26},                   // drop chatrooms.phase + scheduler_configs.default_strategy
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -1064,6 +1066,21 @@ ALTER TABLE chatrooms ADD COLUMN admin_agent_id TEXT NOT NULL DEFAULT '';
 const ddlCorpV25 = `
 ALTER TABLE decision_records ADD COLUMN thinking_text TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_decision_records_created ON decision_records(created_at DESC, id DESC);
+`
+
+// ddlCorpV26 removes two pieces of machine state that product never used.
+//
+// chatrooms.phase drove a planning/execution/review lifecycle that an internal
+// timer advanced on its own (8 messages or 30 minutes, whichever came first)
+// and that switched the room between round-robin and mention-only dispatch.
+// Rooms are conversation containers, not task state machines: the phase column
+// is gone and a group room now dispatches every human message to every member,
+// with the decide stage deciding who actually speaks.
+//
+// scheduler_configs.default_strategy held "round-robin" and had no reader.
+const ddlCorpV26 = `
+ALTER TABLE chatrooms DROP COLUMN phase;
+ALTER TABLE scheduler_configs DROP COLUMN default_strategy;
 `
 
 // ddlGlobalV8 adds the capability grant set to role templates.

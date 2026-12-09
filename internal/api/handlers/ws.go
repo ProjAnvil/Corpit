@@ -54,6 +54,9 @@ var sseForwardedEventTypes = []engine.EventType{
 	engine.EventTaskAssigned,
 	engine.EventTaskRunUpdated,
 	engine.EventTaskStepsUpdated,
+	// A task entering review changes its card (reviewer shown, human override
+	// available), so the board refreshes on the review request too.
+	engine.EventTaskReviewRequested,
 	engine.EventPermissionDenied,
 	engine.EventStreamDelta,
 	engine.EventStreamEnd,

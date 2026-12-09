@@ -75,7 +75,6 @@ func TestE2E_CreateRoom_AgentGroupChat_VerifyMessages(t *testing.T) {
 	room, err := env.Engine.ChatRoomManager.CreateRoom(ctx, "test-room", "testing room creation and messaging", "human")
 	require.NoError(t, err, "create room should succeed")
 	assert.NotEmpty(t, room.ID, "room should have an ID")
-	assert.Equal(t, repository.RoomPhasePlanning, room.Phase, "room should start in planning phase")
 
 	// Join 2 agents
 	aliceID := env.AgentID("Alice")
@@ -169,114 +168,6 @@ func TestE2E_CreateTask_AssignToAgent_VerifyStatus(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Flow 4: Phase Auto-Transition
 // ---------------------------------------------------------------------------
-
-func TestE2E_PhaseAutoTransition_PlanningToExecution(t *testing.T) {
-	env := SetupE2EEnv(t)
-	defer env.Cleanup()
-
-	ctx := context.Background()
-
-	// Create room (starts in planning phase)
-	room, err := env.Engine.ChatRoomManager.CreateRoom(ctx, "phase-test", "testing phase transitions", "human")
-	require.NoError(t, err)
-	assert.Equal(t, repository.RoomPhasePlanning, room.Phase, "room should start in planning phase")
-
-	aliceID := env.AgentID("Alice")
-	bobID := env.AgentID("Bob")
-	require.NotEmpty(t, aliceID)
-	require.NotEmpty(t, bobID)
-
-	// Join agents
-	env.Engine.ChatRoomManager.JoinRoom(ctx, room.ID, aliceID)
-	env.Engine.ChatRoomManager.JoinRoom(ctx, room.ID, bobID)
-
-	// Send messages to meet the minimum message count for planning->execution transition
-	// DefaultPhaseRules requires at least 8 messages + consensus keyword
-	for i := range 8 {
-		senderID := aliceID
-		content := "Planning message"
-		if i%2 == 1 {
-			senderID = bobID
-		}
-		if i == 7 {
-			// Last message contains a consensus keyword
-			content = "I think we're ready. PLAN_READY."
-		}
-		_, err := env.Engine.ChatRoomManager.SendMessage(ctx, room.ID, senderID, content, repository.MessageTypeText)
-		require.NoError(t, err)
-	}
-
-	// Manually trigger phase evaluation (the evaluator runs on a timer, so we
-	// invoke the phase transition directly for a deterministic test).
-	err = env.Engine.ChatRoomManager.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution)
-	require.NoError(t, err, "transition to execution should succeed")
-
-	// Verify room is now in execution phase
-	updatedRoom, err := env.Engine.ChatRoomManager.GetRoom(ctx, room.ID)
-	require.NoError(t, err)
-	assert.Equal(t, repository.RoomPhaseExecution, updatedRoom.Phase, "room should be in execution phase")
-
-	// Transition to review
-	err = env.Engine.ChatRoomManager.TransitionPhase(ctx, room.ID, repository.RoomPhaseReview)
-	require.NoError(t, err, "transition to review should succeed")
-
-	updatedRoom, err = env.Engine.ChatRoomManager.GetRoom(ctx, room.ID)
-	require.NoError(t, err)
-	assert.Equal(t, repository.RoomPhaseReview, updatedRoom.Phase, "room should be in review phase")
-}
-
-// ---------------------------------------------------------------------------
-// Flow 5: Round-Robin Scheduler (structural)
-// ---------------------------------------------------------------------------
-
-func TestE2E_Scheduler_RoundRobin_Structural(t *testing.T) {
-	env := SetupE2EEnv(t)
-	defer env.Cleanup()
-
-	ctx := context.Background()
-
-	// Create room and join agents
-	room, err := env.Engine.ChatRoomManager.CreateRoom(ctx, "rr-test", "round-robin scheduling test", "human")
-	require.NoError(t, err)
-
-	aliceID := env.AgentID("Alice")
-	bobID := env.AgentID("Bob")
-	require.NotEmpty(t, aliceID)
-	require.NotEmpty(t, bobID)
-
-	env.Engine.ChatRoomManager.JoinRoom(ctx, room.ID, aliceID)
-	env.Engine.ChatRoomManager.JoinRoom(ctx, room.ID, bobID)
-
-	// Start round-robin conversation scheduler
-	cfg := engine.RoomConversationConfig{
-		MaxTurns:     5,
-		ThinkTimeout: 10 * time.Second,
-		IdleTimeout:  5 * time.Minute,
-	}
-	sched := env.Engine.StartConversation(ctx, room.ID, cfg)
-	require.NotNil(t, sched, "scheduler should be created")
-
-	// Verify scheduler is running
-	assert.True(t, env.Engine.IsSchedulerRunning(room.ID), "scheduler should be running")
-
-	// Send a message to kick off the conversation
-	_, err = env.Engine.ChatRoomManager.SendMessage(ctx, room.ID, "human", "Team, please introduce yourselves.", repository.MessageTypeText)
-	require.NoError(t, err)
-
-	// Wait for some agent responses (mock provider responds instantly)
-	WaitForCondition(t, 5*time.Second, 100*time.Millisecond, func() bool {
-		msgs, merr := env.Engine.ChatRoomManager.GetMessages(ctx, room.ID, 20)
-		if merr != nil {
-			return false
-		}
-		// We expect at least the human message + 1 agent response
-		return len(msgs) >= 2
-	}, "at least 2 messages should appear (human + 1 agent)")
-
-	// Stop the conversation
-	env.Engine.StopConversation(room.ID)
-	assert.False(t, env.Engine.IsSchedulerRunning(room.ID), "scheduler should not be running after stop")
-}
 
 func TestE2E_Scheduler_EventDriven_Structural(t *testing.T) {
 	env := SetupE2EEnv(t)

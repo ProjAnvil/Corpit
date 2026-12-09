@@ -25,7 +25,6 @@ type SchedulerConfig struct {
 	MaxTurnsPerRoom   int
 	AgentThinkTimeout string
 	IdleRoomTimeout   string
-	DefaultStrategy   string
 	StreamOutput      bool
 	AgentBackend      string
 	LangChainPartner  string
@@ -47,9 +46,9 @@ func (r *SchedulerConfigRepo) Create(ctx context.Context, cfg *SchedulerConfig) 
 	}
 	cfg.normalizeAgentDefaults()
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO scheduler_configs (id, corp_id, max_turns_per_room, agent_think_timeout, idle_room_timeout, default_strategy, stream_output, agent_backend, langchain_partner)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		cfg.ID, cfg.CorpID, cfg.MaxTurnsPerRoom, cfg.AgentThinkTimeout, cfg.IdleRoomTimeout, cfg.DefaultStrategy, cfg.StreamOutput,
+		`INSERT INTO scheduler_configs (id, corp_id, max_turns_per_room, agent_think_timeout, idle_room_timeout, stream_output, agent_backend, langchain_partner)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		cfg.ID, cfg.CorpID, cfg.MaxTurnsPerRoom, cfg.AgentThinkTimeout, cfg.IdleRoomTimeout, cfg.StreamOutput,
 		cfg.AgentBackend, cfg.LangChainPartner)
 	if err != nil {
 		return fmt.Errorf("insert scheduler config: %w", err)
@@ -72,10 +71,10 @@ func (cfg *SchedulerConfig) normalizeAgentDefaults() {
 func (r *SchedulerConfigRepo) GetByCorpID(ctx context.Context, corpID string) (*SchedulerConfig, error) {
 	cfg := &SchedulerConfig{}
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, corp_id, max_turns_per_room, agent_think_timeout, idle_room_timeout, default_strategy, stream_output, agent_backend, langchain_partner, created_at
+		`SELECT id, corp_id, max_turns_per_room, agent_think_timeout, idle_room_timeout, stream_output, agent_backend, langchain_partner, created_at
 		 FROM scheduler_configs WHERE corp_id = ?`, corpID).
 		Scan(&cfg.ID, &cfg.CorpID, &cfg.MaxTurnsPerRoom, &cfg.AgentThinkTimeout,
-			&cfg.IdleRoomTimeout, &cfg.DefaultStrategy, &cfg.StreamOutput,
+			&cfg.IdleRoomTimeout, &cfg.StreamOutput,
 			&cfg.AgentBackend, &cfg.LangChainPartner, &cfg.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("get scheduler config: %w", err)
@@ -86,9 +85,9 @@ func (r *SchedulerConfigRepo) GetByCorpID(ctx context.Context, corpID string) (*
 func (r *SchedulerConfigRepo) Update(ctx context.Context, cfg *SchedulerConfig) error {
 	cfg.normalizeAgentDefaults()
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE scheduler_configs SET max_turns_per_room=?, agent_think_timeout=?, idle_room_timeout=?, default_strategy=?, stream_output=?, agent_backend=?, langchain_partner=?
+		`UPDATE scheduler_configs SET max_turns_per_room=?, agent_think_timeout=?, idle_room_timeout=?, stream_output=?, agent_backend=?, langchain_partner=?
 		 WHERE id = ?`,
-		cfg.MaxTurnsPerRoom, cfg.AgentThinkTimeout, cfg.IdleRoomTimeout, cfg.DefaultStrategy, cfg.StreamOutput,
+		cfg.MaxTurnsPerRoom, cfg.AgentThinkTimeout, cfg.IdleRoomTimeout, cfg.StreamOutput,
 		cfg.AgentBackend, cfg.LangChainPartner, cfg.ID)
 	if err != nil {
 		return fmt.Errorf("update scheduler config: %w", err)

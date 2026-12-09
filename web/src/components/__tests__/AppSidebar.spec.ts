@@ -65,7 +65,6 @@ function makeRoom(overrides: Partial<Room> = {}): Room {
     name: '项目讨论组',
     purpose: '',
     room_type: 'group',
-    phase: 'active',
     status: 'active',
     created_by: 'user',
     created_at: '2026-09-01T00:00:00Z',

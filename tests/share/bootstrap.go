@@ -275,7 +275,6 @@ func seedData(t TestingT, env *EngineEnv, ctx context.Context, providerName, mod
 		MaxTurnsPerRoom:   50,
 		AgentThinkTimeout: "120s",
 		IdleRoomTimeout:   "30m",
-		DefaultStrategy:   "round-robin",
 		StreamOutput:      true,
 	})
 

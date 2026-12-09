@@ -149,6 +149,78 @@ func (s *Server) registerTaskTools() {
 	})
 
 	s.tools.Register(ToolSchema{
+		Name:        "corpit_list_open_tasks",
+		Description: "List the board pool: unassigned tasks nobody owns yet. Claim one that fits your role with corpit_claim_task — this is how work finds you when no manager assigned it.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"room_id": map[string]any{"type": "string", "description": "Optional room filter; omit to list the whole corp pool."},
+			},
+		},
+	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
+		if s.engine.TaskManager == nil {
+			return nil, fmt.Errorf("task manager not available")
+		}
+		roomID, _ := args["room_id"].(string)
+		tasks, err := s.engine.TaskManager.ListOpenTasks(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]map[string]any, 0, len(tasks))
+		for _, t := range tasks {
+			if roomID != "" && t.RoomID != roomID {
+				continue
+			}
+			item := map[string]any{
+				"task_id":    t.ID,
+				"title":      t.Title,
+				"priority":   t.Priority,
+				"room_id":    t.RoomID,
+				"parent_id":  t.ParentID,
+				"created_by": t.CreatedBy,
+			}
+			if t.Description != "" {
+				item["description"] = t.Description
+			}
+			if len(t.ExpectedArtifacts) > 0 {
+				item["expected_artifacts"] = t.ExpectedArtifacts
+			}
+			out = append(out, item)
+		}
+		return map[string]any{"tasks": out, "count": len(out)}, nil
+	})
+
+	s.tools.Register(ToolSchema{
+		Name:        "corpit_claim_task",
+		Description: "Claim an unassigned task from the board pool. The claim assigns it to you and starts the work automatically. A task already claimed by someone else fails — pick another card.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"task_id": map[string]any{"type": "string", "description": "Task ID to claim"},
+			},
+			"required": []string{"task_id"},
+		},
+	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
+		taskID, _ := args["task_id"].(string)
+		if taskID == "" {
+			return nil, fmt.Errorf("task_id is required")
+		}
+		if s.engine.TaskManager == nil {
+			return nil, fmt.Errorf("task manager not available")
+		}
+		task, err := s.engine.TaskManager.ClaimTask(ctx, taskID, sess.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"task_id":     task.ID,
+			"title":       task.Title,
+			"status":      string(task.Status),
+			"assigned_to": sess.AgentID,
+		}, nil
+	})
+
+	s.tools.Register(ToolSchema{
 		Name:        "corpit_update_task_status",
 		Description: "Report the outcome of a task you are working on: `completed` (your deliverables are verified before it is accepted) or `blocked` (you cannot proceed — explain why in your reply). Starting a task is not your call: assigned tasks are executed automatically by the system.",
 		InputSchema: map[string]any{

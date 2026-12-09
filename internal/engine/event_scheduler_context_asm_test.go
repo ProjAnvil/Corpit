@@ -65,13 +65,6 @@ func setupGroupRoomForEventByteEqualTest(t *testing.T) eventAssemblerSetup {
 		require.NoError(t, err)
 	}
 
-	// Confirm the DB-level invariant that guarantees byte-equal: phase is
-	// never empty for a valid room (NOT NULL DEFAULT 'planning' CHECK).
-	phase, err := mgr.GetRoomPhase(context.Background(), room.ID)
-	require.NoError(t, err)
-	require.NotEmpty(t, string(phase),
-		"phase must never be empty — byte-equal contract depends on it (DB CHECK constraint enforces this)")
-
 	taskMgr := engine.NewTaskManager(
 		repository.NewTaskRepo(db.DB),
 		repository.NewArtifactRepo(db.DB),
@@ -170,15 +163,14 @@ func TestEventDrivenScheduler_ContextAssembler_ByteEqual_Group(t *testing.T) {
 	assert.Contains(t, modern, `[Current Room: "Engineering"`)
 	assert.Contains(t, modern, "[Room Purpose: Discuss architecture decisions]")
 	// Phase label with the actual phase value ("planning" is the default).
-	assert.Contains(t, modern, "[Chat Room Conversation — Phase: planning]")
+	assert.Contains(t, modern, "[Chat Room Conversation]")
 	assert.Contains(t, modern, "[Alice] Hello team")
 	assert.Contains(t, modern, "[Human (CEO/Observer)] Sounds good")
 	assert.Contains(t, modern, "[SYSTEM] Room phase changed to execution")
-	assert.Contains(t, modern, "respond with exactly: [PASS]")
 }
 
 // TestEventDrivenScheduler_ContextAssembler_ByteEqual_DM covers the DM-room
-// branch: "[Direct Conversation]" label and the "Do NOT use [PASS]" footer.
+// branch: "[Direct Conversation]" label.
 // The DM path does not render a Phase label in either legacy or assembler
 // path, so byte-equal holds trivially for the scene label.
 func TestEventDrivenScheduler_ContextAssembler_ByteEqual_DM(t *testing.T) {
@@ -239,13 +231,10 @@ func TestEventDrivenScheduler_ContextAssembler_ByteEqual_DM(t *testing.T) {
 
 	// Sanity: the DM branch actually executed.
 	assert.Contains(t, modern, "[Direct Conversation]")
-	assert.Contains(t, modern, "This is a private 1-on-1 conversation")
-	assert.Contains(t, modern, "Do NOT use [PASS]")
 	// EventDrivenScheduler DM path DOES print Purpose (IncludeRoomPurpose=true).
 	assert.Contains(t, modern, "[Room Purpose: Private career guidance]")
 	// Never the group Phase label or PASS instruction.
-	assert.NotContains(t, modern, "[Chat Room Conversation — Phase:")
-	assert.NotContains(t, modern, "respond with exactly: [PASS]")
+	assert.NotContains(t, modern, "Phase:")
 }
 
 // TestEventDrivenScheduler_ContextAssembler_ByteEqual_QuotedRoomName
@@ -389,40 +378,6 @@ func TestEventDrivenScheduler_ContextAssembler_SenderNameResolution(t *testing.T
 	assert.Contains(t, modern, "[unknown-id] Mystery speaker.")
 }
 
-// TestEventDrivenScheduler_ContextAssembler_PhaseNeverEmpty is the
-// invariant guard for the byte-equal contract: the DB schema guarantees
-// phase is never empty (NOT NULL DEFAULT 'planning' CHECK(phase IN
-// ('planning','execution','review'))). If this invariant ever breaks, the
-// legacy path would render "[Chat Room Conversation — Phase: ]" (trailing
-// colon) while the assembler path renders "[Chat Room Conversation]" (no
-// Phase tag) — breaking byte-equal. This test will fail loudly in that case.
-func TestEventDrivenScheduler_ContextAssembler_PhaseNeverEmpty(t *testing.T) {
-	setup := setupGroupRoomForEventByteEqualTest(t)
-	ctx := context.Background()
-
-	// Default phase after CreateRoom.
-	phase, err := setup.chatMgr.GetRoomPhase(ctx, setup.roomID)
-	require.NoError(t, err)
-	assert.NotEmpty(t, string(phase), "default phase must be non-empty (planning)")
-	assert.Equal(t, repository.RoomPhasePlanning, phase)
-
-	// Transition to execution and verify.
-	require.NoError(t, setup.chatMgr.TransitionPhase(ctx, setup.roomID, repository.RoomPhaseExecution))
-	phase, err = setup.chatMgr.GetRoomPhase(ctx, setup.roomID)
-	require.NoError(t, err)
-	assert.NotEmpty(t, string(phase), "execution phase must be non-empty")
-	assert.Equal(t, repository.RoomPhaseExecution, phase)
-
-	// Byte-equal must still hold after phase transition (phase label changes
-	// but both paths render the same new phase value).
-	legacy, modern := buildLegacyAndAssemblerEventPrompts(t, setup)
-	assert.Equal(t, legacy, modern,
-		"byte-equal must hold after phase transition to execution")
-	assert.Contains(t, modern, "[Chat Room Conversation — Phase: execution]")
-}
-
-// TestEventDrivenScheduler_ContextAssembler_OnlySystemMessage is the edge
-// case where the room contains only a single system message.
 func TestEventDrivenScheduler_ContextAssembler_OnlySystemMessage(t *testing.T) {
 	db, corp := setupChatTestDB(t)
 	mgr, eventBus := newChatRoomManager(db, corp.ID)

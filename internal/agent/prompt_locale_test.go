@@ -118,6 +118,6 @@ func TestPromptBuilder_GuidelinesOmitToolCatalogue(t *testing.T) {
 	assert.NotContains(t, prompt, "## Available Tools")
 	assert.NotContains(t, prompt, "NEVER use Bash")
 	// Behavior rules survive the removal.
-	assert.Contains(t, prompt, "Speak only when you add value")
-	assert.True(t, strings.Contains(prompt, "[PASS]"))
+	assert.Contains(t, prompt, "Never repeat")
+	assert.False(t, strings.Contains(prompt, "[PASS]"))
 }

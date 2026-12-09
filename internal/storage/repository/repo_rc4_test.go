@@ -158,9 +158,6 @@ func TestRCScanErrors_Rooms(t *testing.T) {
 	require.Error(t, err)
 	_, err = repo.ListRoomsByAgent(ctx, member.ID)
 	require.Error(t, err)
-	_, err = repo.GetPhaseEnteredAt(ctx, room.ID)
-	require.Error(t, err)
-
 	rcCorrupt(t, db, "room_members", "joined_at")
 	_, err = repo.ListMembers(ctx, room.ID)
 	require.Error(t, err)

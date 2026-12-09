@@ -3,8 +3,6 @@ package engine
 import (
 	"sort"
 	"strings"
-
-	"github.com/ProjAnvil/Corpit/internal/agent"
 )
 
 // Capability is the unit of authorization in Corpit.
@@ -36,7 +34,6 @@ const (
 	// Room lifecycle.
 	CapRoomCreate  Capability = "room.create"
 	CapRoomMembers Capability = "room.members"
-	CapPhase       Capability = "phase.transition"
 
 	// Production capabilities.
 	CapFileWrite  Capability = "file.write"
@@ -53,7 +50,7 @@ const (
 var AllCapabilities = []Capability{
 	CapCore,
 	CapTaskCreate, CapSubtaskCreate, CapTaskAssign, CapTaskReview,
-	CapRoomCreate, CapRoomMembers, CapPhase,
+	CapRoomCreate, CapRoomMembers,
 	CapFileWrite, CapExecShell, CapExecPython,
 	CapSkillAssign, CapSkillPromote,
 }
@@ -82,6 +79,8 @@ var toolCapabilities = map[string]Capability{
 	"corpit_search_memory":      CapCore,
 	"corpit_recall_memory":      CapCore,
 	"corpit_list_my_tasks":      CapCore,
+	"corpit_list_open_tasks":    CapCore,
+	"corpit_claim_task":         CapCore,
 	"corpit_update_task_status": CapCore,
 	"corpit_get_task_result":    CapCore,
 	"corpit_update_plan":        CapCore,
@@ -102,9 +101,8 @@ var toolCapabilities = map[string]Capability{
 	"corpit_review_task":    CapTaskReview,
 
 	// room lifecycle
-	"corpit_create_room":      CapRoomCreate,
-	"corpit_remove_member":    CapRoomMembers,
-	"corpit_transition_phase": CapPhase,
+	"corpit_create_room":   CapRoomCreate,
+	"corpit_remove_member": CapRoomMembers,
 
 	// production
 	"corpit_write_file":        CapFileWrite,
@@ -126,19 +124,19 @@ var levelCapabilities = map[string][]Capability{
 	"CEO": {
 		CapCore,
 		CapTaskCreate, CapSubtaskCreate, CapTaskAssign, CapTaskReview,
-		CapRoomCreate, CapRoomMembers, CapPhase,
+		CapRoomCreate, CapRoomMembers,
 		CapFileWrite, CapSkillAssign, CapSkillPromote,
 	},
 	"VP": {
 		CapCore,
 		CapTaskCreate, CapSubtaskCreate, CapTaskAssign, CapTaskReview,
-		CapRoomCreate, CapRoomMembers, CapPhase,
+		CapRoomCreate, CapRoomMembers,
 		CapFileWrite, CapSkillAssign, CapSkillPromote,
 	},
 	"Manager": {
 		CapCore,
 		CapTaskCreate, CapSubtaskCreate, CapTaskAssign, CapTaskReview,
-		CapRoomCreate, CapPhase,
+		CapRoomCreate,
 		CapFileWrite, CapSkillAssign,
 	},
 	"IC": {
@@ -218,49 +216,6 @@ func CapabilityStrings(caps []Capability) []string {
 		out[i] = string(c)
 	}
 	return out
-}
-
-// RoleBoundaryReminder renders the short contract appended to every turn.
-//
-// Deliberately terse: a reminder competes for attention with the recent
-// conversation, so it states identity, grants, and the one prohibition that
-// matters for this agent. It follows the agent's locale — a Chinese prompt with
-// an English footer reads as background noise.
-func RoleBoundaryReminder(locale agent.Locale, name, role, level string, caps []Capability) string {
-	execs := hasCapability(caps, CapExecShell) || hasCapability(caps, CapExecPython)
-	granted := strings.Join(CapabilityStrings(caps), ", ")
-
-	if locale == agent.LocaleEN {
-		var sb strings.Builder
-		sb.WriteString("[Role boundary] You are ")
-		sb.WriteString(name)
-		sb.WriteString(" (")
-		sb.WriteString(role)
-		sb.WriteString(" / ")
-		sb.WriteString(level)
-		sb.WriteString("). Your capabilities this turn: ")
-		sb.WriteString(granted)
-		sb.WriteString(".")
-		if !execs {
-			sb.WriteString(" You do not execute commands or author code — delegate implementation to a colleague who holds exec, and stick to deciding, decomposing and reviewing.")
-		}
-		return sb.String()
-	}
-
-	var sb strings.Builder
-	sb.WriteString("【角色边界】你是 ")
-	sb.WriteString(name)
-	sb.WriteString("（")
-	sb.WriteString(role)
-	sb.WriteString(" / ")
-	sb.WriteString(level)
-	sb.WriteString("）。本轮只能行使已授予的能力：")
-	sb.WriteString(granted)
-	sb.WriteString("。")
-	if !execs {
-		sb.WriteString("你不执行命令、不写代码文件——把实现类工作指派给有 exec 能力的同事，你只做决策、拆解与验收。")
-	}
-	return sb.String()
 }
 
 // hasCapability reports whether caps contains c.

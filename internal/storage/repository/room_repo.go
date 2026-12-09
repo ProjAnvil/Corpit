@@ -5,17 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
-)
-
-// RoomPhase represents the current phase of a task room.
-type RoomPhase string
-
-const (
-	RoomPhasePlanning  RoomPhase = "planning"
-	RoomPhaseExecution RoomPhase = "execution"
-	RoomPhaseReview    RoomPhase = "review"
 )
 
 // RoomType distinguishes group chats from direct (1-on-1) conversations.
@@ -33,9 +23,8 @@ type ChatRoom struct {
 	Name       string
 	Purpose    string
 	TaskID     string
-	RoomType   RoomType  // group, direct
-	Phase      RoomPhase // planning, execution, review
-	Status     string    // active, archived
+	RoomType   RoomType // group, direct
+	Status     string   // active, archived
 	CreatedBy  string
 	CreatedAt  time.Time
 	ArchivedAt *time.Time
@@ -64,16 +53,11 @@ type RoomMember struct {
 
 // RoomRepo provides CRUD for chatrooms and room members.
 type RoomRepo struct {
-	db              *sql.DB
-	phaseEnterTimes map[string]time.Time
-	phaseMu         sync.RWMutex
+	db *sql.DB
 }
 
 func NewRoomRepo(db *sql.DB) *RoomRepo {
-	return &RoomRepo{
-		db:              db,
-		phaseEnterTimes: make(map[string]time.Time),
-	}
+	return &RoomRepo{db: db}
 }
 
 // CreateRoom inserts a new chatroom.
@@ -84,9 +68,6 @@ func (r *RoomRepo) CreateRoom(ctx context.Context, room *ChatRoom) error {
 	if room.Status == "" {
 		room.Status = "active"
 	}
-	if room.Phase == "" {
-		room.Phase = RoomPhasePlanning
-	}
 	if room.RoomType == "" {
 		room.RoomType = RoomTypeGroup
 	}
@@ -94,11 +75,11 @@ func (r *RoomRepo) CreateRoom(ctx context.Context, room *ChatRoom) error {
 		room.OrchestrationMode = "freeform"
 	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO chatrooms (id, corp_id, name, purpose, task_id, room_type, phase, status, created_by,
+		`INSERT INTO chatrooms (id, corp_id, name, purpose, task_id, room_type, status, created_by,
 		     orchestration_mode, orchestration_config, admin_agent_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		room.ID, room.CorpID, room.Name, room.Purpose,
-		nullStr(room.TaskID), string(room.RoomType), string(room.Phase), room.Status, room.CreatedBy,
+		nullStr(room.TaskID), string(room.RoomType), room.Status, room.CreatedBy,
 		room.OrchestrationMode, room.OrchestrationConfig, room.AdminAgentID)
 	if err != nil {
 		return fmt.Errorf("insert chatroom: %w", err)
@@ -112,12 +93,12 @@ func (r *RoomRepo) GetRoom(ctx context.Context, id string) (*ChatRoom, error) {
 	var taskID sql.NullString
 	var archivedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at,
+		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, status, created_by, created_at, archived_at,
 		     COALESCE(orchestration_mode,'freeform'), COALESCE(orchestration_config,''),
 		     COALESCE(admin_agent_id,'')
 		 FROM chatrooms WHERE id = ?`, id).
 		Scan(&room.ID, &room.CorpID, &room.Name, &room.Purpose,
-			&taskID, &room.RoomType, &room.Phase, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt,
+			&taskID, &room.RoomType, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt,
 			&room.OrchestrationMode, &room.OrchestrationConfig, &room.AdminAgentID)
 	if err != nil {
 		return nil, fmt.Errorf("get chatroom: %w", err)
@@ -132,7 +113,7 @@ func (r *RoomRepo) GetRoom(ctx context.Context, id string) (*ChatRoom, error) {
 // ListActiveRooms returns all active chatrooms for a corp.
 func (r *RoomRepo) ListActiveRooms(ctx context.Context, corpID string) ([]*ChatRoom, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at,
+		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, status, created_by, created_at, archived_at,
 		     COALESCE(orchestration_mode,'freeform'), COALESCE(orchestration_config,''),
 		     COALESCE(admin_agent_id,'')
 		 FROM chatrooms WHERE corp_id = ? AND status = 'active' ORDER BY created_at DESC`, corpID)
@@ -146,7 +127,7 @@ func (r *RoomRepo) ListActiveRooms(ctx context.Context, corpID string) ([]*ChatR
 // ListAllRooms returns all chatrooms for a corp.
 func (r *RoomRepo) ListAllRooms(ctx context.Context, corpID string) ([]*ChatRoom, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at,
+		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, status, created_by, created_at, archived_at,
 		     COALESCE(orchestration_mode,'freeform'), COALESCE(orchestration_config,''),
 		     COALESCE(admin_agent_id,'')
 		 FROM chatrooms WHERE corp_id = ? ORDER BY created_at DESC`, corpID)
@@ -228,7 +209,7 @@ func (r *RoomRepo) IsMember(ctx context.Context, roomID, agentID string) (bool, 
 // ListRoomsByAgent returns active rooms that an agent belongs to.
 func (r *RoomRepo) ListRoomsByAgent(ctx context.Context, agentID string) ([]*ChatRoom, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT c.id, c.corp_id, c.name, COALESCE(c.purpose,''), c.task_id, c.room_type, c.phase, c.status, c.created_by, c.created_at, c.archived_at,
+		`SELECT c.id, c.corp_id, c.name, COALESCE(c.purpose,''), c.task_id, c.room_type, c.status, c.created_by, c.created_at, c.archived_at,
 		     COALESCE(c.orchestration_mode,'freeform'), COALESCE(c.orchestration_config,''),
 		     COALESCE(c.admin_agent_id,'')
 		 FROM chatrooms c
@@ -248,12 +229,12 @@ func (r *RoomRepo) FindByName(ctx context.Context, corpID, name string) (*ChatRo
 	var taskID sql.NullString
 	var archivedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, phase, status, created_by, created_at, archived_at,
+		`SELECT id, corp_id, name, COALESCE(purpose,''), task_id, room_type, status, created_by, created_at, archived_at,
 		     COALESCE(orchestration_mode,'freeform'), COALESCE(orchestration_config,''),
 		     COALESCE(admin_agent_id,'')
 		 FROM chatrooms WHERE corp_id = ? AND name = ? AND status = 'active'`, corpID, name).
 		Scan(&room.ID, &room.CorpID, &room.Name, &room.Purpose,
-			&taskID, &room.RoomType, &room.Phase, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt,
+			&taskID, &room.RoomType, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt,
 			&room.OrchestrationMode, &room.OrchestrationConfig, &room.AdminAgentID)
 	if err != nil {
 		return nil, fmt.Errorf("find room by name: %w", err)
@@ -272,7 +253,7 @@ func scanRooms(rows *sql.Rows) ([]*ChatRoom, error) {
 		var taskID sql.NullString
 		var archivedAt sql.NullTime
 		if err := rows.Scan(&room.ID, &room.CorpID, &room.Name, &room.Purpose,
-			&taskID, &room.RoomType, &room.Phase, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt,
+			&taskID, &room.RoomType, &room.Status, &room.CreatedBy, &room.CreatedAt, &archivedAt,
 			&room.OrchestrationMode, &room.OrchestrationConfig, &room.AdminAgentID); err != nil {
 			return nil, fmt.Errorf("scan chatroom: %w", err)
 		}
@@ -283,41 +264,6 @@ func scanRooms(rows *sql.Rows) ([]*ChatRoom, error) {
 		rooms = append(rooms, room)
 	}
 	return rooms, rows.Err()
-}
-
-// UpdatePhase updates the phase of a chatroom.
-func (r *RoomRepo) UpdatePhase(ctx context.Context, roomID string, phase RoomPhase) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE chatrooms SET phase = ? WHERE id = ?`, string(phase), roomID)
-	if err != nil {
-		return fmt.Errorf("update room phase: %w", err)
-	}
-	r.RecordPhaseEntry(roomID, time.Now())
-	return nil
-}
-
-// GetPhaseEnteredAt returns when the room last entered its current phase.
-// This is tracked in-memory; returns CreatedAt if no phase change recorded.
-func (r *RoomRepo) GetPhaseEnteredAt(ctx context.Context, roomID string) (time.Time, error) {
-	r.phaseMu.RLock()
-	if t, ok := r.phaseEnterTimes[roomID]; ok {
-		r.phaseMu.RUnlock()
-		return t, nil
-	}
-	r.phaseMu.RUnlock()
-
-	room, err := r.GetRoom(ctx, roomID)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("get phase entered at: %w", err)
-	}
-	return room.CreatedAt, nil
-}
-
-// RecordPhaseEntry records when a room enters a new phase.
-func (r *RoomRepo) RecordPhaseEntry(roomID string, t time.Time) {
-	r.phaseMu.Lock()
-	r.phaseEnterTimes[roomID] = t
-	r.phaseMu.Unlock()
 }
 
 // UpdateRoomType updates the room_type of a chatroom.

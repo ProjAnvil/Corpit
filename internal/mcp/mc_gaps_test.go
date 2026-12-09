@@ -231,17 +231,6 @@ func TestMcParseOrgLevel(t *testing.T) {
 
 // ─── chat tool leftovers: phase validation + onboarder wiring ───────
 
-func TestMcToolTransitionPhase_InvalidTransitionRejected(t *testing.T) {
-	env := mcNewEnv(t)
-	roomID := mcSetupRoom(t, env, "phase3", "CEO")
-	// Fresh rooms start in "planning": planning → planning is not a valid
-	// transition, so the manager error must surface through the tool.
-	_, err := mcCall(t, env.server, env.mcSession("CEO"), "corpit_transition_phase",
-		map[string]any{"room_id": roomID, "phase": "planning"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid phase transition")
-}
-
 func TestMcToolInviteAgent_RunsOnboarder(t *testing.T) {
 	env := mcNewEnv(t)
 	mcAutoApproveInvites(t, env)

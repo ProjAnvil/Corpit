@@ -59,7 +59,6 @@ function makeRoom(overrides: Partial<{ id: string; name: string; purpose: string
     name: overrides.name ?? 'Room 1',
     purpose,
     room_type,
-    phase: 'active',
     status: 'active',
     created_by: 'user',
     created_at: overrides.created_at ?? '2024-01-01T00:00:00Z',

@@ -397,14 +397,10 @@ func TestCcTaskOrchestrator_GetStateNotFound(t *testing.T) {
 	assert.Contains(t, err.Error(), "orchestration state not found")
 }
 
-func TestCcTaskOrchestrator_ApproveRejectWrongStage(t *testing.T) {
+func TestCcTaskOrchestrator_OnTaskCreatedGuards(t *testing.T) {
 	to, eng, corp := ccNewOrchestrator(t, DefaultOrchestrationConfig())
 	ctx := context.Background()
-
-	err := to.ApprovePlan("ghost")
-	require.Error(t, err)
-	err = to.RejectPlan("ghost", "f")
-	require.Error(t, err)
+	_ = corp
 
 	// Task without room: onTaskCreated skips (no orchestration state).
 	task, err := eng.TaskManager.CreateTask(ctx, "t", "d", "ceo", 1, "")
@@ -429,11 +425,9 @@ func TestCcTaskOrchestrator_ApproveRejectWrongStage(t *testing.T) {
 }
 
 func TestCcTaskOrchestrator_FullFlow(t *testing.T) {
-	// No approval, auto assign: created → decomposing → team assembly →
-	// planning → (skip await) → assigning → executing.
+	// No approval stage: created → decomposing → executing.
 	to, eng, corp := ccNewOrchestrator(t, OrchestrationConfig{
-		AutoDecompose: true, AutoAssign: true, RequireApproval: false,
-		DecomposeTimeout: 5 * time.Second,
+		AutoDecompose: true,
 	})
 	eng.TaskOrchestrator = to
 	ctx := context.Background()
@@ -449,7 +443,7 @@ func TestCcTaskOrchestrator_FullFlow(t *testing.T) {
 	stageCh := ccSubscribeOnce(eng, EventOrchestrationStageChanged)
 	parent, err := eng.TaskManager.CreateTask(ctx, "build", "d", ceo.ID, 1, room.ID)
 	require.NoError(t, err)
-	// A pre-existing subtask lets assignSubtasks progress to StageExecuting.
+	// A pre-existing subtask lets the decompose step land in StageExecuting.
 	_, err = eng.TaskManager.CreateSubtask(ctx, parent.ID, "pre-existing", "d", ceo.ID, 0)
 	require.NoError(t, err)
 
@@ -476,9 +470,9 @@ func TestCcTaskOrchestrator_FullFlow(t *testing.T) {
 	}
 }
 
-func TestCcTaskOrchestrator_ApprovalFlow(t *testing.T) {
+func TestCcTaskOrchestrator_DecomposeRecordsAssignees(t *testing.T) {
 	to, eng, corp := ccNewOrchestrator(t, OrchestrationConfig{
-		AutoDecompose: false, AutoAssign: true, RequireApproval: true,
+		AutoDecompose: true,
 	})
 	ctx := context.Background()
 
@@ -492,84 +486,27 @@ func TestCcTaskOrchestrator_ApprovalFlow(t *testing.T) {
 
 	parent, err := eng.TaskManager.CreateTask(ctx, "appr-task", "d", ceo.ID, 1, room.ID)
 	require.NoError(t, err)
-	apprSub, err := eng.TaskManager.CreateSubtask(ctx, parent.ID, "appr-sub", "d", ceo.ID, 0)
+	sub, err := eng.TaskManager.CreateSubtask(ctx, parent.ID, "appr-sub", "d", ceo.ID, 0)
 	require.NoError(t, err)
+	require.NoError(t, eng.TaskManager.AssignTask(ctx, sub.ID, ic.ID))
+
 	to.onTaskCreated(Event{Data: parent})
 
-	st, err := to.GetState(parent.ID)
-	require.NoError(t, err)
-	require.Equal(t, StageDecomposing, st.Stage)
-
-	// Drive the state machine manually through team assembly → await approval.
-	// GetState returns a snapshot copy, so mutate the live state under the lock.
-	to.mu.Lock()
-	live := to.states[parent.ID]
-	to.transitionLocked(live, StageTeamAssembly)
-	live.Subtasks = []string{apprSub.ID}
-	to.mu.Unlock()
-	to.assembleTeam(ctx, live)
-	to.mu.RLock()
-	assert.Equal(t, StageAwaitApproval, live.Stage)
-	to.mu.RUnlock()
-
-	// Approve from the wrong stage first (already await_approval → ok path).
-	require.NoError(t, to.ApprovePlan(parent.ID))
-
+	// Decomposition lands in executing, and the CEO's per-subtask assignee is
+	// recorded on the state — there is no approval gate in between.
+	var st *OrchestrationState
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		to.mu.RLock()
-		stage := live.Stage
-		to.mu.RUnlock()
-		if stage == StageExecuting {
+		got, err := to.GetState(parent.ID)
+		if err == nil && got.Stage == StageExecuting {
+			st = got
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	to.mu.RLock()
-	assert.Equal(t, StageExecuting, live.Stage)
-	to.mu.RUnlock()
-
-	// Wrong-stage approve/reject now fail.
-	require.Error(t, to.ApprovePlan(parent.ID))
-	require.Error(t, to.RejectPlan(parent.ID, "nope"))
-}
-
-func TestCcTaskOrchestrator_RejectPlanSendsFeedback(t *testing.T) {
-	to, eng, corp := ccNewOrchestrator(t, OrchestrationConfig{RequireApproval: true})
-	ctx := context.Background()
-
-	ceo := ccCreateAgent(t, eng.DB, corp.ID, "CEO3", "CEO", "CEO")
-	room, err := eng.ChatRoomManager.CreateRoom(ctx, "rej", "p", "human")
-	require.NoError(t, err)
-
-	st := &OrchestrationState{
-		TaskID: "task-rej", RoomID: room.ID, Stage: StageAwaitApproval, CEOID: ceo.ID,
-		Assignees: map[string]string{},
-	}
-	to.mu.Lock()
-	to.states["task-rej"] = st
-	to.mu.Unlock()
-
-	require.NoError(t, to.RejectPlan("task-rej", "redo it"))
-	assert.Equal(t, StagePlanning, st.Stage)
-
-	msgs, err := eng.ChatRoomManager.GetMessages(ctx, room.ID, 10)
-	require.NoError(t, err)
-	found := false
-	for _, m := range msgs {
-		if m.SenderID == "system" && m.Content == "[REJECTED] The proposed plan needs revision. Feedback: redo it" {
-			found = true
-		}
-	}
-	assert.True(t, found, "rejection feedback should be posted to the room")
-
-	// State without CEO/room: rejection still transitions silently.
-	st2 := &OrchestrationState{TaskID: "t2", Stage: StageAwaitApproval, Assignees: map[string]string{}}
-	to.mu.Lock()
-	to.states["t2"] = st2
-	to.mu.Unlock()
-	require.NoError(t, to.RejectPlan("t2", "x"))
-	assert.Equal(t, StagePlanning, st2.Stage)
+	require.NotNil(t, st, "decomposition must land in executing")
+	require.Equal(t, []string{sub.ID}, st.Subtasks)
+	assert.Equal(t, ic.ID, st.Assignees[sub.ID])
 }
 
 func TestCcTaskOrchestrator_OnSubtaskCompleted(t *testing.T) {
@@ -665,198 +602,4 @@ func TestCcTaskOrchestrator_AllSubtasksDone_HandsCreatedParentToCEO(t *testing.T
 	}, 2*time.Second, 10*time.Millisecond, "the created parent is handed to the CEO, who finishes it with a work cycle")
 }
 
-func TestCcTaskOrchestrator_OnRoomPhaseChanged(t *testing.T) {
-	to, eng, _ := ccNewOrchestrator(t, DefaultOrchestrationConfig())
-
-	st := &OrchestrationState{
-		TaskID: "task-ph", RoomID: "room-ph", Stage: StageAwaitApproval,
-		Assignees: map[string]string{},
-	}
-	to.mu.Lock()
-	to.states["task-ph"] = st
-	to.mu.Unlock()
-
-	// Non-matching payloads ignored.
-	to.onRoomPhaseChanged(Event{Data: "junk"})
-	to.onRoomPhaseChanged(Event{RoomID: "room-ph", Data: map[string]string{"to": "planning"}})
-
-	// execution phase + await approval → auto-advance to assigning (goroutine
-	// then pushes to executing since there are no subtasks/assignees).
-	to.onRoomPhaseChanged(Event{RoomID: "room-ph", Data: map[string]string{"to": "execution"}})
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		to.mu.RLock()
-		s := st.Stage
-		to.mu.RUnlock()
-		if s != StageAwaitApproval && s != StageAssigning {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	to.mu.RLock()
-	final := st.Stage
-	to.mu.RUnlock()
-	assert.NotEqual(t, StageAwaitApproval, final)
-	_ = eng
-}
-
-func TestCcTaskOrchestrator_AssignSubtasksGuards(t *testing.T) {
-	to, _, _ := ccNewOrchestrator(t, DefaultOrchestrationConfig())
-
-	// Empty subtask list → no-op.
-	to.assignSubtasks(context.Background(), &OrchestrationState{Assignees: map[string]string{}})
-
-	// engine.TaskManager nil → early return.
-	to2, _, _ := ccNewOrchestrator(t, DefaultOrchestrationConfig())
-	to2.engine.TaskManager = nil
-	to2.assignSubtasks(context.Background(), &OrchestrationState{
-		Subtasks: []string{"s1"}, Assignees: map[string]string{},
-	})
-}
-
 // --- phase_evaluator.go -----------------------------------------------------------
-
-func TestCcPhaseEvaluator_OnMessageCountersAndConsensus(t *testing.T) {
-	eng, _, _ := ccReadyEngine(t)
-	ctx := context.Background()
-	pe := NewPhaseEvaluator(eng.ChatRoomManager, eng.TaskManager, eng.roomRepo, eng.EventBus, DefaultPhaseRules())
-	pe.Start(ctx)
-	t.Cleanup(pe.Stop)
-
-	// Empty RoomID ignored.
-	pe.onMessage(Event{})
-
-	room, err := eng.ChatRoomManager.CreateRoom(ctx, "phase", "p", "human")
-	require.NoError(t, err)
-	pe.onMessage(Event{RoomID: room.ID, Data: map[string]string{"content": "plain chatter"}})
-	pe.onMessage(Event{RoomID: room.ID, Data: map[string]any{"content": "we AGREED on the plan"}})
-	pe.onMessage(Event{RoomID: room.ID, Data: &repository.Message{Content: "msg pointer"}})
-	pe.onMessage(Event{RoomID: room.ID, Data: repository.Message{Content: "msg value"}})
-	pe.onMessage(Event{RoomID: room.ID, Data: map[string]any{"content": 42}})
-
-	st := pe.rooms[room.ID]
-	require.NotNil(t, st)
-	assert.Equal(t, 5, st.messageCount)
-	assert.GreaterOrEqual(t, st.consensusHits, 1)
-}
-
-func TestCcPhaseEvaluator_OnTaskCompleted(t *testing.T) {
-	eng, corp, _ := ccReadyEngine(t)
-	ctx := context.Background()
-	pe := NewPhaseEvaluator(eng.ChatRoomManager, eng.TaskManager, eng.roomRepo, eng.EventBus, DefaultPhaseRules())
-	pe.Start(ctx)
-	t.Cleanup(pe.Stop)
-
-	// Bad payload / missing ids ignored.
-	pe.onTaskCompleted(Event{Data: "junk"})
-	pe.onTaskCompleted(Event{Data: map[string]string{}})
-
-	room, err := eng.ChatRoomManager.CreateRoom(ctx, "pe-task", "p", "human")
-	require.NoError(t, err)
-	ceo := ccCreateAgent(t, eng.DB, corp.ID, "T", "R", "IC")
-	task, err := eng.TaskManager.CreateTask(ctx, "tt", "d", ceo.ID, 1, room.ID)
-	require.NoError(t, err)
-
-	// room_id present in payload.
-	pe.onTaskCompleted(Event{Data: map[string]string{"room_id": room.ID}})
-	st := pe.rooms[room.ID]
-	require.NotNil(t, st)
-	assert.Equal(t, 1, st.tasksDone)
-
-	// Only task_id present → resolved via taskMgr.GetTask.
-	pe.onTaskCompleted(Event{Data: map[string]string{"task_id": task.ID}})
-	assert.Equal(t, 2, pe.rooms[room.ID].tasksDone)
-
-	// Unknown task_id → ignored.
-	pe.onTaskCompleted(Event{Data: map[string]string{"task_id": "ghost"}})
-	assert.Equal(t, 2, pe.rooms[room.ID].tasksDone)
-}
-
-func TestCcPhaseEvaluator_EvaluateRoom_Transitions(t *testing.T) {
-	eng, _, _ := ccReadyEngine(t)
-	ctx := context.Background()
-
-	// Custom fast rules so the min durations pass immediately.
-	rules := []PhaseTransitionRule{
-		{From: repository.RoomPhasePlanning, To: repository.RoomPhaseExecution,
-			MinMessages: 2, MinDuration: 0, ConsensusKeywords: []string{"AGREED"}},
-		{From: repository.RoomPhaseExecution, To: repository.RoomPhaseReview,
-			MinDuration: 0},
-		{From: repository.RoomPhaseReview, To: repository.RoomPhasePlanning,
-			MinMessages: 1, MinDuration: 0, ConsensusKeywords: []string{"NEED_REVISION"}},
-	}
-	pe := NewPhaseEvaluator(eng.ChatRoomManager, eng.TaskManager, eng.roomRepo, eng.EventBus, rules)
-
-	// Nil chat manager: no-op.
-	nilPe := NewPhaseEvaluator(nil, nil, nil, NewEventBus(), rules)
-	nilPe.evaluateRoom(ctx, "r")
-
-	room, err := eng.ChatRoomManager.CreateRoom(ctx, "eval", "p", "human")
-	require.NoError(t, err)
-
-	// Unknown room state → no transition.
-	pe.evaluateRoom(ctx, room.ID)
-
-	pe.mu.Lock()
-	pe.rooms[room.ID] = &roomPhaseState{enteredAt: time.Now().Add(-time.Minute)}
-	pe.mu.Unlock()
-
-	// planning → execution requires consensus + messages.
-	pe.evaluateRoom(ctx, room.ID)
-	phase, err := eng.ChatRoomManager.GetRoomPhase(ctx, room.ID)
-	require.NoError(t, err)
-	assert.Equal(t, repository.RoomPhasePlanning, phase)
-
-	st := pe.rooms[room.ID]
-	st.messageCount = 5
-	st.consensusHits = 1
-	st.tasksTotal = 2
-	st.tasksDone = 2
-	pe.evaluateRoom(ctx, room.ID)
-	phase, err = eng.ChatRoomManager.GetRoomPhase(ctx, room.ID)
-	require.NoError(t, err)
-	assert.Equal(t, repository.RoomPhaseExecution, phase)
-
-	// execution → review fires only when all tasks are done; onPhaseChanged
-	// resets the counters (so does the transition itself).
-	pe.mu.Lock()
-	pe.rooms[room.ID] = &roomPhaseState{enteredAt: time.Now().Add(-time.Minute)}
-	pe.mu.Unlock()
-	pe.evaluateRoom(ctx, room.ID)
-	phase, _ = eng.ChatRoomManager.GetRoomPhase(ctx, room.ID)
-	assert.Equal(t, repository.RoomPhaseExecution, phase, "tasksTotal==0 blocks execution→review")
-
-	pe.rooms[room.ID].tasksTotal = 1
-	pe.rooms[room.ID].tasksDone = 1
-	pe.rooms[room.ID].messageCount = 1
-	pe.evaluateRoom(ctx, room.ID)
-	phase, _ = eng.ChatRoomManager.GetRoomPhase(ctx, room.ID)
-	assert.Equal(t, repository.RoomPhaseReview, phase)
-}
-
-func TestCcPhaseEvaluator_EnsureRoomStateCounts(t *testing.T) {
-	eng, corp, _ := ccReadyEngine(t)
-	ctx := context.Background()
-	pe := NewPhaseEvaluator(eng.ChatRoomManager, eng.TaskManager, eng.roomRepo, eng.EventBus, DefaultPhaseRules())
-
-	room, err := eng.ChatRoomManager.CreateRoom(ctx, "cnt", "p", "human")
-	require.NoError(t, err)
-	ceo := ccCreateAgent(t, eng.DB, corp.ID, "C", "R", "IC")
-	_, err = eng.ChatRoomManager.SendMessage(ctx, room.ID, "human", "m1", repository.MessageTypeText)
-	require.NoError(t, err)
-	_, err = eng.ChatRoomManager.SendMessage(ctx, room.ID, "human", "m2", repository.MessageTypeText)
-	require.NoError(t, err)
-	task, err := eng.TaskManager.CreateTask(ctx, "cnt-task", "d", ceo.ID, 1, room.ID)
-	require.NoError(t, err)
-	sub, err := eng.TaskManager.CreateSubtask(ctx, task.ID, "cnt-sub", "d", ceo.ID, 0)
-	require.NoError(t, err)
-
-	pe.mu.Lock()
-	st := pe.ensureRoomState(room.ID)
-	pe.mu.Unlock()
-	assert.Equal(t, 2, st.messageCount)
-	assert.Equal(t, 2, st.tasksTotal)
-	assert.Equal(t, 0, st.tasksDone)
-	_ = sub
-}

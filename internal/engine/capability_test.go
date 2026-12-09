@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -22,7 +21,7 @@ func TestToolCapabilities_CoversRegistry(t *testing.T) {
 		"corpit_whoami", "corpit_send_message", "corpit_read_file", "corpit_write_file",
 		"corpit_run_shell", "corpit_run_python_script", "corpit_create_task",
 		"corpit_create_subtask", "corpit_assign_task", "corpit_review_task",
-		"corpit_create_room", "corpit_remove_member", "corpit_transition_phase",
+		"corpit_create_room", "corpit_remove_member",
 		"corpit_grant_skill", "corpit_promote_skill", "corpit_update_plan",
 		"corpit_get_task_result", "corpit_read_url", "corpit_skill_view",
 	} {
@@ -73,22 +72,6 @@ func TestNormalizeCapabilities_DropsUnknown(t *testing.T) {
 	assert.Equal(t, []string{"core", "exec.shell"}, CapabilityStrings(got))
 }
 
-// TestRoleBoundaryReminder_StatesProhibition checks the per-turn contract.
-func TestRoleBoundaryReminder_StatesProhibition(t *testing.T) {
-	ceo := RoleBoundaryReminder(agent.LocaleZH, "Alice", "CEO", "CEO", CapabilitiesForLevel("CEO"))
-	assert.Contains(t, ceo, "Alice")
-	assert.Contains(t, ceo, "不执行命令")
-	assert.NotContains(t, ceo, "exec.shell、")
-
-	ic := RoleBoundaryReminder(agent.LocaleZH, "Bob", "后端工程师", "IC", CapabilitiesForLevel("IC"))
-	assert.Contains(t, ic, "exec.shell")
-	assert.NotContains(t, ic, "不执行命令")
-}
-
-// --- CheckCall: the per-call gate ---------------------------------------
-
-// capabilityTestEngine creates one agent of the given level with an explicit
-// config JSON and returns the engine plus the agent ID.
 func capabilityTestEngine(t *testing.T, level, configJSON string) (*Engine, string) {
 	t.Helper()
 	eng, corp, db := ccReadyEngine(t)

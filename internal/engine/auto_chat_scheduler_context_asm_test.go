@@ -264,15 +264,14 @@ func TestAutoChatScheduler_ContextAssembler_ByteEqual_GroupReply(t *testing.T) {
 	assert.Contains(t, modernPrompt, `[Current Room: "Engineering"`)
 	assert.Contains(t, modernPrompt, "[Room Purpose: Discuss architecture decisions]")
 	assert.Contains(t, modernPrompt, "Recent conversation:")
-	assert.Contains(t, modernPrompt, "Respond naturally to the conversation. Be concise.")
 	// Raw senderID (no name resolution).
 	assert.Contains(t, modernPrompt, f.agentID+": Hello team")
 	assert.Contains(t, modernPrompt, "human: Sounds good")
 }
 
 // TestAutoChatScheduler_ContextAssembler_ByteEqual_DirectReply covers the
-// DM path (generateDirectReply): "[Direct Conversation]" label, the "Do
-// NOT use [PASS]" footer, and suppression of the Purpose line.
+// DM path (generateDirectReply): "[Direct Conversation]" label and
+// suppression of the Purpose line.
 func TestAutoChatScheduler_ContextAssembler_ByteEqual_DirectReply(t *testing.T) {
 	f := setupAutoChatByteEqualTest(t, true /* DM */)
 	msg := &repository.Message{RoomID: f.roomID, SenderID: "human", Content: "trigger"}
@@ -292,7 +291,6 @@ func TestAutoChatScheduler_ContextAssembler_ByteEqual_DirectReply(t *testing.T) 
 
 	// Sanity: the DM branch actually executed.
 	assert.Contains(t, modernPrompt, "[Direct Conversation]")
-	assert.Contains(t, modernPrompt, "Do NOT use [PASS]")
 	// DM path suppresses the Purpose line.
 	assert.NotContains(t, modernPrompt, "[Room Purpose:")
 	// Never the group PASS instruction or "Respond naturally" footer.

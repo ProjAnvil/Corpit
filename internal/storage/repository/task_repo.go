@@ -138,7 +138,7 @@ func (r *TaskRepo) GetByID(ctx context.Context, id string) (*Task, error) {
 
 // ListByCorpID returns tasks for a corp with optional status filter. The
 // default (archivedOnly=false) lists active tasks; archivedOnly=true lists
-// the archived ones — the board's 已归档 view.
+// the archived ones — the board's archived view.
 func (r *TaskRepo) ListByCorpID(ctx context.Context, corpID string, status *TaskStatus, archivedOnly bool) ([]*Task, error) {
 	archivedFilter := ` AND archived_at IS NULL`
 	if archivedOnly {
@@ -171,6 +171,22 @@ func (r *TaskRepo) ListByAssignee(ctx context.Context, agentID string) ([]*Task,
 		agentID)
 	if err != nil {
 		return nil, fmt.Errorf("list tasks by assignee: %w", err)
+	}
+	defer rows.Close()
+	return scanTasks(rows)
+}
+
+// ListOpen returns the board pool: unassigned tasks still in created, which
+// any agent in the corp may claim. Highest priority first, oldest first.
+func (r *TaskRepo) ListOpen(ctx context.Context, corpID string) ([]*Task, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, parent_id, corp_id, title, COALESCE(description,''), assigned_to, created_by, status, priority, room_id, created_at, updated_at, completed_at, archived_at
+		 FROM tasks
+		 WHERE corp_id = ? AND assigned_to IS NULL AND status = 'created' AND archived_at IS NULL
+		 ORDER BY priority ASC, created_at ASC`,
+		corpID)
+	if err != nil {
+		return nil, fmt.Errorf("list open tasks: %w", err)
 	}
 	defer rows.Close()
 	return scanTasks(rows)

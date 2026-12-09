@@ -34,10 +34,6 @@ const seqRounds = ref<number | undefined>(1)
 // --- Handoff config ---
 const handoffIdleLimit = ref<number | undefined>(2)
 
-// --- GroupChat config ---
-const gcSelectionFunc = ref<'perception' | 'round_robin'>('perception')
-const gcSelectPerTurn = ref<number | undefined>(1)
-
 /**
  * Agent level → sort weight is maintained centrally in @/utils/agentLevel
  * (extracted in DSN_29 §8.4). levelRank is imported from that module; see the
@@ -166,15 +162,6 @@ function buildOrchestrationConfig(): OrchestrationConfig | undefined {
       return {
         handoff_idle_limit: handoffIdleLimit.value ?? 2,
       }
-    case 'groupchat': {
-      const cfg: OrchestrationConfig = {
-        selection_func: gcSelectionFunc.value,
-      }
-      if (gcSelectionFunc.value === 'round_robin') {
-        cfg.select_per_turn = gcSelectPerTurn.value ?? 1
-      }
-      return cfg
-    }
     default:
       return undefined
   }
@@ -223,7 +210,6 @@ const MODE_OPTIONS: ModeOption[] = [
   { value: 'sequential', label: '严格链式', hint: '按预设顺序 A→B→C 触发' },
   { value: 'concurrent', label: '并发扇出', hint: '全员同时发言一轮后聚合' },
   { value: 'handoff', label: '社交转交', hint: '@mention 转交发言权，跨轮独占' },
-  { value: 'groupchat', label: '编排主导', hint: '可插拔选人策略（感知/轮询）' },
 ]
 </script>
 
@@ -421,26 +407,6 @@ const MODE_OPTIONS: ModeOption[] = [
           <p class="text-xs text-base-content/40 mt-1">
             默认 2 轮：连续两轮发言中无人 @ 下一位时自动结束。
           </p>
-        </div>
-
-        <!-- B. GroupChat: selection strategy + round_robin select N -->
-        <div v-if="orchestrationMode === 'groupchat'" class="form-control pl-1">
-          <div class="flex items-center gap-2">
-            <label class="text-sm">选人策略</label>
-            <select v-model="gcSelectionFunc" class="select select-bordered select-sm">
-              <option value="perception">感知 (perception)</option>
-              <option value="round_robin">轮询 (round_robin)</option>
-            </select>
-          </div>
-          <div v-if="gcSelectionFunc === 'round_robin'" class="flex items-center gap-2 mt-2">
-            <label class="text-sm">每轮选 N 个</label>
-            <input
-              v-model.number="gcSelectPerTurn"
-              type="number"
-              min="1"
-              class="input input-bordered input-sm w-24"
-            />
-          </div>
         </div>
 
         <div v-if="error" class="text-error text-sm">{{ error }}</div>

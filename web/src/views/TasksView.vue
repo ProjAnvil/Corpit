@@ -25,7 +25,7 @@ const tasks = ref<Task[]>([])
 const rooms = ref<Room[]>([])
 const loading = ref(false)
 
-// --- Board / archived toggle (标题栏「看板 | 已归档」) ---
+// --- Board / archived toggle ("Board | Archived" in the header) ---
 
 const viewMode = ref<'board' | 'archived'>('board')
 const isArchivedView = computed(() => viewMode.value === 'archived')
@@ -48,6 +48,7 @@ const TASK_EVENT_TYPES = new Set([
   'task.assigned',
   'task.run_updated',
   'task.steps_updated',
+  'task.review_requested',
 ])
 
 let unsubscribe: (() => void) | null = null
@@ -143,13 +144,31 @@ function roomName(roomId?: string): string {
   return roomMap.value.get(roomId)?.name ?? ''
 }
 
+/**
+ * Board pool: a created card without an assignee is unclaimed — any agent may
+ * claim it (corpit_claim_task), so the card advertises "Unclaimed" instead of a
+ * person.
+ */
+function isUnclaimed(task: Task): boolean {
+  return task.status === 'created' && !task.assigned_to
+}
+
+/** Reviewer of an in_review card: the assignee's superior, or the human owner. */
+function reviewerLabel(task: Task): string {
+  if (!task.assigned_to) return '人类负责人'
+  const assignee = corpStore.agents.find((a) => a.id === task.assigned_to)
+  const bossId = assignee?.reports_to
+  if (!bossId) return '人类负责人'
+  return corpStore.agentName(bossId)
+}
+
 function gotoRoom(task: Task) {
   if (task.room_id) {
     router.push(`/chat/${task.room_id}`)
   }
 }
 
-/** "归档于 2026/9/1 09:00:00" line for archived cards. */
+/** "Archived at <timestamp>" line for archived cards. */
 function archivedLabel(task: Task): string {
   if (!task.archived_at) return ''
   return `归档于 ${new Date(task.archived_at).toLocaleString()}`
@@ -167,7 +186,7 @@ function openDrawer(task: Task) {
 
 // --- Step progress (card front: one compact line) ---
 
-/** Step progress text: "2/5 · 当前:{first in-progress step}", or "5/5 已完成" when all done. */
+/** Step progress text: "2/5 - current: <first in-progress step>", or "5/5 done" when all done. */
 function stepProgress(task: Task): string {
   const steps = task.steps ?? []
   if (steps.length === 0) return ''
@@ -195,7 +214,7 @@ function runBadge(status: TaskRun['status']): string {
   return RUN_STATUS_META[status]?.badge ?? 'badge-ghost'
 }
 
-// --- Card lifecycle actions (blocked 继续/重新开始, archive, reopen) ---
+// --- Card lifecycle actions (blocked Resume/Restart, archive, reopen) ---
 //
 // In-flight guards + inline errors, mirroring the review actions pattern.
 
@@ -204,13 +223,13 @@ const busyTasks = ref(new Set<string>())
 /** Task ID → lifecycle action error message (shown inline). */
 const lifecycleErrors = ref(new Map<string, string>())
 
-/** A blocked task with an assignee can be requeued from scratch (重新开始):
+/** A blocked task with an assignee can be requeued from scratch (Restart):
  * the backend resets step progress and the assignee re-plans. */
 function canRestart(task: Task): boolean {
   return task.status === 'blocked' && !!task.assigned_to
 }
 
-/** 继续 (resume) additionally requires step progress: the next attempt
+/** Resume additionally requires step progress: the next attempt
  * replays the done-step results instead of re-running those steps. */
 function canResume(task: Task): boolean {
   return canRestart(task) && (task.steps ?? []).some((s) => s.status === 'done')
@@ -279,7 +298,7 @@ async function archiveCard(task: Task) {
   }
 }
 
-/** 撤销验收: review reopen moves a completed task back to 待验证. */
+/** Undo approval: review reopen moves a completed task back to review. */
 async function reopenTask(task: Task) {
   if (busyTasks.value.has(task.id)) return
   busyTasks.value.add(task.id)
@@ -294,7 +313,7 @@ async function reopenTask(task: Task) {
   }
 }
 
-/** 恢复: unarchive returns the task to its original column (read-only board only). */
+/** Restore: unarchive returns the task to its original column (read-only board only). */
 async function unarchiveCard(task: Task) {
   if (busyTasks.value.has(task.id)) return
   busyTasks.value.add(task.id)
@@ -309,11 +328,11 @@ async function unarchiveCard(task: Task) {
   }
 }
 
-// --- Batch archive of the 已完成 column (归档全部已完成) ---
+// --- Batch archive of the Done column ("Archive all completed") ---
 
 const completedTasks = computed(() => tasks.value.filter((t) => t.status === 'completed'))
 const batchArchiving = ref(false)
-/** Inline count result shown under the column header, e.g. "已归档 2 项". */
+/** Inline count result shown under the column header, e.g. "Archived 2 items". */
 const batchArchiveResult = ref('')
 
 async function archiveAllCompleted() {
@@ -399,7 +418,7 @@ async function rejectTask(task: Task) {
     <div class="flex items-center gap-2 flex-shrink-0">
       <LayoutDashboard class="w-5 h-5" />
       <h2 class="text-lg font-semibold">任务看板</h2>
-      <!-- 看板 | 已归档 segmented toggle -->
+      <!-- Board | Archived segmented toggle -->
       <div class="join ml-2" role="group" aria-label="看板视图切换">
         <button
           type="button"
@@ -491,6 +510,7 @@ async function rejectTask(task: Task) {
                 <span class="badge badge-xs" :class="priorityBadge(task.priority)">
                   {{ priorityLabel(task.priority) }}
                 </span>
+                <span v-if="isUnclaimed(task)" class="badge badge-xs badge-outline">待认领</span>
                 <span v-if="task.status === 'blocked'" class="badge badge-xs badge-error">阻塞</span>
                 <span v-if="task.status === 'cancelled'" class="badge badge-xs badge-neutral">已取消</span>
                 <span v-if="task.assigned_to" class="text-xs text-base-content/50">
@@ -498,7 +518,12 @@ async function rejectTask(task: Task) {
                 </span>
               </div>
 
-              <!-- Step progress line: "2/5 · 当前:xxx" / "5/5 已完成" -->
+              <!-- Who settles this card: the assignee's superior, or the human owner -->
+              <div v-if="task.status === 'in_review' && !isArchivedView" class="text-xs text-base-content/60">
+                审核人：{{ reviewerLabel(task) }}
+              </div>
+
+              <!-- Step progress line: "2/5 - current:xxx" / "5/5 done" -->
               <div v-if="stepProgress(task)" class="text-xs text-base-content/60 truncate">
                 {{ stepProgress(task) }}
               </div>
@@ -577,7 +602,7 @@ async function rejectTask(task: Task) {
                   操作失败：{{ reviewErrors.get(task.id) }}
                 </div>
 
-                <!-- Blocked: 继续 (with step progress) + 重新开始 -->
+                <!-- Blocked: Resume (with step progress) + Restart -->
                 <div v-if="canRestart(task)" class="flex items-center gap-2">
                   <button
                     v-if="canResume(task)"
@@ -606,7 +631,7 @@ async function rejectTask(task: Task) {
                   操作失败：{{ lifecycleErrors.get(task.id) }}
                 </div>
 
-                <!-- Settled cards: 归档 (direct) + 撤销验收 (completed only) -->
+                <!-- Settled cards: Archive (direct) + Undo approval (completed only) -->
                 <div
                   v-if="task.status === 'completed' || task.status === 'cancelled'"
                   class="flex items-center gap-2"
@@ -632,7 +657,7 @@ async function rejectTask(task: Task) {
                 </div>
               </template>
 
-              <!-- Archived board: single 恢复 action per card -->
+              <!-- Archived board: single Restore action per card -->
               <div v-else class="flex items-center gap-2">
                 <button
                   type="button"

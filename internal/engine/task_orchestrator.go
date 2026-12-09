@@ -12,36 +12,31 @@ import (
 )
 
 // OrchestrationStage represents the current stage of task orchestration.
+//
+// There is no approval stage: the plan materialises as subtask cards on the
+// board, so editing the board is the approval surface. The orchestrator only
+// decomposes, then tracks the parent until its subtasks settle.
 type OrchestrationStage string
 
 const (
-	StageCreated       OrchestrationStage = "created"
-	StageDecomposing   OrchestrationStage = "decomposing"
-	StageTeamAssembly  OrchestrationStage = "team_assembly"
-	StagePlanning      OrchestrationStage = "planning"
-	StageAwaitApproval OrchestrationStage = "await_approval"
-	StageAssigning     OrchestrationStage = "assigning"
-	StageExecuting     OrchestrationStage = "executing"
-	StageReporting     OrchestrationStage = "reporting"
-	StageCompleted     OrchestrationStage = "completed"
+	StageCreated     OrchestrationStage = "created"
+	StageDecomposing OrchestrationStage = "decomposing"
+	StageExecuting   OrchestrationStage = "executing"
+	StageReporting   OrchestrationStage = "reporting"
+	StageCompleted   OrchestrationStage = "completed"
 )
 
 // OrchestrationConfig controls automatic task orchestration behaviour.
 type OrchestrationConfig struct {
-	AutoDecompose    bool
-	AutoAssign       bool
-	RequireApproval  bool
-	DecomposeTimeout time.Duration
+	AutoDecompose bool
 }
 
-// DefaultOrchestrationConfig returns sensible defaults: auto-decompose and auto-assign
-// enabled, approval required, and a 120-second decomposition timeout.
+// DefaultOrchestrationConfig returns the default: a root task without an
+// assignee is decomposed by the CEO. There is nothing to approve — the
+// subtasks it creates are the plan, and their assignees start immediately.
 func DefaultOrchestrationConfig() OrchestrationConfig {
 	return OrchestrationConfig{
-		AutoDecompose:    true,
-		AutoAssign:       true,
-		RequireApproval:  true,
-		DecomposeTimeout: 120 * time.Second,
+		AutoDecompose: true,
 	}
 }
 
@@ -57,8 +52,8 @@ type OrchestrationState struct {
 	UpdatedAt time.Time
 }
 
-// TaskOrchestrator manages the full lifecycle of complex tasks: decomposition, team
-// assembly, approval, assignment, and completion tracking.
+// TaskOrchestrator decomposes a root task into subtasks and tracks the
+// parent's progress until every subtask is settled and the CEO reports back.
 type TaskOrchestrator struct {
 	engine   *Engine
 	eventBus *EventBus
@@ -85,7 +80,6 @@ func (to *TaskOrchestrator) Start(ctx context.Context) {
 	to.subs = append(to.subs,
 		to.eventBus.Subscribe(EventTaskCreated, to.onTaskCreated),
 		to.eventBus.Subscribe(EventTaskCompleted, to.onSubtaskCompleted),
-		to.eventBus.Subscribe(EventRoomPhaseChanged, to.onRoomPhaseChanged),
 	)
 	to.logger.Info("task orchestrator started")
 }
@@ -113,51 +107,6 @@ func (to *TaskOrchestrator) GetState(taskID string) (*OrchestrationState, error)
 	return state.snapshot(), nil
 }
 
-// ApprovePlan advances an orchestration from await_approval to assigning.
-func (to *TaskOrchestrator) ApprovePlan(taskID string) error {
-	to.mu.Lock()
-	state, ok := to.states[taskID]
-	if !ok {
-		to.mu.Unlock()
-		return fmt.Errorf("orchestration state not found for task %s", taskID)
-	}
-	if state.Stage != StageAwaitApproval {
-		to.mu.Unlock()
-		return fmt.Errorf("task %s is in stage %s, not await_approval", taskID, state.Stage)
-	}
-	to.transitionLocked(state, StageAssigning)
-	to.mu.Unlock()
-
-	to.publishStageChanged(state)
-	go to.assignSubtasks(context.Background(), state)
-	return nil
-}
-
-// RejectPlan resets orchestration from await_approval back to planning and sends
-// feedback to the CEO agent.
-func (to *TaskOrchestrator) RejectPlan(taskID, feedback string) error {
-	to.mu.Lock()
-	state, ok := to.states[taskID]
-	if !ok {
-		to.mu.Unlock()
-		return fmt.Errorf("orchestration state not found for task %s", taskID)
-	}
-	if state.Stage != StageAwaitApproval {
-		to.mu.Unlock()
-		return fmt.Errorf("task %s is in stage %s, not await_approval", taskID, state.Stage)
-	}
-	to.transitionLocked(state, StagePlanning)
-	to.mu.Unlock()
-
-	to.publishStageChanged(state)
-
-	if state.CEOID != "" && state.RoomID != "" && to.engine.ChatRoomManager != nil {
-		msg := fmt.Sprintf("[REJECTED] The proposed plan needs revision. Feedback: %s", feedback)
-		to.engine.ChatRoomManager.SendMessage(context.Background(), state.RoomID, "system", msg, "system")
-	}
-	return nil
-}
-
 // onTaskCreated handles EventTaskCreated. Root tasks (no parent) are automatically
 // orchestrated inside the task's parent room: the task must already carry a
 // RoomID (its context room). Tasks without a RoomID are skipped — the
@@ -173,7 +122,7 @@ func (to *TaskOrchestrator) onTaskCreated(event Event) {
 	}
 	// A root task created with an assignee is a registered deliverable, not
 	// an orchestration request: decomposition would second-guess an explicit
-	// handover and spam the owner with approval requests.
+	// handover.
 	if task.AssignedTo != "" {
 		to.logger.Debug("task already assigned, skipping orchestration", "task", task.ID, "agent", task.AssignedTo)
 		return
@@ -230,7 +179,9 @@ func (to *TaskOrchestrator) onTaskCreated(event Event) {
 	}
 }
 
-// decomposeTask sends a decomposition prompt to the CEO agent.
+// decomposeTask sends a decomposition prompt to the CEO agent. The CEO names
+// an assignee for every subtask it creates; a subtask left without one stays
+// in the board pool for claiming.
 func (to *TaskOrchestrator) decomposeTask(ctx context.Context, state *OrchestrationState) {
 	ceoRT, ok := to.engine.AgentRegistry.Get(state.CEOID)
 	if !ok {
@@ -255,11 +206,14 @@ func (to *TaskOrchestrator) decomposeTask(ctx context.Context, state *Orchestrat
 	}
 
 	prompt := fmt.Sprintf(
-		"A new task has been created that requires your decomposition:\n\n"+
+		"A new task has been created in this room and needs your decomposition:\n\n"+
 			"Task: %s\nDescription: %s\nPriority: %d\n\n"+
-			"Please analyze this task and break it down into actionable subtasks using the corpit_create_subtask tool. "+
-			"Each subtask should have a clear title, description, and priority; do not repeat a subtask title that already exists under this task. "+
-			"After decomposition, briefly summarize the plan.",
+			"Break it down with the corpit_create_subtask tool. Rules:\n"+
+			"1. Every subtask must name an `assignee` — the colleague who does that piece of work. Use corpit_list_colleagues to pick by role. Never assign a subtask to yourself.\n"+
+			"2. Only delegate real work packages. Your own steps are not subtasks.\n"+
+			"3. Do not repeat a subtask title that already exists under this task.\n"+
+			"4. A subtask you cannot assign yet: leave `assignee` empty. It lands in the board pool and an agent claims it.\n\n"+
+			"After decomposition, briefly summarize the plan in this room.",
 		task.Title, task.Description, task.Priority,
 	)
 
@@ -267,7 +221,7 @@ func (to *TaskOrchestrator) decomposeTask(ctx context.Context, state *Orchestrat
 		to.logger.Error("CEO decomposition failed", "task", state.TaskID, "error", err)
 	}
 
-	// Collect subtasks created by the CEO
+	// Collect subtasks created by the CEO.
 	subtasks, err := to.engine.TaskManager.ListSubtasks(ctx, state.TaskID)
 	if err != nil {
 		to.logger.Error("failed to list subtasks after decomposition", "task", state.TaskID, "error", err)
@@ -278,97 +232,15 @@ func (to *TaskOrchestrator) decomposeTask(ctx context.Context, state *Orchestrat
 	state.Subtasks = make([]string, 0, len(subtasks))
 	for _, st := range subtasks {
 		state.Subtasks = append(state.Subtasks, st.ID)
-	}
-	to.transitionLocked(state, StageTeamAssembly)
-	to.mu.Unlock()
-
-	to.publishStageChanged(state)
-	to.assembleTeam(ctx, state)
-}
-
-// assembleTeam selects agents and invites them to the orchestration room.
-func (to *TaskOrchestrator) assembleTeam(ctx context.Context, state *OrchestrationState) {
-	allAgents := to.engine.AgentRegistry.List()
-
-	// Select all non-CEO agents for the team
-	var teamIDs []string
-	for _, rt := range allAgents {
-		if rt.Profile.Level == agent.LevelCEO {
-			continue
-		}
-		teamIDs = append(teamIDs, rt.Profile.ID)
-	}
-
-	// Invite team members to the room
-	if state.RoomID != "" && to.engine.ChatRoomManager != nil {
-		for _, agentID := range teamIDs {
-			if err := to.engine.ChatRoomManager.JoinRoom(ctx, state.RoomID, agentID); err != nil {
-				to.logger.Warn("failed to invite agent to orchestration room",
-					"agent", agentID, "room", state.RoomID, "error", err)
-			}
+		if st.AssignedTo != "" {
+			state.Assignees[st.ID] = st.AssignedTo
 		}
 	}
-
-	to.mu.Lock()
-	to.transitionLocked(state, StagePlanning)
-	to.mu.Unlock()
-	to.publishStageChanged(state)
-
-	if to.config.RequireApproval {
-		to.mu.Lock()
-		to.transitionLocked(state, StageAwaitApproval)
-		to.mu.Unlock()
-		to.publishStageChanged(state)
-	} else if to.config.AutoAssign {
-		go to.assignSubtasks(ctx, state)
-	}
-}
-
-// assignSubtasks distributes subtasks among team members using round-robin.
-func (to *TaskOrchestrator) assignSubtasks(ctx context.Context, state *OrchestrationState) {
-	if to.engine == nil || to.engine.TaskManager == nil {
-		return
-	}
-
-	to.mu.RLock()
-	subtaskIDs := make([]string, len(state.Subtasks))
-	copy(subtaskIDs, state.Subtasks)
-	to.mu.RUnlock()
-
-	if len(subtaskIDs) == 0 {
-		return
-	}
-
-	// Collect non-CEO agents for round-robin assignment
-	var assigneeIDs []string
-	for _, rt := range to.engine.AgentRegistry.List() {
-		if rt.Profile.Level == agent.LevelCEO {
-			continue
-		}
-		assigneeIDs = append(assigneeIDs, rt.Profile.ID)
-	}
-	if len(assigneeIDs) == 0 {
-		to.logger.Warn("no non-CEO agents available for assignment", "task", state.TaskID)
-		return
-	}
-
-	for i, subtaskID := range subtaskIDs {
-		assignee := assigneeIDs[i%len(assigneeIDs)]
-		if err := to.engine.TaskManager.AssignTask(ctx, subtaskID, assignee); err != nil {
-			to.logger.Error("failed to assign subtask",
-				"subtask", subtaskID, "agent", assignee, "error", err)
-			continue
-		}
-
-		to.mu.Lock()
-		state.Assignees[subtaskID] = assignee
-		to.mu.Unlock()
-	}
-
-	to.mu.Lock()
 	to.transitionLocked(state, StageExecuting)
 	to.mu.Unlock()
+
 	to.publishStageChanged(state)
+	to.logger.Info("task decomposed", "task", state.TaskID, "subtasks", len(subtasks), "assigned", len(state.Assignees))
 }
 
 // onSubtaskCompleted checks whether all subtasks of an orchestrated task are done.
@@ -430,40 +302,6 @@ func (to *TaskOrchestrator) onSubtaskCompleted(event Event) {
 	}
 	to.mu.Unlock()
 	to.publishStageChanged(state)
-}
-
-// onRoomPhaseChanged handles room phase transitions. If the room enters "execution"
-// phase while the orchestrator is awaiting approval, auto-advance.
-func (to *TaskOrchestrator) onRoomPhaseChanged(event Event) {
-	if event.RoomID == "" {
-		return
-	}
-
-	data, ok := event.Data.(map[string]string)
-	if !ok {
-		return
-	}
-
-	if data["to"] != string(repository.RoomPhaseExecution) {
-		return
-	}
-
-	to.mu.Lock()
-	var advanced []*OrchestrationState
-	for _, state := range to.states {
-		if state.RoomID == event.RoomID && state.Stage == StageAwaitApproval {
-			to.transitionLocked(state, StageAssigning)
-			advanced = append(advanced, state)
-		}
-	}
-	to.mu.Unlock()
-
-	// Publish and dispatch outside the lock: handlers run synchronously and
-	// publishStageChanged must not be re-entered while holding to.mu.
-	for _, state := range advanced {
-		to.publishStageChanged(state)
-		go to.assignSubtasks(context.Background(), state)
-	}
 }
 
 // transitionLocked advances the stage. Caller must hold to.mu.

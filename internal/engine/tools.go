@@ -145,41 +145,15 @@ func CreateChatRoomTools(agentID string, chatMgr *ChatRoomManager, registry *Age
 					ID      string `json:"id"`
 					Name    string `json:"name"`
 					Purpose string `json:"purpose"`
-					Phase   string `json:"phase"`
 				}
 
 				infos := make([]roomInfo, len(rooms))
 				for i, r := range rooms {
-					infos[i] = roomInfo{ID: r.ID, Name: r.Name, Purpose: r.Purpose, Phase: string(r.Phase)}
+					infos[i] = roomInfo{ID: r.ID, Name: r.Name, Purpose: r.Purpose}
 				}
 
 				data, _ := json.Marshal(infos)
 				return toolTextResult(fmt.Sprintf("Active rooms (%d):\n%s", len(rooms), string(data))), nil
-			},
-		},
-		{
-			Name:        "transition_phase",
-			Description: "Transition a chat room to a new phase (planning → execution → review). Use this when the team has finished discussing and is ready to start working, or when all work is done and ready for review.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"room_id": map[string]any{"type": "string", "description": "The room ID to transition"},
-					"phase": map[string]any{
-						"type":        "string",
-						"description": "Target phase: execution or review",
-						"enum":        []string{"planning", "execution", "review"},
-					},
-				},
-				"required": []string{"room_id", "phase"},
-			},
-			Handler: func(ctx context.Context, args map[string]any) (map[string]any, error) {
-				roomID, _ := args["room_id"].(string)
-				phase, _ := args["phase"].(string)
-
-				if err := chatMgr.TransitionPhase(ctx, roomID, repository.RoomPhase(phase)); err != nil {
-					return nil, err
-				}
-				return toolTextResult(fmt.Sprintf("Room %s transitioned to %s phase", roomID, phase)), nil
 			},
 		},
 	}

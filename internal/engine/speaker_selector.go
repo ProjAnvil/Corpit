@@ -85,40 +85,6 @@ func (p *PerceptionSelector) scoreCandidate(_ context.Context, _ *repository.Cha
 	return 1.0, fmt.Sprintf("perception stub agent=%s", m.AgentID)
 }
 
-// RoundRobinSelector rotates through candidates, remembering the last index per room.
-type RoundRobinSelector struct {
-	mu      sync.Mutex
-	lastIdx map[string]int // roomID → last index
-}
-
-// NewRoundRobinSelector builds a RoundRobinSelector.
-func NewRoundRobinSelector() *RoundRobinSelector {
-	return &RoundRobinSelector{lastIdx: make(map[string]int)}
-}
-
-// Name implements SpeakerSelector.
-func (r *RoundRobinSelector) Name() string { return "round_robin" }
-
-// SelectNext returns the next candidate in round-robin order.
-// Returns at most SelectPerTurn results; the default is 1.
-func (r *RoundRobinSelector) SelectNext(_ context.Context, room *repository.ChatRoom,
-	_ *repository.Message, candidates []*repository.RoomMember,
-) []SelectionResult {
-	if len(candidates) == 0 {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	idx := r.lastIdx[room.ID] % len(candidates)
-	r.lastIdx[room.ID] = (idx + 1) % len(candidates)
-	return []SelectionResult{{
-		AgentID: candidates[idx].AgentID,
-		Score:   1.0,
-		Reason:  fmt.Sprintf("round_robin idx=%d", idx),
-	}}
-}
-
 // ConcurrentSelector returns all candidates with a uniform score.
 type ConcurrentSelector struct{}
 

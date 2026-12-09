@@ -12,7 +12,6 @@ const (
 	EventRoomCreated       EventType = "room.created"
 	EventRoomArchived      EventType = "room.archived"
 	EventRoomMessage       EventType = "room.message"
-	EventRoomPhaseChanged  EventType = "room.phase_changed"
 	EventAgentJoinedRoom   EventType = "agent.joined_room"
 	EventAgentLeftRoom     EventType = "agent.left_room"
 	EventAgentStatusChange EventType = "agent.status_change"
@@ -38,15 +37,19 @@ const (
 	// EventTaskStepsUpdated is published when the assignee replaces a task's
 	// step list (corpit_update_plan). Data is map[string]string: task_id,
 	// agent_id, steps (count).
-	EventTaskStepsUpdated  EventType = "task.steps_updated"
-	EventPermissionDenied  EventType = "permission.denied"
-	EventPermissionAllowed EventType = "permission.allowed"
-	EventTopicShifted      EventType = "room.topic_shifted"
-	EventGroupSilence      EventType = "room.group_silence"
-	EventAgentMentioned    EventType = "agent.mentioned"
-	EventParticipation     EventType = "agent.participation"
-	EventStreamDelta       EventType = "stream.delta"
-	EventStreamEnd         EventType = "stream.end"
+	EventTaskStepsUpdated EventType = "task.steps_updated"
+	// EventTaskReviewRequested is published when a task enters in_review.
+	// Data is map[string]string: task_id, reviewer (agent ID or "human"),
+	// assignee. The ReviewWaker wakes the reviewer in the task room.
+	EventTaskReviewRequested EventType = "task.review_requested"
+	EventPermissionDenied    EventType = "permission.denied"
+	EventPermissionAllowed   EventType = "permission.allowed"
+	EventTopicShifted        EventType = "room.topic_shifted"
+	EventGroupSilence        EventType = "room.group_silence"
+	EventAgentMentioned      EventType = "agent.mentioned"
+	EventParticipation       EventType = "agent.participation"
+	EventStreamDelta         EventType = "stream.delta"
+	EventStreamEnd           EventType = "stream.end"
 	// EventAgentRetry is published for each provider retry attempt (DSN_30 §5.1).
 	// Data is map[string]any: message_id, attempt, max_attempts, category, will_retry.
 	EventAgentRetry EventType = "agent.retry"
@@ -191,7 +194,7 @@ func (eb *EventBus) SubscriberCount(eventType EventType) int {
 // SubscribeAll subscribes a handler to all events.
 func (eb *EventBus) SubscribeAll(handler EventHandler) []Subscription {
 	types := []EventType{
-		EventRoomCreated, EventRoomArchived, EventRoomMessage, EventRoomPhaseChanged,
+		EventRoomCreated, EventRoomArchived, EventRoomMessage,
 		EventAgentJoinedRoom, EventAgentLeftRoom, EventAgentStatusChange,
 		EventAgentHired, EventAgentFired, EventAgentPromoted, EventAgentReassigned,
 		EventAgentWorkDone,

@@ -7,15 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
+- Board pool and claiming: `corpit_list_open_tasks` lists unassigned created tasks, `corpit_claim_task` assigns one to the caller and starts it. Both are `core` capability, so an IC — who holds no `task.assign` — can pull work instead of waiting to be handed it. The claim is a compare-and-swap on status: when several agents claim one card, exactly one wins.
+- Idle-agent pool scan in `WorkCycleScheduler`: when the pool changes, each idle agent with a free slot is offered the open cards once per pool version. A "no suitable task" reply writes nothing.
+- `EventTaskReviewRequested` plus `ReviewWaker`: a task entering `in_review` wakes the assignee's direct superior in the task room (`@name`), so the chain of command settles the card instead of a human clicking through every column. The reviewer is joined to the room first; no superior (the CEO) means reviewer `human` and no agent turn.
+- Blocked tasks self-heal: the first failed attempt is requeued automatically; past that the task stays blocked and the reviewer is woken once with the failure reason to reassign or cancel.
 - Prompt locale infrastructure: `agent.Locale` (`zh-CN` default, `en`), resolved per agent from `agents.config.locale`, falling back to the corp-level `locale` setting. Every prompt layer now renders from `internal/agent/promptstrings.go`, so one prompt never mixes languages. The per-turn role contract and the compaction workspace contract follow the same locale.
-- Org-tree prompt layer (`# 汇报关系` / `# Reporting Line`): manager, direct reports, chain of command and department purpose, resolved through `Engine.ReportingLineFor`. An executive that cannot name its reports has only one way to get work done — doing it itself.
+- Org-tree prompt layer (localized `# Reporting Line` heading): manager, direct reports, chain of command and department purpose, resolved through `Engine.ReportingLineFor`. An executive that cannot name its reports has only one way to get work done — doing it itself.
 - `corpit_org_tree` tool: read-only corporate tree plus the caller's own position (manager, direct reports, chain). Core capability, so every agent can look up who owns what instead of guessing or executing.
 - Capability-based authorization (DSN_53): job level no longer decides what an agent can do. Twelve capabilities are bound to the tool registry (`internal/engine/capability.go`); an agent's grant set is seeded from its role template, stored in `agents.config.capabilities`, and resolved to a concrete tool surface at boot. `exec.shell` / `exec.python` are granted only at IC, so an executive position cannot see or emit a shell call — the reported "CEO became the executor" drift.
 - `PermissionManager.CheckCall` — per-call authorization: capability ownership, org matrix, and argument guards (empty command, absolute blacklist) all fail closed. Wired into both MCP dispatch paths alongside the existing resource/action check.
 - `Engine.CheckArtifactType` — artifact contract: CEO / VP may write documents but not code files; violations return an actionable delegation message and emit a `role.boundary_violation` audit row.
-- System prompt `# 你的职权（capabilities）` layer, stating grants and, explicitly, what is not granted.
-- `Provider.QueryOptions.BoundaryReminder` — the role/authority contract is appended to every turn instead of being stated once at agent boot, because adherence decays with conversation length.
+- System prompt authority layer (localized `# Your Authority` heading), stating grants and, explicitly, what is not granted.
 - `role_templates.capabilities` (migration: global V8 / full V29), plus optional `roles[].capabilities` in corp template YAML. Templates ship level defaults; roles that only produce artifacts (designers, writers, editors) opt out of `exec.*` explicitly.
 - Native shell surface: `corpit_run_shell` runs `bash -c` in the caller's working scope (corp workspace, or the agent's narrowed `workspace_scope`), with an optional in-scope `cwd`, a 120 s default / 600 s maximum timeout, 64 KiB caps per stream, process-group kill on timeout, credential-shaped env vars stripped, and the absolute command blacklist applied before spawn. Non-zero exits are returned as `exit_code` with output, not raised as tool errors. Gated by `File/Execute` permission and a dedicated `shell` rate-limit bucket.
 - `engine.ShellRunner` / `engine.RunShell` — the executor behind the tool, testable without an Engine.
@@ -30,10 +35,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DM-to-group pivot: inviting anyone from a direct-message room opens a new group room with the requester as admin, joins the requester, and invites there. A 1-on-1 DM is never converted in place. The new `room_id` is returned and seeded as the last created room. A group the agent just opened is reused, so an invite without an explicit `room_id` cannot create a duplicate room.
 - `decision_records.thinking_text` (corp V26 / full V31) stores the free-form reasoning the model emitted in the explicit decide stage, plus an index on `(created_at DESC, id DESC)` for the thinking feed.
 - Decide-stage verdicts are now persisted by `EventDrivenScheduler`. Every group-room decide — REPLY or SILENCE — writes a `DecisionRecord` (with `thinking_text`, the verdict reason, the trigger message ID and the scheduler source) and publishes `agent.participation`, so the thinking page has history and a live feed instead of only a transient pulse.
-- The thinking page shows a dedicated "模型思考" section from `thinking_text`, both in the detail panel and as the feed-card preview.
+- The thinking page shows a dedicated "Model Thinking" section from `thinking_text`, both in the detail panel and as the feed-card preview.
 - Pending tool approvals are pinned above the chat composer. `ChatPanel.vue` renders every pending request in a fixed, scroll-bounded panel with the four allow/deny buttons and the originating room label. Resolved approvals stay in the message stream as feedback.
 
 ### Changed
+- Task orchestration decomposes and delegates: the CEO is told to name an assignee for every subtask (`corpit_list_colleagues` to pick by role) and never assign itself; a subtask it cannot assign stays in the pool. The plan is the subtask cards themselves, so editing the board is the approval surface.
+- The task board marks an unowned `created` card "Unclaimed" and shows an `in_review` card's reviewer (the assignee's superior, or the human owner at the top of the chain). The Approve / Reject buttons remain as the human override.
+- Group rooms have no lifecycle phase. A human message dispatches to every other member and the decide stage settles who actually answers; an agent-authored message wakes only the colleagues it @mentions, so a room cannot feed itself. Round-robin dispatch and the planning/execution/review gates are gone.
+- Scene prompts no longer append an instruction footer for group or DM rooms. The footer asked the model to "respond to the conversation above", which turned a conversation into a transcript to summarize. Orchestration modes keep their footer, because floor control ("end your reply with '@name'") is protocol, not register.
+- Speaking is gated only by the decide stage. `EventDrivenScheduler` already ran a decision-only call before the answer call and short-circuited on SILENCE; the prompt-level `[PASS]` token was a second, textual gate that pushed the model to justify speaking by producing a deliverable.
 - Behavioral guidelines no longer embed a tool catalogue. Tool descriptions reach the model through the tool schema; the prose copy had drifted (it still forbade "Bash", a built-in removed in DSN_45). Guidelines are behaviour only, 12 rules, localized.
 - `MCPToolBridge.AsProviderTools` takes the agent's allowed tool list and filters the exposed surface. A tool with no owning capability is never exposed — a new tool stays unreachable until someone decides which capability grants it.
 - The level permission matrix no longer grants `File/Execute` (or `File/Delete`) to CEO, VP or Manager; IC keeps execute, which is where production happens.
@@ -53,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tool.approval_needed` now carries `agent_id` and `room_id` in its data, and `tool.approval_resolved` carries the triggering `RoomID`. `ChatPanel.vue` removes a decided card optimistically on `@resolved` instead of waiting for the SSE round-trip.
 
 ### Removed
+- Plan approval: `OrchestrationStage.await_approval`, `TaskOrchestrator.ApprovePlan` / `RejectPlan`, `POST /tasks/:id/approve` and `/reject`, and `OrchestrationConfig.RequireApproval` / `AutoAssign`. The stage had no caller — the only exit was an API route the frontend never invoked — so every decomposed root task stopped there forever.
+- `TaskOrchestrator.assembleTeam` (joined every non-CEO agent to the task room) and `assignSubtasks` (round-robin by index). A task's room is now grown by its assignees only.
+- `chatrooms.phase` (corp V27 / full V32) and `scheduler_configs.default_strategy`. Phase was never a label: it switched dispatch between round-robin and mention-only, and `PhaseEvaluator` advanced it on its own after a message count or a timeout (8 messages or 30 minutes to enter execution). A room is a conversation container; task state lives on the task.
+- `PhaseEvaluator`, `ChatRoomManager.TransitionPhase` / `GetRoomPhase`, `ValidPhaseTransition`, `EventRoomPhaseChanged`, the `corpit_transition_phase` MCP tool and its legacy twin, the `roomDTO.phase` field, `SceneSpec.Phase`, and the `phase.transition` capability with its prompt labels.
+- `[PASS]` from every prompt surface: the group footer, the DM footer, guideline rule 1, the onboarding prompt and the compaction summary. `stripPassToken` and the persistence guard stay as safety nets for stored history.
+- Round-robin selection: `RoundRobinSelector`, the `round_robin` branch of `resolveGroupChatSelector`, the `groupchat` creation option with its strategy dropdown and "select N per turn" input, and `EventDrivenConfig.PlanningStrategy`. Perception is the only speaker selector left, and a group chat defaults to free speech.
+- `provider.QueryOptions.BoundaryReminder`, `engine.RoleBoundaryReminder`, and `withBoundaryReminder`. The reminder never reached the model: `bootAgent` wrote it into the constructor-time options, but `Runtime.buildQueryOptions` only ever returned retry and approval callbacks, so the per-call options carried an empty field and `withBoundaryReminder` returned the prompt unchanged. Role, grants and prohibitions already live in the system prompt (role definition, execution permissions, authority headings), so removing the dead path changes no prompt content and stops duplicating the authority layer into the user turn.
 - Dead Claude-CLI era surface that no production path consumed: `config.DefaultBuiltinTools`, `AgentConfig.DisabledBuiltinTools` (plus its API fields), `provider.QueryOptions.DisabledBuiltinTools`, `provider.ToolSandboxEnforcer`, `provider.QueryOptions.SandboxEnforcer`, `engine.SandboxEnforcer` (DSN_26 state machine) and its tests, `engine.Engine.EnableSandboxEnforcement` / `SandboxReadMode`, `config.SandboxConfig`, and `computeDisabledBuiltins`. The langchain engine never read any of them, so they documented a sandbox that could not run.
 
 ### Fixed
@@ -76,12 +93,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runtime env injection: the binary best-effort loads `.env` at startup (real env always wins; `config.LoadDotEnv`), and `bootAgent` applies `CORPIT_PROVIDER_{PARTNER,MODEL,API_KEY,BASE_URL}` overrides — partner-scoped names beat global ones; an explicit override, not a silent fallback (DSN_47 AC-11 preserved). Per-agent `participation` config JSON overrides the participation defaults.
 - Background task execution (DSN_50): assigning a task now starts the assignee working on it in the background, in every room type. Each attempt is recorded as a task run (`running` / `succeeded` / `failed` / `interrupted`) with the agent's report or the error.
 - Result polling: `GET /tasks` and `GET /tasks/:id` carry `latest_run`; new `GET /tasks/:id/runs` lists the attempt history; new MCP tool `corpit_get_task_result` lets an agent follow up on delegated work (readable by the task's creator, assignee and room members).
-- Live task board: the kanban refreshes on `task.*` SSE events (new forwarded events `task.assigned`, `task.run_updated`), shows each card's latest run result, and offers "重试" on blocked tasks.
+- Live task board: the kanban refreshes on `task.*` SSE events (new forwarded events `task.assigned`, `task.run_updated`), shows each card's latest run result, and offers a "Retry" action on blocked tasks.
 - Crash recovery: on boot, attempts left running by a previous process are closed as interrupted and their tasks move to `blocked`.
 - Step plans (DSN_51): the assignee publishes their plan with the new `corpit_update_plan` tool — the call itself persists the steps to the board (`task_steps`, new SSE event `task.steps_updated`), so board sync never depends on a second tool call. Tasks carry `steps`; the kanban shows step progress per card.
-- Review chain (DSN_51): an agent's completion claim now lands the task in 待验证 (`in_review`) instead of completing it; the assignee's superior in the chain of command (`ReportsTo`; the human owner above the CEO) approves or rejects — `POST /tasks/:id/review` and the `corpit_review_task` MCP tool. Reject requeues the task to the assignee.
+- Review chain (DSN_51): an agent's completion claim now lands the task in review (`in_review`) instead of completing it; the assignee's superior in the chain of command (`ReportsTo`; the human owner above the CEO) approves or rejects — `POST /tasks/:id/review` and the `corpit_review_task` MCP tool. Reject requeues the task to the assignee.
 - Activity feed: `GET /tasks/:id/activity` returns the assignee's MCP tool calls since the latest work attempt started (audit-log backed).
-- Step-level resume & archive (DSN_52): done steps carry a result (`corpit_update_plan` steps[].result); `POST /tasks/:id/resume` requeues a blocked task with its step progress replayed into the next attempt ("already done — do not redo"), `restart` resets the progress; `archive`/`unarchive` soft-hide tasks off the board (human only; non-settled tasks require `abandon:true`, which cancels first); `review` gains `decision:"reopen"` to pull an approved task back into 待验证; `GET /tasks?archived=true` lists the archived view.
+- Step-level resume & archive (DSN_52): done steps carry a result (`corpit_update_plan` steps[].result); `POST /tasks/:id/resume` requeues a blocked task with its step progress replayed into the next attempt ("already done — do not redo"), `restart` resets the progress; `archive`/`unarchive` soft-hide tasks off the board (human only; non-settled tasks require `abandon:true`, which cancels first); `review` gains `decision:"reopen"` to pull an approved task back into review; `GET /tasks?archived=true` lists the archived view.
 
 ### Changed
 - The scripted eval settle delay default is 20s (fast models; the in-flight status check backstops longer generations — `EVAL_SETTLE_DELAY=45s` for slow models).
@@ -99,7 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Provider middleware (`LoggingProvider` / `MetricsProvider`) silently dropped the inner provider's `ReplyDecider` capability, disabling the decide→answer gate in production whenever provider logging was active. Wrappers now expose `Unwrap() AIProvider` and `Runtime.DecideReply` walks the chain (depth-capped).
 - `bootAgent` left `Profile.Participation` at the zero struct, so `MentionOverride=false` meant the @mention composite boost never actually applied (masked by Perceive's both-zero fallback). Participation is now populated from defaults or the agent config's `participation` key.
 - Fresh-room broadcast cold start: the default `ConsiderThreshold` 0.40 sat above the fresh-room composite ceiling (0.35), making the decide stage mathematically unreachable in new rooms; the default is 0.30 and the type-boost fallback matches.
-- MCP service probe: a stdio server that answers before reading stdin no longer reports a spurious "写入请求失败" (write error) instead of its reply.
+- MCP service probe: a stdio server that answers before reading stdin no longer reports a spurious write error instead of its reply.
 
 ### Planned
 - Scheduler family consolidation: shared retry publisher, failure dispatcher, and a common Scheduler interface for the registry (audit M1/M2)
@@ -146,5 +163,7 @@ First public release. Corpit is an open-source AI-company engine: create a virtu
 - The `RegisterXxx` scheduler-registry methods overwrite an existing entry for the same room without stopping it; the engine's own call paths never do this (IsRunning gate), but direct registry users must not register over a running room. Tracked for v0.2.
 - UI copy is Chinese-first; i18n is not yet wired (planned).
 
-[Unreleased]: https://github.com/ProjAnvil/Corpit/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ProjAnvil/Corpit/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ProjAnvil/Corpit/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/ProjAnvil/Corpit/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ProjAnvil/Corpit/releases/tag/v0.1.0

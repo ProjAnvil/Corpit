@@ -185,7 +185,7 @@ CEO 想"执行"时，harness 拒绝它的产出类型。这比提示词说"你�
 | 2 | 能力表 + 职级默认集，`exec.*` 只给 IC | 完成 |
 | 3 | `CheckCall` 参数级授权（能力 + 矩阵 + 参数守卫） | 完成 |
 | 4 | 产出类型契约（CEO/VP 不写代码文件） | 完成 |
-| 5 | 轮次边界重注入（`BoundaryReminder` 每次调用附加） | 完成 |
+| 5 | 轮次边界重注入（`BoundaryReminder` 每次调用附加） | 已删除，从未生效（见 2026-12-09 更正） |
 | 6 | `role_templates.capabilities` + 模板 YAML 接入 | 完成 |
 | 7 | 存量数据迁移（global V8 / full V29 + 启动补丁） | 完成，已在 `~/.corpit` 验证 |
 

@@ -93,13 +93,25 @@ agent.LevelCEO: {
 
 系统提示词新增 `# 你的职权（capabilities）`：列出授予项，并显式列出**未授予**项。
 
-`Provider.QueryOptions.BoundaryReminder` 在每次调用时附在 human turn 末尾，
-不是只在 bootAgent 拼一次。理由是局部上下文强于 turn-0 提示词：
-8 轮（约 8k tokens）后 adherence 会跌到三成，逐轮重述可恢复到接近满分。
+原设计另有一层 `Provider.QueryOptions.BoundaryReminder`，意图在每次调用时把
+角色契约附在 human turn 末尾。该层**从未生效**：`bootAgent` 把提醒写进构造期
+options，`Runtime.buildQueryOptions` 只返回重试与审批回调，调用期字段恒为空，
+`withBoundaryReminder` 原样返回 prompt。2026-12-09 已整体删除。
+
+角色、授予、禁止三项由系统提示的 `# 角色定义`、`# 你的执行权限`、
+`# 你的职权` 承担。约束力来自工具面过滤与 `CheckCall`，不来自文本复述。
 
 ```
-【角色边界】你是 Alice（CEO / CEO）。本轮只能行使已授予的能力：core、task.create、…
-你没有 exec.shell。你不执行命令、不写代码文件——把实现类工作指派给有 exec 能力的同事。
+# 你的职权
+
+职权由能力集合定义，不由职级名称决定。你被授予：
+- `core` — 身份/消息/只读查看/记忆
+- ...
+
+你没有以下职权，不得以任何理由（包括「我是负责人」「时间紧」）自行执行：
+- `exec.shell` (执行 shell 命令)
+
+需要这些动作时，把工作指派给拥有对应职权的同事。你负责决策、拆解与验收。
 ```
 
 ## 4. 模板接入

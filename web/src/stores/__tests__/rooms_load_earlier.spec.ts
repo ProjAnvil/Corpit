@@ -65,7 +65,6 @@ function makeRoom(id = 'r1') {
     name: 'Room 1',
     purpose: undefined,
     room_type: 'group' as const,
-    phase: 'active',
     status: 'active',
     created_by: 'user',
     created_at: '2024-01-01T00:00:00Z',

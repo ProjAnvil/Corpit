@@ -395,27 +395,6 @@ func TestScRoomScheduler_StopBeforeStartReturnsImmediately(t *testing.T) {
 // event_scheduler.go — EventDrivenScheduler
 // ---------------------------------------------------------------------------
 
-// Phase lookup failure for a nonexistent room must not panic.
-func TestScEventScheduler_PhaseLookupErrorIsDropped(t *testing.T) {
-	_, _, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	cfg := engine.DefaultEventDrivenConfig()
-	sched := engine.NewEventDrivenScheduler("sc-ghost-room", cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomMessage,
-		RoomID: "sc-ghost-room",
-		Data:   &repository.Message{SenderID: "human", Content: "hi", Type: "text"},
-	})
-
-	time.Sleep(200 * time.Millisecond)
-	assert.Equal(t, 0, sched.TurnCount())
-}
-
-// Planning-phase room without members logs and returns.
 func TestScEventScheduler_PlanningNoMembersIsSkipped(t *testing.T) {
 	_, _, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
 	ctx := context.Background()
@@ -469,143 +448,6 @@ func TestScEventScheduler_PlanningSkipsBusyAgent(t *testing.T) {
 	rt.SetStatus(agent.StatusIdle)
 }
 
-// Human messages in execution phase rely on the planning strategy; errors and
-// empty selections are dropped silently.
-func TestScEventScheduler_ExecutionHumanStrategyFailureDropped(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "sc-exec-strat", "SC ExecStrat", "system")
-	require.NoError(t, err)
-	ag, prov := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "exec reply")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag.ID))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	cfg.PlanningStrategy = scErrStrategy{}
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomMessage,
-		RoomID: room.ID,
-		Data:   &repository.Message{SenderID: "human", Content: "go", Type: "text"},
-	})
-	time.Sleep(300 * time.Millisecond)
-	assert.Equal(t, 0, prov.CallCount(), "strategy error must drop the trigger")
-}
-
-func TestScEventScheduler_ExecutionHumanStrategyEmptyDropped(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "sc-exec-empty", "SC ExecEmpty", "system")
-	require.NoError(t, err)
-	ag, prov := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "exec reply")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag.ID))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	cfg.PlanningStrategy = scEmptyStrategy{}
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomMessage,
-		RoomID: room.ID,
-		Data:   &repository.Message{SenderID: "user", Content: "go", Type: "text"},
-	})
-	time.Sleep(300 * time.Millisecond)
-	assert.Equal(t, 0, prov.CallCount(), "empty strategy result must drop the trigger")
-}
-
-// Execution-phase human message with no members returns early.
-func TestScEventScheduler_ExecutionHumanNoMembersDropped(t *testing.T) {
-	_, _, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "sc-exec-nomem", "SC ExecNoMem", "system")
-	require.NoError(t, err)
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomMessage,
-		RoomID: room.ID,
-		Data:   &repository.Message{SenderID: "human", Content: "go", Type: "text"},
-	})
-	time.Sleep(200 * time.Millisecond)
-	assert.Equal(t, 0, sched.TurnCount())
-}
-
-// Review-phase human messages: strategy failure / empty / no-members branches.
-func TestScEventScheduler_ReviewHumanBranchesDropped(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	// Room with a member but a failing strategy.
-	roomA, err := chatMgr.CreateRoom(ctx, "sc-rev-a", "SC Rev A", "system")
-	require.NoError(t, err)
-	ag, prov := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "review reply")
-	require.NoError(t, chatMgr.JoinRoom(ctx, roomA.ID, ag.ID))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, roomA.ID, repository.RoomPhaseExecution))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, roomA.ID, repository.RoomPhaseReview))
-
-	cfgA := engine.DefaultEventDrivenConfig()
-	cfgA.ThinkTimeout = 5 * time.Second
-	cfgA.PlanningStrategy = scErrStrategy{}
-	schedA := engine.NewEventDrivenScheduler(roomA.ID, cfgA, chatMgr, taskMgr, registry, eventBus)
-	schedA.Start(ctx)
-	defer schedA.Stop()
-
-	// Room with a member but a strategy that selects nobody.
-	roomB, err := chatMgr.CreateRoom(ctx, "sc-rev-b", "SC Rev B", "system")
-	require.NoError(t, err)
-	require.NoError(t, chatMgr.JoinRoom(ctx, roomB.ID, ag.ID))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, roomB.ID, repository.RoomPhaseExecution))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, roomB.ID, repository.RoomPhaseReview))
-
-	cfgB := engine.DefaultEventDrivenConfig()
-	cfgB.ThinkTimeout = 5 * time.Second
-	cfgB.PlanningStrategy = scEmptyStrategy{}
-	schedB := engine.NewEventDrivenScheduler(roomB.ID, cfgB, chatMgr, taskMgr, registry, eventBus)
-	schedB.Start(ctx)
-	defer schedB.Stop()
-
-	// Review room without any member.
-	roomC, err := chatMgr.CreateRoom(ctx, "sc-rev-c", "SC Rev C", "system")
-	require.NoError(t, err)
-	require.NoError(t, chatMgr.TransitionPhase(ctx, roomC.ID, repository.RoomPhaseExecution))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, roomC.ID, repository.RoomPhaseReview))
-
-	cfgC := engine.DefaultEventDrivenConfig()
-	schedC := engine.NewEventDrivenScheduler(roomC.ID, cfgC, chatMgr, taskMgr, registry, eventBus)
-	schedC.Start(ctx)
-	defer schedC.Stop()
-
-	for _, roomID := range []string{roomA.ID, roomB.ID, roomC.ID} {
-		eventBus.Publish(engine.Event{
-			Type:   engine.EventRoomMessage,
-			RoomID: roomID,
-			Data:   &repository.Message{SenderID: "user", Content: "ready?", Type: "text"},
-		})
-	}
-
-	time.Sleep(400 * time.Millisecond)
-	assert.Equal(t, 0, prov.CallCount(), "review-phase drops must not invoke the agent")
-}
-
-// Dependency resolution for an agent that exists only in the DB (no runtime)
-// reaches triggerAgentWork's not-found branch and is dropped.
 func TestScEventScheduler_DependencyResolvedUnregisteredAgent(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
 	ctx := context.Background()
@@ -803,30 +645,6 @@ func TestScEventScheduler_GroupPassStreamEnd(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, scFindMsg(msgs, ag.ID, "[PASS]"), "PASS must not persist in group rooms")
 }
-
-// Agent-join in a nonexistent room: phase lookup fails, handler returns.
-func TestScEventScheduler_AgentJoinedPhaseErrorDropped(t *testing.T) {
-	_, _, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	cfg := engine.DefaultEventDrivenConfig()
-	sched := engine.NewEventDrivenScheduler("sc-join-ghost", cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	eventBus.Publish(engine.Event{
-		Type:    engine.EventAgentJoinedRoom,
-		RoomID:  "sc-join-ghost",
-		AgentID: "someone",
-	})
-
-	time.Sleep(150 * time.Millisecond)
-	assert.Equal(t, 0, sched.TurnCount())
-}
-
-// ---------------------------------------------------------------------------
-// scheduler_registry.go — StopRoom across all four families
-// ---------------------------------------------------------------------------
 
 func TestScSchedulerRegistry_StopRoomStopsAllFamilies(t *testing.T) {
 	_, _, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)

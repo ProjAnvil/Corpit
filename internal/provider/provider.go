@@ -55,19 +55,12 @@ type ProviderMessage struct {
 
 // QueryOptions holds common options for querying an AI provider.
 type QueryOptions struct {
-	SystemPrompt string
-	Model        string
-	MaxTurns     int
-	Tools        []ToolDefinition
-	WorkingDir   string
-	AllowedTools []string
-	// BoundaryReminder is a short role/authority contract appended to the
-	// human turn on every call (not once at agent build). Persona adherence
-	// decays with conversation length: by turn 8 (~8k tokens) models fall
-	// back to their training distribution, so a turn-0 system prompt alone
-	// does not hold. Re-stating the contract per call keeps it in the local
-	// context window where it actually competes with the recent turns.
-	BoundaryReminder        string
+	SystemPrompt            string
+	Model                   string
+	MaxTurns                int
+	Tools                   []ToolDefinition
+	WorkingDir              string
+	AllowedTools            []string
 	Temperature             float64
 	ToolMode                string   // "restricted" (default) or "open"
 	DisallowedWritePatterns []string // glob patterns for directories the agent cannot write to

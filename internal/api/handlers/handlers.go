@@ -91,7 +91,6 @@ type roomDTO struct {
 	Purpose   string `json:"purpose,omitempty"`
 	TaskID    string `json:"task_id,omitempty"`
 	RoomType  string `json:"room_type"`
-	Phase     string `json:"phase"`
 	Status    string `json:"status"`
 	CreatedBy string `json:"created_by"`
 	CreatedAt string `json:"created_at"`
@@ -291,7 +290,7 @@ func toRoomDTO(r *repository.ChatRoom) roomDTO {
 	}
 	dto := roomDTO{
 		ID: r.ID, Name: r.Name, Purpose: r.Purpose,
-		TaskID: r.TaskID, RoomType: roomType, Phase: string(r.Phase), Status: r.Status,
+		TaskID: r.TaskID, RoomType: roomType, Status: r.Status,
 		CreatedBy: r.CreatedBy, CreatedAt: fmtTime(r.CreatedAt),
 		OrchestrationMode: mode,
 		AdminAgentID:      r.AdminAgentID,

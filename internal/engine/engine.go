@@ -168,11 +168,11 @@ type Engine struct {
 	TopicTracker *TopicTracker
 	Onboarder    *AgentOnboarder
 
-	// PhaseEvaluator handles automatic room phase transitions.
-	PhaseEvaluator *PhaseEvaluator
-
-	// TaskOrchestrator manages complex task decomposition, team assembly, and execution.
+	// TaskOrchestrator decomposes root tasks into assigned subtasks.
 	TaskOrchestrator *TaskOrchestrator
+
+	// ReviewWaker wakes a task's reviewer when it enters in_review.
+	ReviewWaker *ReviewWaker
 
 	// WorkCycleScheduler executes assigned tasks in the background and
 	// records each attempt as a task run.
@@ -450,15 +450,13 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	)
 	e.SkillRegistry.SetCorpID(e.corpID)
 
-	// Initialize Phase Evaluator for automatic phase transitions
-	e.PhaseEvaluator = NewPhaseEvaluator(
-		e.ChatRoomManager, e.TaskManager, e.roomRepo, e.EventBus, DefaultPhaseRules(),
-	)
-	e.PhaseEvaluator.Start(ctx)
-
 	// Initialize Task Orchestrator for complex task management
 	e.TaskOrchestrator = NewTaskOrchestrator(e, e.EventBus, DefaultOrchestrationConfig())
 	e.TaskOrchestrator.Start(ctx)
+
+	// Wake the chain of command when a task enters review.
+	e.ReviewWaker = NewReviewWaker(e)
+	e.ReviewWaker.Start(ctx)
 
 	// Initialize artifact & strategy managers
 	e.ArtifactManager = NewArtifactManager(e.DB, e.TaskManager, e.EventBus)
@@ -815,11 +813,6 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 		// to AcceptEdits instead of BypassPermissions (DSN_26 Bug A).
 		PermissionMode: config.ResolvePermissionMode(agentCfg.PermissionMode),
 	}
-	// Per-turn boundary contract (see RoleBoundaryReminder): re-stated on
-	// every call because persona and role adherence decay with conversation
-	// length, and the recent turns outrank a turn-0 system prompt.
-	opts.BoundaryReminder = RoleBoundaryReminder(locale, agentRec.Name, agentRec.Role, agentRec.Level, caps)
-
 	// External MCP services assembled onto this agent (DSN_40 §5). Failure
 	// degrades to an empty set — the agent boots with corp tools only.
 	if specs, err := e.ResolveAgentMcp(ctx, agentRec.ID); err != nil {
@@ -1238,13 +1231,12 @@ func (e *Engine) Stop() error {
 	if e.AuditLogger != nil {
 		e.AuditLogger.Stop()
 	}
-	// Stop phase evaluator
-	if e.PhaseEvaluator != nil {
-		e.PhaseEvaluator.Stop()
-	}
 	// Stop task orchestrator
 	if e.TaskOrchestrator != nil {
 		e.TaskOrchestrator.Stop()
+	}
+	if e.ReviewWaker != nil {
+		e.ReviewWaker.Stop()
 	}
 	// Stop all schedulers — SchedulerRegistry.StopAll snapshots the four maps
 	// under the write lock, clears them, then stops each scheduler outside the
@@ -1671,9 +1663,7 @@ func (e *Engine) StartEventDrivenConversation(ctx context.Context, roomID string
 	// corp's flag is ON. fetchLimit = cfg.ContextLimit (same as the
 	// legacy GetMessages call) and the base SceneSpec mirrors the legacy
 	// EventDrivenScheduler behaviour so flag ON produces a byte-equal
-	// prompt. The Phase field is left empty here; step 2.1 will override
-	// it per-call in AssembleRequest.Scene.Phase from the room's current
-	// phase. Flag OFF ⇒ SetContextAssembler never called ⇒ legacy path.
+	// prompt. Flag OFF ⇒ SetContextAssembler never called ⇒ legacy path.
 	if e.Config != nil && e.Config.Features.ContextAssemblerEnabled {
 		assembl := e.getOrCreateContextAssembler(cfg.ContextLimit)
 		sceneSpec := ctxasm.SceneSpec{
@@ -1681,7 +1671,6 @@ func (e *Engine) StartEventDrivenConversation(ctx context.Context, roomID string
 			IncludeTimestamp:   false,
 			IncludeRoomPurpose: true,
 			// RoomType left "" — derived per-call from room.IsDirect().
-			// Phase left "" — overridden per-call by step 2.1.
 		}
 		sched.SetContextAssembler(assembl, sceneSpec)
 	}

@@ -43,7 +43,6 @@ function room(partial: Partial<Room>): Room {
     id: 'r1',
     name: 'Room',
     room_type: 'group',
-    phase: 'discussion',
     status: 'active',
     created_by: 'user',
     created_at: '',

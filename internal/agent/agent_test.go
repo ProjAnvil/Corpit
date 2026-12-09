@@ -87,9 +87,10 @@ func TestPromptBuilder_GroupConversationProtocol(t *testing.T) {
 	builder := agent.NewPromptBuilder(profile).WithCorp("TestCorp", "Mission")
 	prompt := builder.Build()
 	assert.Contains(t, prompt, "Group conversation")
-	assert.Contains(t, prompt, "[PASS]")
-	assert.Contains(t, prompt, "Speak only when you add value")
 	assert.Contains(t, prompt, "Never repeat")
+	assert.Contains(t, prompt, "Be concise")
+	// Speaking is gated by the decide stage, not by a prompt-level PASS token.
+	assert.NotContains(t, prompt, "[PASS]")
 }
 
 func TestRuntime_Status(t *testing.T) {

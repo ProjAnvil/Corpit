@@ -235,12 +235,10 @@ func (s *Server) setupRoutes() {
 		api.Get("/metrics/agents", mh.GetAgentMetrics)
 	}
 
-	// Task orchestration
+	// Task orchestration (read-only: decomposition has no approval gate).
 	if s.engine.TaskOrchestrator != nil {
 		oh := handlers.NewOrchestrationHandler(s.engine.TaskOrchestrator)
 		api.Get("/tasks/:id/orchestration", oh.GetOrchestrationState)
-		api.Post("/tasks/:id/approve", oh.ApprovePlan)
-		api.Post("/tasks/:id/reject", oh.RejectPlan)
 	}
 
 	// Available MCP tools

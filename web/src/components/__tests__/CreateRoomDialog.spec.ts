@@ -100,7 +100,7 @@ describe('CreateRoomDialog', () => {
 
   it('creates room on valid submit', async () => {
     const mockRoom = {
-      id: 'r-new', name: 'New Room', room_type: 'group' as const, phase: 'active',
+      id: 'r-new', name: 'New Room', room_type: 'group' as const,
       status: 'active', created_by: 'user', created_at: '', orchestration_mode: 'freeform' as const,
     }
     vi.mocked(apiCreateRoom).mockResolvedValue(mockRoom)
@@ -123,14 +123,15 @@ describe('CreateRoomDialog', () => {
     expect(wrapper.emitted('close')).toBeTruthy()
   })
 
-  it('renders all 5 orchestration modes', () => {
+  it('offers four orchestration modes and no round-robin strategy', () => {
     const wrapper = mount(CreateRoomDialog)
     const text = wrapper.text()
     expect(text).toContain('自由涌现')
     expect(text).toContain('严格链式')
     expect(text).toContain('并发扇出')
     expect(text).toContain('社交转交')
-    expect(text).toContain('编排主导')
+    // Round-robin selection was removed at the product layer.
+    expect(text).not.toContain('编排主导')
   })
 
   it('defaults to freeform mode', () => {
@@ -169,17 +170,15 @@ describe('CreateRoomDialog', () => {
     expect(wrapper.text()).toContain('连续无 @ 多少轮后停止')
   })
 
-  it('shows groupchat strategy selector when groupchat is selected', async () => {
+  it('has no groupchat strategy selector', () => {
     const wrapper = mount(CreateRoomDialog)
-    await wrapper.find('input[type="radio"][value="groupchat"]').setValue()
-    expect(wrapper.text()).toContain('选人策略')
-    expect(wrapper.text()).toContain('感知')
-    expect(wrapper.text()).toContain('轮询')
+    expect(wrapper.find('input[type="radio"][value="groupchat"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('选人策略')
   })
 
   it('forwards orchestration_mode when creating room', async () => {
     const mockRoom = {
-      id: 'r-new', name: 'New Room', room_type: 'group' as const, phase: 'active',
+      id: 'r-new', name: 'New Room', room_type: 'group' as const,
       status: 'active', created_by: 'user', created_at: '', orchestration_mode: 'handoff' as const,
     }
     vi.mocked(apiCreateRoom).mockResolvedValue(mockRoom)

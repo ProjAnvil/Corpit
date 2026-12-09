@@ -160,7 +160,8 @@ func TestAssemble_DirectRoom_AutoDerived(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Contains(t, res.Message, "[Direct Conversation]")
-	assert.Contains(t, res.Message, "Do NOT use [PASS]")
+	// No instruction footer: the decide stage gates speaking.
+	assert.NotContains(t, res.Message, "[PASS]")
 }
 
 // TestAssemble_CompactionTriggered_InjectsSummary confirms that when the

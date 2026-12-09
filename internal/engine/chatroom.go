@@ -399,58 +399,6 @@ func (m *ChatRoomManager) FindOrCreateDM(ctx context.Context, agentID, agentName
 	return room, nil
 }
 
-// ValidPhaseTransition checks if a phase transition is allowed.
-func ValidPhaseTransition(from, to repository.RoomPhase) bool {
-	switch from {
-	case repository.RoomPhasePlanning:
-		return to == repository.RoomPhaseExecution
-	case repository.RoomPhaseExecution:
-		return to == repository.RoomPhaseReview || to == repository.RoomPhasePlanning
-	case repository.RoomPhaseReview:
-		return to == repository.RoomPhasePlanning || to == repository.RoomPhaseExecution
-	default:
-		return false
-	}
-}
-
-// TransitionPhase moves a room to a new phase with validation.
-func (m *ChatRoomManager) TransitionPhase(ctx context.Context, roomID string, newPhase repository.RoomPhase) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	room, err := m.roomRepo.GetRoom(ctx, roomID)
-	if err != nil {
-		return fmt.Errorf("get room: %w", err)
-	}
-
-	if !ValidPhaseTransition(room.Phase, newPhase) {
-		return fmt.Errorf("invalid phase transition: %s → %s", room.Phase, newPhase)
-	}
-
-	if err := m.roomRepo.UpdatePhase(ctx, roomID, newPhase); err != nil {
-		return fmt.Errorf("update phase: %w", err)
-	}
-
-	m.postSystemMessage(ctx, roomID, fmt.Sprintf("Room phase changed: %s → %s", room.Phase, newPhase))
-
-	m.logger.Info("room phase changed", "room", roomID, "from", room.Phase, "to", newPhase)
-	m.eventBus.Publish(Event{
-		Type:   EventRoomPhaseChanged,
-		RoomID: roomID,
-		Data:   map[string]string{"from": string(room.Phase), "to": string(newPhase)},
-	})
-	return nil
-}
-
-// GetRoomPhase returns the current phase of a room.
-func (m *ChatRoomManager) GetRoomPhase(ctx context.Context, roomID string) (repository.RoomPhase, error) {
-	room, err := m.roomRepo.GetRoom(ctx, roomID)
-	if err != nil {
-		return "", fmt.Errorf("get room: %w", err)
-	}
-	return room.Phase, nil
-}
-
 // SetRoomType updates the room_type of a room.
 func (m *ChatRoomManager) SetRoomType(ctx context.Context, roomID string, rt repository.RoomType) error {
 	return m.roomRepo.UpdateRoomType(ctx, roomID, rt)

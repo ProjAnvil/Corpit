@@ -23,9 +23,18 @@ func TestDecisionThinkingTextMigration(t *testing.T) {
 			}
 			t.Cleanup(func() { db.Close() })
 
-			// Freeze one version below the newest, then confirm the column is
-			// absent so a misplaced registration cannot pass silently.
-			if err := applyMigrations(db.DB, tc.migs[:len(tc.migs)-1]); err != nil {
+			// Freeze one version below the thinking-text migration, then
+			// confirm the column is absent so a misplaced registration cannot
+			// pass silently. Later migrations (e.g. the phase drop) are not
+			// relevant to this column.
+			cut := len(tc.migs) - 1
+			for i, m := range tc.migs {
+				if m.SQL == ddlCorpV25 {
+					cut = i
+					break
+				}
+			}
+			if err := applyMigrations(db.DB, tc.migs[:cut]); err != nil {
 				t.Fatalf("apply pre-migration versions: %v", err)
 			}
 			if hasThinkingTextColumn(t, db) {

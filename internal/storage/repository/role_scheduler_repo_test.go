@@ -231,7 +231,6 @@ func TestSchedulerConfigRepo_Create(t *testing.T) {
 		MaxTurnsPerRoom:   50,
 		AgentThinkTimeout: "120s",
 		IdleRoomTimeout:   "30m",
-		DefaultStrategy:   "round-robin",
 	}
 	require.NoError(t, repo.Create(ctx, cfg))
 	assert.NotEmpty(t, cfg.ID)
@@ -251,7 +250,6 @@ func TestSchedulerConfigRepo_GetByCorpID(t *testing.T) {
 		MaxTurnsPerRoom:   100,
 		AgentThinkTimeout: "60s",
 		IdleRoomTimeout:   "15m",
-		DefaultStrategy:   "priority",
 	}))
 
 	got, err := repo.GetByCorpID(ctx, corp.ID)
@@ -259,7 +257,6 @@ func TestSchedulerConfigRepo_GetByCorpID(t *testing.T) {
 	assert.Equal(t, 100, got.MaxTurnsPerRoom)
 	assert.Equal(t, "60s", got.AgentThinkTimeout)
 	assert.Equal(t, "15m", got.IdleRoomTimeout)
-	assert.Equal(t, "priority", got.DefaultStrategy)
 }
 
 func TestSchedulerConfigRepo_GetByCorpID_NotFound(t *testing.T) {
@@ -285,18 +282,15 @@ func TestSchedulerConfigRepo_Update(t *testing.T) {
 		MaxTurnsPerRoom:   50,
 		AgentThinkTimeout: "120s",
 		IdleRoomTimeout:   "30m",
-		DefaultStrategy:   "round-robin",
 	}
 	require.NoError(t, repo.Create(ctx, cfg))
 
 	cfg.MaxTurnsPerRoom = 200
-	cfg.DefaultStrategy = "priority"
 	require.NoError(t, repo.Update(ctx, cfg))
 
 	got, err := repo.GetByCorpID(ctx, corp.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 200, got.MaxTurnsPerRoom)
-	assert.Equal(t, "priority", got.DefaultStrategy)
 }
 
 func TestSchedulerConfigRepo_UniqueCorpID(t *testing.T) {
@@ -313,7 +307,6 @@ func TestSchedulerConfigRepo_UniqueCorpID(t *testing.T) {
 		MaxTurnsPerRoom:   50,
 		AgentThinkTimeout: "120s",
 		IdleRoomTimeout:   "30m",
-		DefaultStrategy:   "round-robin",
 	}))
 
 	err := repo.Create(ctx, &repository.SchedulerConfig{
@@ -321,7 +314,6 @@ func TestSchedulerConfigRepo_UniqueCorpID(t *testing.T) {
 		MaxTurnsPerRoom:   100,
 		AgentThinkTimeout: "60s",
 		IdleRoomTimeout:   "15m",
-		DefaultStrategy:   "priority",
 	})
 	assert.Error(t, err)
 }

@@ -464,33 +464,6 @@ func (s *Server) registerChatTools() {
 		return map[string]any{"message_id": msg.ID, "dm_room_id": room.ID, "target": ag.Name}, nil
 	})
 
-	s.tools.Register(ToolSchema{
-		Name:        "corpit_transition_phase",
-		Description: "Transition a room to a new phase (planning → execution → review)",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"room_id": map[string]any{"type": "string", "description": "Room ID"},
-				"phase":   map[string]any{"type": "string", "description": "Target phase: planning, execution, review", "enum": []string{"planning", "execution", "review"}},
-			},
-			"required": []string{"room_id", "phase"},
-		},
-	}, func(ctx context.Context, sess *Session, args map[string]any) (any, error) {
-		roomID, _ := args["room_id"].(string)
-		phase, _ := args["phase"].(string)
-		if roomID == "" || phase == "" {
-			return nil, fmt.Errorf("room_id and phase are required")
-		}
-
-		if err := s.requireMembership(ctx, roomID, sess.AgentID); err != nil {
-			return nil, err
-		}
-
-		if err := s.engine.ChatRoomManager.TransitionPhase(ctx, roomID, repository.RoomPhase(phase)); err != nil {
-			return nil, err
-		}
-		return map[string]any{"status": "transitioned", "room_id": roomID, "phase": phase}, nil
-	})
 }
 
 // requireMembership verifies that the agent is a member of the given room.

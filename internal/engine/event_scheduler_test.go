@@ -132,7 +132,6 @@ func TestDefaultEventDrivenConfig(t *testing.T) {
 	cfg := engine.DefaultEventDrivenConfig()
 	assert.Equal(t, 50, cfg.MaxTurns)
 	assert.Equal(t, 20, cfg.ContextLimit)
-	assert.NotNil(t, cfg.PlanningStrategy)
 	assert.Equal(t, 120*time.Second, cfg.ThinkTimeout)
 	assert.Equal(t, 30*time.Minute, cfg.IdleTimeout)
 }
@@ -151,7 +150,6 @@ func TestEventDrivenScheduler_StartStop(t *testing.T) {
 	// After Start, the conversation events are subscribed.
 	assert.Greater(t, eventBus.SubscriberCount(engine.EventRoomMessage), 0)
 	assert.Greater(t, eventBus.SubscriberCount(engine.EventAgentWorkDone), 0)
-	assert.Greater(t, eventBus.SubscriberCount(engine.EventRoomPhaseChanged), 0)
 	// Task execution belongs to the engine-wide WorkCycleScheduler: the room
 	// scheduler must not compete for task.assigned / dependency_resolved.
 	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventTaskAssigned))
@@ -162,7 +160,6 @@ func TestEventDrivenScheduler_StartStop(t *testing.T) {
 	// After Stop, subscriptions should be removed
 	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventRoomMessage))
 	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventAgentWorkDone))
-	assert.Equal(t, 0, eventBus.SubscriberCount(engine.EventRoomPhaseChanged))
 }
 
 func TestEventDrivenScheduler_DoneChannel(t *testing.T) {
@@ -188,39 +185,6 @@ func TestEventDrivenScheduler_DoneChannel(t *testing.T) {
 }
 
 // --- onRoomMessage in Planning phase ---
-
-func TestEventDrivenScheduler_PlanningPhase_RoundRobin(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
-	require.NoError(t, err)
-
-	// Register agents and add them to the room
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "I'll plan this")
-	ag2, prov2 := registerMockAgent(t, db, corp.ID, "Bob", "CTO", "VP", registry, "Sure, let me help")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag2.ID))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	// Room is in planning phase by default. Send a human message.
-	_, err = chatMgr.SendMessage(ctx, room.ID, "human", "Let's discuss the project plan", repository.MessageTypeText)
-	require.NoError(t, err)
-
-	// Wait for async agent invocation
-	time.Sleep(500 * time.Millisecond)
-
-	// At least one agent should have been called
-	totalCalls := prov1.CallCount() + prov2.CallCount()
-	assert.Greater(t, totalCalls, 0, "at least one agent should respond in planning phase")
-}
-
-// --- onRoomMessage ignores system messages ---
 
 func TestEventDrivenScheduler_IgnoresSystemMessages(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
@@ -278,71 +242,6 @@ func TestEventDrivenScheduler_IgnoresOtherRooms(t *testing.T) {
 
 // --- onRoomMessage in Execution phase (mentions only) ---
 
-func TestEventDrivenScheduler_ExecutionPhase_MentionTrigger(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
-	require.NoError(t, err)
-
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "Got it")
-	ag2, prov2 := registerMockAgent(t, db, corp.ID, "Bob", "CTO", "VP", registry, "Working on it")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag2.ID))
-
-	// Move to execution phase
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	// Agent message mentioning Bob → only Bob should respond
-	eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomMessage,
-		RoomID: room.ID,
-		Data:   &repository.Message{SenderID: ag1.ID, Content: "Hey @Bob can you check this?", Type: "text"},
-	})
-
-	time.Sleep(500 * time.Millisecond)
-
-	assert.Equal(t, 0, prov1.CallCount(), "Alice should not be invoked (not mentioned)")
-	assert.Greater(t, prov2.CallCount(), 0, "Bob should be invoked (mentioned)")
-}
-
-func TestEventDrivenScheduler_ExecutionPhase_HumanMessage(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
-	require.NoError(t, err)
-
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "Yes sir")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	// Human message in execution phase should still trigger an agent
-	eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomMessage,
-		RoomID: room.ID,
-		Data:   &repository.Message{SenderID: "user", Content: "Status update?", Type: "text"},
-	})
-
-	time.Sleep(500 * time.Millisecond)
-	assert.Greater(t, prov1.CallCount(), 0, "agent should respond to human message in execution phase")
-}
-
-// --- task assignment is left to the WorkCycleScheduler ---
-
 func TestEventDrivenScheduler_TaskAssigned_InExecution_LeavesExecutionToWorkCycle(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
 	ctx := t.Context()
@@ -355,7 +254,6 @@ func TestEventDrivenScheduler_TaskAssigned_InExecution_LeavesExecutionToWorkCycl
 
 	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, room.ID)
 	require.NoError(t, err)
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
 
 	cfg := engine.DefaultEventDrivenConfig()
 	cfg.ThinkTimeout = 5 * time.Second
@@ -491,62 +389,6 @@ func TestEventDrivenScheduler_AgentWorkDone_IgnoresEmptyReport(t *testing.T) {
 
 // --- onPhaseChanged ---
 
-func TestEventDrivenScheduler_PhaseChanged_ToExecution_DoesNotRunTasks(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := t.Context()
-
-	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
-	require.NoError(t, err)
-
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "Working...")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-
-	task, err := taskMgr.CreateTask(ctx, "Build API", "REST endpoints", "human", 2, room.ID)
-	require.NoError(t, err)
-	require.NoError(t, taskMgr.AssignTask(ctx, task.ID, ag1.ID))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-
-	time.Sleep(300 * time.Millisecond)
-	assert.Equal(t, 0, prov1.CallCount(),
-		"assigned tasks already run in the background on assignment; the phase change must not rerun them")
-}
-
-func TestEventDrivenScheduler_PhaseChanged_ToPlanning_NoTrigger(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
-	require.NoError(t, err)
-
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "Planning...")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-
-	// First go to execution, then back to planning
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	initialCalls := prov1.CallCount()
-
-	// Go back to planning
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhasePlanning))
-
-	time.Sleep(300 * time.Millisecond)
-	assert.Equal(t, initialCalls, prov1.CallCount(), "switching to planning should not auto-trigger agents")
-}
-
-// --- dependency resolution is left to the WorkCycleScheduler ---
-
 func TestEventDrivenScheduler_DependencyResolved_LeftToWorkCycle(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
 	ctx := t.Context()
@@ -679,72 +521,6 @@ func TestEventDrivenScheduler_TurnCount_Increments(t *testing.T) {
 
 // --- Review phase ---
 
-func TestEventDrivenScheduler_ReviewPhase_HumanMessage(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
-	require.NoError(t, err)
-
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "Review looks good")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-
-	// Move to execution, then review
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseReview))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	// Human message in review phase
-	eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomMessage,
-		RoomID: room.ID,
-		Data:   &repository.Message{SenderID: "user", Content: "Is this ready?", Type: "text"},
-	})
-
-	time.Sleep(500 * time.Millisecond)
-	assert.Greater(t, prov1.CallCount(), 0, "agent should respond to human in review phase")
-}
-
-func TestEventDrivenScheduler_ReviewPhase_MentionTrigger(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "dev", "Development", "system")
-	require.NoError(t, err)
-
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "Approved")
-	ag2, prov2 := registerMockAgent(t, db, corp.ID, "Bob", "CTO", "VP", registry, "Let me check")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag2.ID))
-
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseReview))
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	// Agent message mentioning Alice in review
-	eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomMessage,
-		RoomID: room.ID,
-		Data:   &repository.Message{SenderID: ag2.ID, Content: "@Alice please review", Type: "text"},
-	})
-
-	time.Sleep(500 * time.Millisecond)
-	assert.Greater(t, prov1.CallCount(), 0, "Alice should be invoked when mentioned in review")
-	assert.Equal(t, 0, prov2.CallCount(), "Bob should not be invoked (not mentioned)")
-}
-
-// --- Bad event data handling ---
-
 func TestEventDrivenScheduler_BadEventData(t *testing.T) {
 	_, _, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
 	ctx := context.Background()
@@ -778,12 +554,6 @@ func TestEventDrivenScheduler_BadEventData(t *testing.T) {
 		RoomID: room.ID,
 		Data:   "bad data",
 	})
-	eventBus.Publish(engine.Event{
-		Type:   engine.EventRoomPhaseChanged,
-		RoomID: room.ID,
-		Data:   123,
-	})
-
 	time.Sleep(200 * time.Millisecond)
 
 	// No panic means pass
@@ -875,97 +645,6 @@ func TestEventDrivenScheduler_MultipleRoomsIndependent(t *testing.T) {
 }
 
 // --- onAgentJoined tests ---
-
-func TestEventDrivenScheduler_AgentJoined_PlanningPhase_Triggers(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "planning", "Planning room", "system")
-	require.NoError(t, err)
-
-	// Register agent first, but do NOT add to room yet
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "Hello, I just joined!")
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	initialCalls := prov1.CallCount()
-
-	// Now join the room — this publishes EventAgentJoinedRoom
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-
-	// Wait for async agent invocation
-	time.Sleep(500 * time.Millisecond)
-
-	assert.Greater(t, prov1.CallCount(), initialCalls, "agent should be invoked after joining in planning phase")
-}
-
-func TestEventDrivenScheduler_AgentJoined_ExecutionPhase_NoTrigger(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "exec", "Execution room", "system")
-	require.NoError(t, err)
-
-	// Need at least one member to transition to execution
-	agDummy, _ := registerMockAgent(t, db, corp.ID, "Dummy", "PM", "IC", registry, "ok")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, agDummy.ID))
-
-	// Move to execution phase
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "I joined during execution")
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	initialCalls := prov1.CallCount()
-
-	// Join during execution phase
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-
-	time.Sleep(300 * time.Millisecond)
-
-	assert.Equal(t, initialCalls, prov1.CallCount(), "agent should NOT be auto-invoked when joining in execution phase")
-}
-
-func TestEventDrivenScheduler_AgentJoined_ReviewPhase_NoTrigger(t *testing.T) {
-	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
-	ctx := context.Background()
-
-	room, err := chatMgr.CreateRoom(ctx, "review", "Review room", "system")
-	require.NoError(t, err)
-
-	agDummy, _ := registerMockAgent(t, db, corp.ID, "Dummy", "PM", "IC", registry, "ok")
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, agDummy.ID))
-
-	// Move to execution, then review
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseExecution))
-	require.NoError(t, chatMgr.TransitionPhase(ctx, room.ID, repository.RoomPhaseReview))
-
-	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "CEO", "CEO", registry, "I joined during review")
-
-	cfg := engine.DefaultEventDrivenConfig()
-	cfg.ThinkTimeout = 5 * time.Second
-	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	initialCalls := prov1.CallCount()
-
-	// Join during review phase
-	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
-
-	time.Sleep(300 * time.Millisecond)
-
-	assert.Equal(t, initialCalls, prov1.CallCount(), "agent should NOT be auto-invoked when joining in review phase")
-}
 
 func TestEventDrivenScheduler_AgentJoined_IgnoresOtherRooms(t *testing.T) {
 	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
@@ -1613,4 +1292,78 @@ func TestEventDrivenScheduler_StreamOutputFalse_NoStreamEvents(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, int32(0), streamEvents.Load(),
 		"sync path must not publish stream.delta / stream.end events")
+}
+
+// --- Freeform dispatch (phase removal) ---
+
+// TestEventDrivenScheduler_FreeformBroadcastOnHumanMessage pins the post-phase
+// contract: a human message wakes every other member. Whether each of them
+// then speaks is the decide stage's business, not the dispatcher's.
+func TestEventDrivenScheduler_FreeformBroadcastOnHumanMessage(t *testing.T) {
+	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
+	ctx := context.Background()
+
+	room, err := chatMgr.CreateRoom(ctx, "freeform-broadcast", "Freeform", "system")
+	require.NoError(t, err)
+
+	ag1, prov1 := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "one")
+	ag2, prov2 := registerMockAgent(t, db, corp.ID, "Bob", "SWE", "IC", registry, "two")
+	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
+	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag2.ID))
+
+	cfg := engine.DefaultEventDrivenConfig()
+	cfg.ThinkTimeout = 5 * time.Second
+	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
+	sched.Start(ctx)
+	defer sched.Stop()
+
+	eventBus.Publish(engine.Event{
+		Type:   engine.EventRoomMessage,
+		RoomID: room.ID,
+		Data:   &repository.Message{SenderID: "human", Content: "kick off", Type: repository.MessageTypeText},
+	})
+
+	require.Eventually(t, func() bool {
+		return prov1.CallCount() > 0 && prov2.CallCount() > 0
+	}, 3*time.Second, 20*time.Millisecond, "every other member must be invoked on a human message")
+}
+
+// TestEventDrivenScheduler_FreeformAgentMessageNeedsMention pins the loop
+// guard: an agent-authored message only wakes the colleagues it @mentions, so
+// the room cannot sustain itself.
+func TestEventDrivenScheduler_FreeformAgentMessageNeedsMention(t *testing.T) {
+	db, corp, chatMgr, taskMgr, registry, eventBus := setupEventSchedulerTest(t)
+	ctx := context.Background()
+
+	room, err := chatMgr.CreateRoom(ctx, "freeform-mention", "Freeform", "system")
+	require.NoError(t, err)
+
+	ag1, _ := registerMockAgent(t, db, corp.ID, "Alice", "SWE", "IC", registry, "one")
+	ag2, prov2 := registerMockAgent(t, db, corp.ID, "Bob", "SWE", "IC", registry, "two")
+	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag1.ID))
+	require.NoError(t, chatMgr.JoinRoom(ctx, room.ID, ag2.ID))
+
+	cfg := engine.DefaultEventDrivenConfig()
+	cfg.ThinkTimeout = 5 * time.Second
+	sched := engine.NewEventDrivenScheduler(room.ID, cfg, chatMgr, taskMgr, registry, eventBus)
+	sched.Start(ctx)
+	defer sched.Stop()
+
+	// Agent message with no mention: nobody is woken.
+	eventBus.Publish(engine.Event{
+		Type:   engine.EventRoomMessage,
+		RoomID: room.ID,
+		Data:   &repository.Message{SenderID: ag1.ID, Content: "status update", Type: repository.MessageTypeText},
+	})
+	time.Sleep(300 * time.Millisecond)
+	assert.Equal(t, 0, prov2.CallCount(), "an unmentioned colleague must not be invoked by an agent message")
+
+	// Agent message with a mention: exactly that colleague is woken.
+	eventBus.Publish(engine.Event{
+		Type:   engine.EventRoomMessage,
+		RoomID: room.ID,
+		Data:   &repository.Message{SenderID: ag1.ID, Content: "@Bob please take the release notes", Type: repository.MessageTypeText},
+	})
+	require.Eventually(t, func() bool { return prov2.CallCount() > 0 },
+		3*time.Second, 20*time.Millisecond, "the mentioned colleague must be invoked")
 }

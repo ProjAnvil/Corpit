@@ -136,7 +136,6 @@ func TestSeedDefaultCorp_CreatesSchedulerConfig(t *testing.T) {
 	assert.Equal(t, 50, sc.MaxTurnsPerRoom)
 	assert.Equal(t, "120s", sc.AgentThinkTimeout)
 	assert.Equal(t, "30m", sc.IdleRoomTimeout)
-	assert.Equal(t, "round-robin", sc.DefaultStrategy)
 }
 
 func TestSeedDefaultCorp_CreatesProviderConfig(t *testing.T) {

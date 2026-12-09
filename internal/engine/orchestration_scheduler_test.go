@@ -511,33 +511,6 @@ func TestOrchGroupChat_StopClosesDone(t *testing.T) {
 	}
 }
 
-func TestOrchGroupChat_RoundRobinSelectsOne(t *testing.T) {
-	f := setupOrchTest(t, "gc-rr-reply")
-	ctx := t.Context()
-
-	coord := newLenientCoordinator(f.chatMgr, 1)
-	sched, err := engine.NewOrchestrationScheduler(engine.OrchestrationSchedulerDeps{
-		RoomID: f.roomID, Mode: engine.ModeGroupChat,
-		Config:  engine.ChatOrchestrationConfig{SelectionFunc: "round_robin"},
-		ChatMgr: f.chatMgr, Registry: f.registry, EventBus: f.eventBus,
-		Coordinator: coord, DecisionRepo: f.decisionRepo, MaxTurns: 10,
-	})
-	require.NoError(t, err)
-	sched.Start(ctx)
-	defer sched.Stop()
-
-	_, _ = f.chatMgr.SendMessage(ctx, f.roomID, "user", "trigger1", repository.MessageTypeText)
-	time.Sleep(300 * time.Millisecond)
-
-	// Round-robin selector should produce exactly 1 selection per trigger.
-	recs, err := f.decisionRepo.ListByRoom(ctx, f.roomID, 20)
-	require.NoError(t, err)
-	require.NotEmpty(t, recs)
-	for _, r := range recs {
-		assert.Equal(t, "round_robin", r.SelectedBy)
-	}
-}
-
 func TestOrchConcurrent_NoGoroutineLeak(t *testing.T) {
 	f := setupOrchTest(t, "leak reply")
 	ctx := t.Context()

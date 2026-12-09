@@ -159,11 +159,10 @@ func TestRoomScheduler_ContextAssembler_ByteEqual_Group(t *testing.T) {
 	assert.Contains(t, modern, "[Alice] Hello team")
 	assert.Contains(t, modern, "[Human (CEO/Observer)] Sounds good")
 	assert.Contains(t, modern, "[SYSTEM] Room phase changed to execution")
-	assert.Contains(t, modern, "respond with exactly: [PASS]")
 }
 
 // TestRoomScheduler_ContextAssembler_ByteEqual_DM covers the DM-room
-// branch: "[Direct Conversation]" label and the "Do NOT use [PASS]"
+// branch: "[Direct Conversation]" label.
 // footer. The DM path in RoomScheduler DOES emit the Purpose line
 // (unlike AutoChat.generateDirectReply), so the fixture creates a DM
 // room with a Purpose to exercise that combination.
@@ -226,12 +225,9 @@ func TestRoomScheduler_ContextAssembler_ByteEqual_DM(t *testing.T) {
 
 	// Sanity: the DM branch actually executed.
 	assert.Contains(t, modern, "[Direct Conversation]")
-	assert.Contains(t, modern, "This is a private 1-on-1 conversation")
-	assert.Contains(t, modern, "Do NOT use [PASS]")
 	// RoomScheduler's DM path DOES print Purpose (IncludeRoomPurpose=true).
 	assert.Contains(t, modern, "[Room Purpose: Private career guidance]")
 	// Never the group PASS instruction.
-	assert.NotContains(t, modern, "respond with exactly: [PASS]")
 }
 
 // TestRoomScheduler_ContextAssembler_ByteEqual_QuotedRoomName exercises

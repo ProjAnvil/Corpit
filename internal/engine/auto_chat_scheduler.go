@@ -1080,7 +1080,6 @@ func (s *AutoChatScheduler) generateReply(ctx context.Context, rt *agent.Runtime
 	for _, m := range contextMsgs {
 		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
 	}
-	sb.WriteString("\nRespond naturally to the conversation. Be concise.\n")
 
 	response, err := rt.Chat(ctx, sb.String())
 	if err != nil {
@@ -1090,8 +1089,6 @@ func (s *AutoChatScheduler) generateReply(ctx context.Context, rt *agent.Runtime
 }
 
 // generateDirectReply builds a DM-specific prompt and invokes the agent.
-// Unlike generateReply, it explicitly tells the agent this is a private
-// conversation and never to use [PASS].
 func (s *AutoChatScheduler) generateDirectReply(ctx context.Context, rt *agent.Runtime, msg *repository.Message) (string, error) {
 	rt.WithCurrentRoom(s.roomID)
 
@@ -1132,8 +1129,6 @@ func (s *AutoChatScheduler) generateDirectReply(ctx context.Context, rt *agent.R
 	for _, m := range contextMsgs {
 		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
 	}
-	sb.WriteString("\n---\n")
-	sb.WriteString("This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n")
 
 	response, err := rt.Chat(ctx, sb.String())
 	if err != nil {
@@ -1202,8 +1197,6 @@ func (s *AutoChatScheduler) generateDirectReplyStream(ctx context.Context, rt *a
 	for _, m := range contextMsgs {
 		sb.WriteString(fmt.Sprintf("[%s] %s: %s\n", m.CreatedAt.Format("15:04"), m.SenderID, m.Content))
 	}
-	sb.WriteString("\n---\n")
-	sb.WriteString("This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n")
 
 	onDelta := func(delta string, blockType string) {
 		s.eventBus.Publish(Event{

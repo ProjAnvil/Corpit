@@ -718,15 +718,6 @@ func (s *RoomScheduler) buildContextPrompt(ctx context.Context, agentID string) 
 		}
 	}
 
-	sb.WriteString("\n---\n")
-	if isDirect {
-		sb.WriteString("This is a private 1-on-1 conversation. Respond directly and helpfully to every message. Do NOT use [PASS].\n")
-	} else {
-		sb.WriteString("Respond to the conversation above as yourself. Keep your response focused and relevant.\n")
-		sb.WriteString("If you have nothing new or meaningful to add — for example, the topic has been fully discussed, ")
-		sb.WriteString("a consensus has been reached, or your expertise is not relevant — respond with exactly: [PASS]\n")
-		sb.WriteString("Do NOT repeat what others already said. Do NOT add filler like \"I agree\" unless you have a substantive point.")
-	}
 	return sb.String(), nil
 }
 

@@ -191,12 +191,10 @@ func (s *OrchestrationScheduler) initCentralLoopPolicy() error {
 
 // resolveGroupChatSelector picks the SpeakerSelector based on config.SelectionFunc.
 func (s *OrchestrationScheduler) resolveGroupChatSelector(d OrchestrationSchedulerDeps) SpeakerSelector {
-	switch d.Config.SelectionFunc {
-	case "round_robin":
-		return NewRoundRobinSelector()
-	default: // "" or "perception"
-		return NewPerceptionSelector(d.SocialGraph, d.TopicTracker, d.Registry)
-	}
+	// SelectionFunc has one value left: perception. Round-robin selection was
+	// removed at the product layer — a group room is free speech, and the
+	// decide stage is what gates who speaks.
+	return NewPerceptionSelector(d.SocialGraph, d.TopicTracker, d.Registry)
 }
 
 // WithCorpLogger sets a corp-level file logger for persistent scheduler logs.
@@ -650,11 +648,11 @@ func (s *OrchestrationScheduler) buildOrchestrationPrompt(ctx context.Context, a
 func (s *OrchestrationScheduler) modeSpecificInstruction() string {
 	switch s.mode {
 	case ModeSequential:
-		return "You are in a strict sequential turn chain (A→B→C). Speak directly to the topic. Do NOT use [PASS]."
+		return "You are in a strict sequential turn chain (A→B→C). Speak directly to the topic."
 	case ModeHandoff:
-		return "You are in handoff mode. The current speaker holds the floor. To pass the floor, end your reply with '@name'. If you have nothing to add, briefly defer with '@<next>' instead of [PASS]."
+		return "You are in handoff mode. The current speaker holds the floor. To pass the floor, end your reply with '@name'. If you have nothing to add, briefly defer with '@<next>'."
 	case ModeConcurrent:
-		return "This is a concurrent round. All members speak in parallel. Provide your independent perspective. Do NOT use [PASS]."
+		return "This is a concurrent round. All members speak in parallel. Provide your independent perspective."
 	case ModeGroupChat:
 		return "This is an orchestrated group chat. The orchestrator decides who speaks next."
 	}

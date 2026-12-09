@@ -372,7 +372,6 @@ func (e *Engine) seedCorp(ctx context.Context, tmpl *templates.CorpTemplate, cor
 			MaxTurnsPerRoom:   50,
 			AgentThinkTimeout: "120s",
 			IdleRoomTimeout:   "30m",
-			DefaultStrategy:   "round-robin",
 			StreamOutput:      true,
 		})
 	}

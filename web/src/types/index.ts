@@ -70,7 +70,7 @@ export interface RoleTemplate {
  * - `sequential` strict chained triggering in a preset order (A→B→C).
  * - `concurrent` concurrent fan-out: everyone speaks one round simultaneously, then results aggregate.
  * - `handoff`    @mention transfers the floor, held exclusively across rounds.
- * - `groupchat`  orchestrator-driven pluggable speaker-selection strategy (perception / round-robin / custom).
+ * - `groupchat`  orchestrator-driven perception selection (legacy: no longer offered at creation).
  *
  * Field names align with the Go-side `ChatOrchestrationMode` string values (DSN §4.3, §4.8.4).
  */
@@ -91,10 +91,6 @@ export interface OrchestrationConfig {
   agent_order?: string[]
   /** Sequential: how many rounds to loop before stopping (0 = one round only, K = K+1 rounds). */
   rounds?: number
-  /** GroupChat: selection strategy name. "perception" (default) | "round_robin". */
-  selection_func?: 'perception' | 'round_robin'
-  /** GroupChat: how many to select per round in round-robin mode (default 1). */
-  select_per_turn?: number
   /** Handoff: stop after this many consecutive rounds with no @ target (default 2). */
   handoff_idle_limit?: number
 }
@@ -112,7 +108,6 @@ export interface Room {
   purpose?: string
   task_id?: string
   room_type: 'group' | 'direct'
-  phase: string
   status: string
   created_by: string
   created_at: string
@@ -209,7 +204,7 @@ export interface TaskActivity {
 
 /**
  * Human review decision for a task: approve/reject act on `in_review`;
- * reopen (撤销验收) moves a `completed` task back to `in_review`.
+ * reopen (undo approval) moves a `completed` task back to `in_review`.
  */
 export type TaskReviewDecision = 'approve' | 'reject' | 'reopen'
 

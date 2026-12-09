@@ -188,50 +188,6 @@ func rcCreateCorp(t *testing.T, db *storage.DB) string {
 	return corp.ID
 }
 
-func TestRCRoomRepo_Phases(t *testing.T) {
-	db := setupTestDB(t)
-	repo := repository.NewRoomRepo(db.DB)
-	ctx := context.Background()
-	corpID := rcCreateCorp(t, db)
-
-	room := &repository.ChatRoom{CorpID: corpID, Name: "R"}
-	require.NoError(t, repo.CreateRoom(ctx, room))
-	assert.Equal(t, repository.RoomPhasePlanning, room.Phase, "CreateRoom defaults the phase to planning")
-	assert.Equal(t, repository.RoomTypeGroup, room.RoomType)
-	assert.False(t, room.IsDirect(), "a group room is not direct")
-
-	// Before any recorded phase entry, GetPhaseEnteredAt falls back to CreatedAt.
-	entered, err := repo.GetPhaseEnteredAt(ctx, room.ID)
-	require.NoError(t, err)
-	got, err := repo.GetRoom(ctx, room.ID)
-	require.NoError(t, err)
-	assert.WithinDuration(t, got.CreatedAt, entered, 2*time.Second)
-
-	// UpdatePhase persists and records the in-memory entry time.
-	before := time.Now().Add(-time.Minute)
-	require.NoError(t, repo.UpdatePhase(ctx, room.ID, repository.RoomPhaseExecution))
-	got, err = repo.GetRoom(ctx, room.ID)
-	require.NoError(t, err)
-	assert.Equal(t, repository.RoomPhaseExecution, got.Phase)
-
-	entered, err = repo.GetPhaseEnteredAt(ctx, room.ID)
-	require.NoError(t, err)
-	assert.True(t, entered.After(before), "phase entry must be recorded at update time, not CreatedAt")
-
-	// RecordPhaseEntry is also callable directly.
-	custom := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	repo.RecordPhaseEntry(room.ID, custom)
-	entered, err = repo.GetPhaseEnteredAt(ctx, room.ID)
-	require.NoError(t, err)
-	assert.Equal(t, custom, entered)
-
-	// UpdateRoomType flips IsDirect.
-	require.NoError(t, repo.UpdateRoomType(ctx, room.ID, repository.RoomTypeDirect))
-	got, err = repo.GetRoom(ctx, room.ID)
-	require.NoError(t, err)
-	assert.True(t, got.IsDirect())
-}
-
 func TestRCRoomRepo_ReadTracking(t *testing.T) {
 	db := setupTestDB(t)
 	roomRepo := repository.NewRoomRepo(db.DB)
@@ -322,9 +278,6 @@ func TestRCRoomRepo_ClosedDB(t *testing.T) {
 	_, err = repo.ListRoomsByAgent(ctx, "a")
 	require.Error(t, err)
 	_, err = repo.FindByName(ctx, "c", "n")
-	require.Error(t, err)
-	require.Error(t, repo.UpdatePhase(ctx, "r", repository.RoomPhaseReview))
-	_, err = repo.GetPhaseEnteredAt(ctx, "r")
 	require.Error(t, err)
 	require.Error(t, repo.UpdateRoomType(ctx, "r", repository.RoomTypeDirect))
 	require.Error(t, repo.UpdateOrchestration(ctx, "r", "m", "{}"))

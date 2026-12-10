@@ -16,7 +16,7 @@ import (
 // Rules:
 //  1. An explicit agentProvider (non-empty) always wins. For "langchain" the
 //     partner is read from the agent's config JSON ("partner" key); a missing
-//     partner logs a warning because NewLangChainProvider will reject the boot
+//     partner logs a warning because NewWoCAProvider will reject the boot
 //     downstream with a context-free "partner field required" error. This path
 //     is byte-for-byte equivalent to the inline logic bootAgent had before the
 //     extraction.
@@ -102,7 +102,7 @@ func resolveBackendForAgent(agentProvider, configJSON, corpBackend, corpPartner 
 }
 
 // defaultLangChainPartner keeps a langchain boot alive when no partner
-// resolves. An empty partner makes NewLangChainProvider reject the boot, and
+// resolves. An empty partner makes NewWoCAProvider reject the boot, and
 // DSN_45 repoints every stored Claude-era agent at langchain — so falling
 // back to anthropic is what lets those agents (and any corp config predating
 // the partner column) start at all.

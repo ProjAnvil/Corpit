@@ -133,7 +133,7 @@ func TestBootAgent_CredentialResolutionError_IsLoggedAndFailsFast(t *testing.T) 
 // TestBootAgent_LangchainEmptyPartner_LogsWarning covers today's real-world
 // footgun: an agent created by an older binary lacks the "partner" key in its
 // config JSON. bootAgent must emit a dedicated warning so the downstream
-// "partner field required" error from NewLangChainProvider is diagnosable.
+// "partner field required" error from NewWoCAProvider is diagnosable.
 //
 // We pass a config that selects no partner config row, so resolver returns
 // ("", "", nil) — the legitimate-empty path — and boot proceeds until

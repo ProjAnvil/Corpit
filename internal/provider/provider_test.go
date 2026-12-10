@@ -31,8 +31,9 @@ func TestRegistry_CreateLangChain(t *testing.T) {
 		Partner:      provider.PartnerAnthropic,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "langchain", p.Name())
+	assert.Equal(t, "woca", p.Name())
 	assert.True(t, p.SupportsTools())
+	require.NoError(t, p.Close())
 }
 
 func TestRegistry_UnknownProvider(t *testing.T) {

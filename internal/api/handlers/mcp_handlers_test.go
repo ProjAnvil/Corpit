@@ -38,9 +38,8 @@ func mcpReq(t *testing.T, env *testEnv, method, path, body string) (*http.Respon
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	// Generous timeout: creating a service reboots every affected agent, and
-	// a seeded langchain agent now runs the real partners/mcp adapter — a
-	// stdio server that is not installed costs up to mcpConnectTimeout
-	// before the boot degrades gracefully.
+	// a seeded agent connects the configured MCP servers. A stdio server
+	// that is not installed can delay the boot before it degrades gracefully.
 	resp, err := env.app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
 	require.NoError(t, err)
 	raw, _ := io.ReadAll(resp.Body)

@@ -11,15 +11,12 @@ type AgentBackend string
 
 // Supported agent backends.
 const (
-	// BackendLangChain runs agents through the in-process langchain-golang
-	// engine (registry provider "langchain") against a configurable partner
-	// (anthropic / openai / ollama).
-	//
-	// It is the only backend: the Claude Agent SDK subprocess engine was
-	// removed (DSN_45) so Corpit runs exclusively on projanvil's own
-	// langchain-golang stack. The AgentBackend indirection is kept because it
-	// is a persisted, user-facing setting — a second backend can be added
-	// without another migration.
+	// BackendLangChain is the persisted, user-facing backend ID. It now maps
+	// to registry provider "langchain", whose implementation is the in-process
+	// woca engine v0.2.4 (the agent loop, tools, interrupts and streaming).
+	// The ID is deliberately unchanged: stored AI settings and agent records
+	// keep resolving credentials without a migration. Partners still select
+	// the upstream chat model (anthropic / openai / ollama / gemini).
 	BackendLangChain AgentBackend = "langchain"
 )
 
@@ -42,7 +39,7 @@ func ListBackends() []BackendInfo {
 		{
 			ID:          BackendLangChain,
 			DisplayName: "LangChain",
-			Description: "Runs agents through the in-process langchain-golang engine against a configurable partner API.",
+			Description: "Runs agents through the in-process woca engine v0.2.4 against a configurable partner API.",
 			RequiresCLI: false,
 			Partners:    []string{PartnerAnthropic, PartnerOpenAI, PartnerOllama, PartnerGemini},
 		},

@@ -16,7 +16,7 @@ import (
 // backends) must yield ok=false so schedulers fall back to their own gating.
 
 // replyDeciderFakeProvider implements provider.AIProvider AND
-// provider.ReplyDecider, standing in for LangChainProvider.
+// provider.ReplyDecider, standing in for WoCAProvider.
 type replyDeciderFakeProvider struct {
 	dec *provider.ReplyDecision
 	err error

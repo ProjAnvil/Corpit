@@ -21,7 +21,7 @@ import (
 //     the SDK shelled out to a locally installed CLI.
 //
 //  2. Agents repointed to langchain by the migration have no "partner" in
-//     their config JSON, and an empty partner makes NewLangChainProvider
+//     their config JSON, and an empty partner makes NewWoCAProvider
 //     reject the boot. Defaulting to anthropic matches what those agents were
 //     actually talking to before.
 func (e *Engine) healClaudeEraConfigs(ctx context.Context) {

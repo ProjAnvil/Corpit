@@ -411,7 +411,8 @@ result-ignore、output-fabrication（谎称已产出）、unnecessary-tool-use�
 落盘文件。全 case 必须 PASS —— 任何 FAIL 都是评估器 bug 而非模型
 差距（这是唯一失败即 fail 的 eval 测试）。已用它抓出并修复过三个
 观测层 bug：审计 UTC 时间过滤、agent 身份误判（SystemPrompt 子串扫
-描撞上同事名单 → 锚定 `- **Name**: `）、陈旧规则跨 case 劫持。
+描撞上同事名单 → 锚定身份层的 `- **<label>**: <name>` 行，兼容
+中英文标签）、陈旧规则跨 case 劫持。
 
 **已知能力边界**（真 LLM 模式的预期发现，非 bug）：
 - ~~`workfolder/文件产出` W1/K2 的 ArtifactExists 预期 FAIL~~ —— 该工具面

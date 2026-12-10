@@ -362,8 +362,11 @@ func checkToolArguments(tool string, args map[string]any) error {
 			return fmt.Errorf("absolute blacklist: %s", reason)
 		}
 	case "corpit_run_python_script":
-		if name, _ := args["script"].(string); strings.TrimSpace(name) == "" {
-			return fmt.Errorf("script is required")
+		// The MCP tool schema and handler both use "script_name". Reading any
+		// other key here would deny every legitimate script call after the
+		// capability check has already passed.
+		if name, _ := args["script_name"].(string); strings.TrimSpace(name) == "" {
+			return fmt.Errorf("script_name is required")
 		}
 	}
 	return nil

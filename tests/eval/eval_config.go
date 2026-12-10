@@ -385,9 +385,8 @@ var langchainPartners = map[string]bool{
 }
 
 // validateLangChainPartner returns an error when the provider is langchain but
-// no valid partner backend is configured.  This mirrors the footgun warning in
-// engine.bootAgent (engine.go:712-721) and the hard error in
-// NewLangChainProvider (langchain.go:173-176).
+// no valid partner backend is configured. This mirrors the footgun warning in
+// engine.bootAgent and the hard error in NewWoCAProvider.
 func validateLangChainPartner(prov, partner string) error {
 	if prov != "langchain" {
 		return nil

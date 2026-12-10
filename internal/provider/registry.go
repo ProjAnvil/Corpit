@@ -25,11 +25,12 @@ func NewRegistry(configRepo *repository.ProviderConfigRepo) *Registry {
 		factories:  make(map[string]ProviderFactory),
 		configRepo: configRepo,
 	}
-	// DSN_45: "claude" (Agent SDK subprocess) and "claude-api" (direct
-	// Anthropic HTTP) are gone. DSN_46: the direct openai/gemini/ollama
-	// providers are gone too. All models are reached through the langchain
-	// provider with partner=<anthropic|openai|gemini|ollama> instead.
-	r.Register("langchain", NewLangChainProvider)
+	// The "langchain" key is the persisted provider name: agent records,
+	// provider_configs rows and the corp-level backend setting all use it.
+	// The implementation behind it is the woca engine runtime. Keeping the
+	// key means credentials, stored records and UI settings need no
+	// migration to move onto the new runtime.
+	r.Register("langchain", NewWoCAProvider)
 	return r
 }
 

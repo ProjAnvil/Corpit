@@ -11,7 +11,7 @@ import (
 )
 
 // Steps (the assignee's plan) and the review chain: an agent's completion
-// claim lands the task in 待验证 (in_review); the assignee's superior in the
+// claim lands the task in the pending-verification state (in_review); the assignee's superior in the
 // chain of command (ReportsTo; the human above the CEO) approves or rejects.
 
 // setReportsTo points an agent at its superior in the chain of command.

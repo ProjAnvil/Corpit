@@ -131,17 +131,21 @@ func (s *ScriptSource) AddAgent(name string) {
 }
 
 // resolveAgent returns the known agent name stated in the system prompt's
-// Identity layer, or "".  Anchored on the PromptBuilder's exact "- **Name**:
-// <name>" marker (prompt.go buildIdentityLayer) — a plain substring scan
-// would misidentify agents whose colleague/relationship layers mention other
-// agents' names (map iteration order made this flaky).
+// Identity layer, or "".  The identity layer is localized (zh: "- **姓名**:
+// <name>", en: "- **Name**: <name>"), so anchor on the bullet shape instead
+// of one hard-coded label.  A colleague line uses "- **<name>** — ..." and
+// never ends in "**: <name>", so it cannot be mistaken for the agent's own
+// identity row (map iteration order made a plain substring scan flaky).
 func (s *ScriptSource) resolveAgent(systemPrompt string) string {
-	const identityAnchor = "- **Name**: "
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for name := range s.agents {
-		if name != "" && strings.Contains(systemPrompt, identityAnchor+name) {
-			return name
+	for _, line := range strings.Split(systemPrompt, "\n") {
+		line = strings.TrimSpace(line)
+		for name := range s.agents {
+			if name != "" && strings.HasPrefix(line, "- **") &&
+				strings.HasSuffix(line, "**: "+name) {
+				return name
+			}
 		}
 	}
 	return ""

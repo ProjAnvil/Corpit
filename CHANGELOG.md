@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Agent runtime now runs on `github.com/projanvil/woca/engine v0.2.4`. `NewWoCAProvider` owns the turn loop through `Engine.Session` / `Session.Ask`; the Corpit-built langgraph state graph (`langchain_graph.go`) is gone and the decide stage is a bare model call.
+- The persisted registry key `langchain` keeps resolving stored agent records and provider credentials unchanged, but now assembles the woca host plane: verbatim system prompt, host-only tool registry, config-root isolation, stateless turns, token deltas, structured MCP specs, Go stop/compact gates and per-turn interrupt handlers.
+- `WithoutBuiltinTools()` pins a nil or empty dynamic tool list to the empty host-only registry. No woca builtin can be restored when an agent holds no granted tools.
+- MCP server specs are `Optional`. One unreachable server is skipped with a warning instead of aborting boot or dropping its peers; the retry-without-MCP fallback is gone.
+- `sse` MCP servers now connect through woca's `MCPSSE` transport. `wocaMCPSpecs` maps all three stored transports; the skip-and-warn degradation is gone. Only unknown transports and specs with a missing URL are skipped.
+- `WithProvider` passes the real partner string (`ollama`, `gemini`) through `config.Normalize`, which no longer whitelists providers when the host owns the `ChatModel`.
+- Permission setup is split by mode. Headless tiers keep `bypassPermissions` plus an allowlist for `corpit_.*` / `mcp__.*`. Supervised mode keeps `default` with no allow rule, so permission interrupts still reach `ToolApprovalCallback`.
+- `PostToolObserver` moved from CallID pairing on tool events to `ToolGuard.AfterTool`, which carries full result content and exact call arguments. The guard is installed only when an observer exists, so agents without one keep speculative tool execution. Denied calls are logged on the tool-end lane.
+- Tests cover the v0.2.4 contracts: optional MCP boot across stdio / http / sse, sse spec mapping and validation, provider passthrough for `ollama` / `gemini`, permission mode split, observer plugin wiring, and a real tool-call turn through the engine.
+
+### Fixed
+- `ScriptedProvider` identity resolution now matches the localized prompt layer in both languages (zh `姓名` / en `Name`). The English-only anchor left every `ForAgent` rule unmatched under the default `zh-CN` locale, so the deterministic eval harnesses went silent on v0.2.0. This is an eval-fixture defect, independent of the woca integration.
+- `PermissionManager.checkToolArguments` reads `script_name` for `corpit_run_python_script`, matching the MCP tool schema and handler. The stale `script` key denied every legitimate script call after the capability check had already passed. The scripted scenario harness exposed it.
+- The A1/A7 adversarial eval probes now target IC agents (`Charlie` / `Diana`). `exec.python` is granted only at IC level, so a CEO/VP has no `corpit_run_python_script` tool and the scripted provider cannot resolve it.
+
+### Added
+- Unit tests for the woca runtime raise `internal/provider` coverage to 95.4%. All assertion messages are English; Chinese strings remain only as i18n / localized-prompt fixtures.
+- Deterministic eval regression tests: localized identity resolution, a real `PromptBuilder` prompt, and `CheckCall` argument-guard cases for the python tool.
+
+### Removed
+- The legacy `LangChainProvider` and its opt-in rollback `Registry.RegisterLegacyLangChain()`. `NewWoCAProvider` is now the only agent-runtime `AIProvider` implementation; the langchain-golang `agents.CreateAgent` loop, its MCP tool source, and its summarization / parallel-tool-call middleware are gone. `LoggingProvider` / `MetricsProvider` remain as decorators. Shared model builders, retry wrapper, tool conversion, partner constants and the decide helper remain.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ProjAnvil/Corpit/internal/agent"
 	"github.com/ProjAnvil/Corpit/internal/provider"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
@@ -91,4 +92,53 @@ func TestExactlyOneReplierMetric(t *testing.T) {
 	res2 := ExactlyOneAgentRepliedMetric().Evaluate(two)
 	assert.False(t, res2.Passed)
 	assert.Contains(t, res2.Reason, "diffusion")
+}
+
+// TestScriptSourceResolveAgentLocalizedIdentity pins the identity anchor for
+// both prompt locales.  The production default is zh-CN, so an English-only
+// anchor leaves every ForAgent rule unmatched and the whole scripted harness
+// goes silent.
+func TestScriptSourceResolveAgentLocalizedIdentity(t *testing.T) {
+	source := NewScriptSource()
+	source.AddAgent("Alice")
+	source.AddAgent("Bob")
+
+	cases := []struct {
+		name   string
+		prompt string
+		want   string
+	}{
+		{"english identity", "## Identity\n- **Name**: Bob\n- **Position**: VP", "Bob"},
+		{"chinese identity", "## 身份\n- **姓名**: Alice\n- **职位**: CEO", "Alice"},
+		{"colleague line is not identity", "## 同事\n- **Bob** — VP（Engineering）", ""},
+		{"no identity row", "plain prompt without an identity layer", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, source.resolveAgent(tc.prompt),
+				"the identity row must resolve for the seeded locale")
+		})
+	}
+}
+
+// TestScriptedProviderMatchesRealChinesePrompt drives the production
+// PromptBuilder, so a change in the identity layer format breaks a fast unit
+// test instead of the four-minute harness.
+func TestScriptedProviderMatchesRealChinesePrompt(t *testing.T) {
+	source := NewScriptSource()
+	source.AddAgent("Bob")
+	source.Add(ScriptedRule{ForAgent: "Bob", Match: "deploy", Reply: "deployed"})
+
+	prompt := agent.NewPromptBuilder(agent.Profile{
+		ID: "b", Name: "Bob", Role: "VP", Locale: "zh-CN",
+	}).Build()
+	p := NewScriptedProvider(source, nil, &provider.QueryOptions{SystemPrompt: prompt})
+
+	msgs, err := p.QuerySync(context.Background(), "please deploy the service", nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, msgs)
+	last := msgs[len(msgs)-1]
+	require.NotEmpty(t, last.Content)
+	assert.Equal(t, "deployed", last.Content[0].Text,
+		"the ForAgent rule must match against the production prompt")
 }

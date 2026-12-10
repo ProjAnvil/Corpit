@@ -403,8 +403,9 @@ func (r *Runtime) GetProvider() provider.AIProvider {
 	return r.provider
 }
 
-// DecideReply runs the backend's explicit decide stage (the LangChain fixed
-// decide→answer graph — see provider/langchain_graph.go).
+// DecideReply runs the backend's explicit decide stage (one decision-only
+// model call — see provider/decide_helpers.go). The answer stage runs on the
+// woca engine's own loop.
 //
 // Since DSN_46 langchain is the only agent engine: every production provider
 // implements provider.ReplyDecider, so ok=false is a purely defensive branch

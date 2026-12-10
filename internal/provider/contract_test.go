@@ -30,10 +30,9 @@ type contractProvider interface {
 
 // --- LangChain conformance adapter ----------------------------------------
 
-// langchainContractProvider drives withLangChainRetry directly. We can't easily
-// build a full LangChainProvider with an injectable agent.Invoke, so we wrap
-// the generic retry function — the contract under test is the OnRetry /
-// exhaustion / non-retryable behavior, not the agent dispatch.
+// langchainContractProvider drives withLangChainRetry directly. The contract
+// under test is the OnRetry / exhaustion / non-retryable behavior, not the
+// agent dispatch.
 type langchainContractProvider struct {
 	t               *testing.T
 	retryableErr    error

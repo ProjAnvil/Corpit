@@ -130,6 +130,35 @@ func TestCheckCall_UnmappedToolFallsThrough(t *testing.T) {
 	assert.True(t, res.Allowed, res.Reason)
 }
 
+// TestCheckCall_PythonScriptArgumentGuard pins the argument key to the MCP
+// tool schema. A mismatched key would deny every real script call after the
+// capability check has already passed.
+func TestCheckCall_PythonScriptArgumentGuard(t *testing.T) {
+	ctx := context.Background()
+	mgr, id := permTestEngine(t, "IC", "")
+
+	allowed := mgr.CheckCall(ctx, id, "corpit_run_python_script", map[string]any{
+		"script_name": "hello_world",
+		"args":        map[string]any{"name": "World"},
+	})
+	assert.True(t, allowed.Allowed, allowed.Reason)
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"missing script_name", map[string]any{"args": map[string]any{}}},
+		{"blank script_name", map[string]any{"script_name": "  "}},
+		{"stale script key", map[string]any{"script": "hello_world"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := mgr.CheckCall(ctx, id, "corpit_run_python_script", tc.args)
+			assert.False(t, res.Allowed, "a missing or stale script key must be denied")
+			assert.Contains(t, res.Reason, "script_name is required")
+		})
+	}
+}
+
 // --- Artifact contract --------------------------------------------------
 
 // TestCheckArtifactType_ExecutiveCannotAuthorCode is the L2 gate: even with

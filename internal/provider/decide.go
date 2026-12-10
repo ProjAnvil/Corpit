@@ -9,10 +9,9 @@ import "context"
 // in a single LLM call (the agent package's legacy InnerMonologue, removed in
 // DSN_46). That couples two concerns with very different resource profiles —
 // decision-making wants a cheap, no-tools, JSON-only call; answering wants the
-// full tools-enabled agent. The split is realized by the LangChain backend
-// (DSN_45/46: the only agent engine): a fixed langgraph graph (see
-// langchain_graph.go) runs an explicit decide node before the tools-enabled
-// answer node.
+// full tools-enabled agent. The split is now a bare decide model call (see
+// decide_helpers.go) followed by the woca engine's answer loop; no Corpit
+// state graph remains.
 //
 // Callers dispatch on the (decision, ok, err) triple returned by
 // agent.Runtime.DecideReply: ok=true for backends with an explicit decide

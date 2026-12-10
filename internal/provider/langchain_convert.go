@@ -70,11 +70,10 @@ func convertTools(tds []ToolDefinition) ([]coretools.Tool, error) {
 	return out, nil
 }
 
-// toLangChainMessages converts the Corpit prompt into the langchain messages
-// list expected by agents.CreateAgent. Corpit's API passes a flat user prompt
-// string (history is managed by the engine layer above the provider), so this
-// produces a single Human message. The SystemPrompt is supplied separately via
-// WithAgentSystemPrompt, not as a message, per the langchain agent contract.
+// toLangChainMessages converts the Corpit prompt into a langchain messages
+// list. Corpit's API passes a flat user prompt string (history is managed by
+// the engine layer above the provider), so this produces a single Human
+// message.
 func toLangChainMessages(prompt string) []messages.Message {
 	return []messages.Message{messages.Human(prompt)}
 }

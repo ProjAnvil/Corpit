@@ -399,6 +399,11 @@ func TestCmStopServer_KillsStubbornChild(t *testing.T) {
 	}
 	cmTempHome(t)
 	cmSetStartAddr(t, ":"+cmFreePort(t))
+	// Keep the SIGKILL fallback fast in this test. Production uses the
+	// full grace period so in-flight task attempts can be recorded.
+	oldGrace := shutdownGracePeriod
+	shutdownGracePeriod = 500 * time.Millisecond
+	t.Cleanup(func() { shutdownGracePeriod = oldGrace })
 
 	// sh sets SIGTERM to SIG_IGN and execs sleep — SIG_IGN survives exec, so
 	// the child ignores the graceful SIGTERM and must be SIGKILLed. Started as

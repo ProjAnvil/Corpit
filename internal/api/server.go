@@ -69,6 +69,9 @@ func (s *Server) setupMiddleware() {
 }
 
 func (s *Server) setupRoutes() {
+	// Register probes before setupStaticFiles adds the SPA catch-all route.
+	s.setupHealthRoutes()
+
 	h := handlers.New(s.engine)
 
 	api := s.app.Group("/api/v1")

@@ -257,12 +257,25 @@ var startCmd = &cobra.Command{
 		}
 		defer removePIDFile()
 
+		// Units join the lifecycle as their resources start. Shutdown walks
+		// the same list in reverse, so the HTTP server drains before the
+		// engine and the databases close.
+		lc := NewLifecycle()
+		shutdown := func() {
+			if err := lc.Shutdown(context.Background()); err != nil {
+				slog.Error("lifecycle shutdown error", "error", err)
+			}
+		}
+		defer shutdown()
+
 		// Open global DB
 		globalDB, err := storage.Open(cfg.Storage.DBPath)
 		if err != nil {
 			return fmt.Errorf("open global database: %w", err)
 		}
-		defer globalDB.Close()
+		lc.Add(stopUnit{name: "global database", stop: func(context.Context) error {
+			return globalDB.Close()
+		}})
 
 		if err := storage.MigrateGlobal(globalDB.DB); err != nil {
 			return fmt.Errorf("migrate global db: %w", err)
@@ -282,7 +295,9 @@ var startCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("open corp database: %w", err)
 		}
-		defer corpDB.Close()
+		lc.Add(stopUnit{name: "corp database", stop: func(context.Context) error {
+			return corpDB.Close()
+		}})
 
 		if err := storage.MigrateCorp(corpDB.DB); err != nil {
 			return fmt.Errorf("migrate corp db: %w", err)
@@ -297,12 +312,19 @@ var startCmd = &cobra.Command{
 		if err := eng.Start(ctx); err != nil {
 			return fmt.Errorf("start engine: %w", err)
 		}
-		defer eng.Stop()
+		lc.Add(stopUnit{name: "corp engine", stop: func(context.Context) error {
+			return eng.Stop()
+		}})
 
 		srv := api.NewServer(eng, startAddr, mcpSrv)
 
 		// Initialize MCP logging under corp log dir
 		srv.MCPServer().InitLogging(eng.CorpName())
+
+		// Server.Stop drains Fiber and also closes the MCP server.
+		lc.Add(stopUnit{name: "HTTP and MCP server", stop: func(context.Context) error {
+			return srv.Stop()
+		}})
 
 		// Graceful shutdown on SIGINT / SIGTERM
 		quit := make(chan os.Signal, 1)
@@ -310,9 +332,7 @@ var startCmd = &cobra.Command{
 		go func() {
 			sig := <-quit
 			slog.Info("received signal, shutting down gracefully…", "signal", sig)
-			if err := srv.Stop(); err != nil {
-				slog.Error("server stop error", "error", err)
-			}
+			shutdown()
 			// Second signal forces immediate exit
 			go func() {
 				<-quit
@@ -526,7 +546,14 @@ var restartCmd = &cobra.Command{
 	},
 }
 
-// stopServer sends SIGTERM to the running daemon and waits for it to exit.
+// shutdownGracePeriod bounds the wait for a clean SIGTERM exit. In-flight
+// task attempts need time to record their interruption before SIGKILL.
+var shutdownGracePeriod = 30 * time.Second
+
+// stopServer sends SIGTERM and confirms the daemon released its HTTP
+// surface and exited. It prints the same "... ok" interaction as the boot
+// checks. The parent cannot observe the child's component teardown, so it
+// uses the liveness endpoint and process exit as the observable signals.
 func stopServer() error {
 	pid, err := findServerPID()
 	if err != nil {
@@ -546,25 +573,45 @@ func stopServer() error {
 		return nil
 	}
 
+	logPath := filepath.Join(config.HomeDir(), "serve.log")
 	fmt.Printf("Stopping server (PID %d)…\n", pid)
+
+	fmt.Printf("Stopping %-24s ... ", "signal")
 	if err := proc.Signal(syscall.SIGTERM); err != nil {
 		removePIDFile()
+		fmt.Println("FAIL")
+		fmt.Printf("  reason: %v\n", err)
 		fmt.Printf("Failed to signal process %d: %v\n", pid, err)
 		return nil
 	}
+	fmt.Println("ok")
+
+	fmt.Printf("Stopping %-24s ... ", "HTTP server")
+	if err := waitForServerStopped(startAddr, shutdownGracePeriod); err != nil {
+		fmt.Println("FAIL")
+		fmt.Printf("  reason: %v\n", err)
+		fmt.Printf("  fix:    inspect %s\n", logPath)
+	} else {
+		fmt.Println("ok")
+	}
 
 	// Poll for exit — proc.Wait() only works for child processes
-	if waitForExit(proc, 10*time.Second) {
+	fmt.Printf("Stopping %-24s ... ", "process")
+	if !waitForExit(proc, shutdownGracePeriod) {
+		fmt.Println("FAIL")
+		fmt.Printf("  reason: process %d did not exit within %s\n", pid, shutdownGracePeriod)
+		fmt.Printf("  fix:    inspect %s before forcing a kill\n", logPath)
+		fmt.Println("Process did not exit in time, sending SIGKILL…")
+		_ = proc.Signal(syscall.SIGKILL)
+		waitForExit(proc, 3*time.Second)
 		removePIDFile()
-		fmt.Printf("✅ Server (PID %d) stopped.\n", pid)
+		fmt.Printf("✅ Server (PID %d) killed.\n", pid)
 		return nil
 	}
 
-	fmt.Println("Process did not exit in 10s, sending SIGKILL…")
-	_ = proc.Signal(syscall.SIGKILL)
-	waitForExit(proc, 3*time.Second)
 	removePIDFile()
-	fmt.Printf("✅ Server (PID %d) killed.\n", pid)
+	fmt.Println("ok")
+	fmt.Printf("✅ Server (PID %d) stopped.\n", pid)
 	return nil
 }
 
@@ -649,6 +696,15 @@ func daemonize() error {
 		return fmt.Errorf("ensure home dir: %w", err)
 	}
 
+	// Probe dependencies in the parent process before forking. daemonize
+	// redirects the child's stdout/stderr into serve.log, so any failure
+	// after the fork would be invisible on the terminal that ran 'start'.
+	checks, cleanup := newBootLifecycle(startAddr)
+	defer cleanup()
+	if err := checks.RunChecks(context.Background()); err != nil {
+		return err
+	}
+
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
@@ -689,6 +745,17 @@ func daemonize() error {
 	if strings.HasPrefix(displayAddr, ":") {
 		displayAddr = "127.0.0.1" + displayAddr
 	}
+
+	// The fork returns immediately, but engine boot takes several seconds.
+	// Confirm the liveness endpoint answers before the parent reports ready.
+	fmt.Printf("Checking %-24s ... ", "server ready")
+	if err := waitForServerReady(startAddr, 30*time.Second); err != nil {
+		fmt.Println("FAIL")
+		fmt.Printf("  reason: %v\n", err)
+		fmt.Printf("  fix:    inspect %s\n", logPath)
+		return fmt.Errorf("lifecycle check %q failed: %w", "server ready", err)
+	}
+	fmt.Println("ok")
 
 	fmt.Printf("🚀 Corpit server starting in background…\n")
 	fmt.Printf("🌐 Open http://%s in your browser\n", displayAddr)

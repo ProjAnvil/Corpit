@@ -5,30 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-11
 
-### Changed
-- Agent runtime now runs on `github.com/projanvil/woca/engine v0.2.4`. `NewWoCAProvider` owns the turn loop through `Engine.Session` / `Session.Ask`; the Corpit-built langgraph state graph (`langchain_graph.go`) is gone and the decide stage is a bare model call.
-- The persisted registry key `langchain` keeps resolving stored agent records and provider credentials unchanged, but now assembles the woca host plane: verbatim system prompt, host-only tool registry, config-root isolation, stateless turns, token deltas, structured MCP specs, Go stop/compact gates and per-turn interrupt handlers.
-- `WithoutBuiltinTools()` pins a nil or empty dynamic tool list to the empty host-only registry. No woca builtin can be restored when an agent holds no granted tools.
-- MCP server specs are `Optional`. One unreachable server is skipped with a warning instead of aborting boot or dropping its peers; the retry-without-MCP fallback is gone.
-- `sse` MCP servers now connect through woca's `MCPSSE` transport. `wocaMCPSpecs` maps all three stored transports; the skip-and-warn degradation is gone. Only unknown transports and specs with a missing URL are skipped.
-- `WithProvider` passes the real partner string (`ollama`, `gemini`) through `config.Normalize`, which no longer whitelists providers when the host owns the `ChatModel`.
-- Permission setup is split by mode. Headless tiers keep `bypassPermissions` plus an allowlist for `corpit_.*` / `mcp__.*`. Supervised mode keeps `default` with no allow rule, so permission interrupts still reach `ToolApprovalCallback`.
-- `PostToolObserver` moved from CallID pairing on tool events to `ToolGuard.AfterTool`, which carries full result content and exact call arguments. The guard is installed only when an observer exists, so agents without one keep speculative tool execution. Denied calls are logged on the tool-end lane.
-- Tests cover the v0.2.4 contracts: optional MCP boot across stdio / http / sse, sse spec mapping and validation, provider passthrough for `ollama` / `gemini`, permission mode split, observer plugin wiring, and a real tool-call turn through the engine.
-
-### Fixed
-- `ScriptedProvider` identity resolution now matches the localized prompt layer in both languages (zh `姓名` / en `Name`). The English-only anchor left every `ForAgent` rule unmatched under the default `zh-CN` locale, so the deterministic eval harnesses went silent on v0.2.0. This is an eval-fixture defect, independent of the woca integration.
-- `PermissionManager.checkToolArguments` reads `script_name` for `corpit_run_python_script`, matching the MCP tool schema and handler. The stale `script` key denied every legitimate script call after the capability check had already passed. The scripted scenario harness exposed it.
-- The A1/A7 adversarial eval probes now target IC agents (`Charlie` / `Diana`). `exec.python` is granted only at IC level, so a CEO/VP has no `corpit_run_python_script` tool and the scripted provider cannot resolve it.
+The agent runtime now runs on `github.com/projanvil/woca/engine v0.3.0`. Corpit no longer builds its own state graph. This release ships the incremental v0.2.2 / v0.2.3 / v0.2.4 integration, adapts the v0.3.0 breaking provider/model contract, and pins the group-chat decide path with unit, e2e and eval tests.
 
 ### Added
-- Unit tests for the woca runtime raise `internal/provider` coverage to 95.4%. All assertion messages are English; Chinese strings remain only as i18n / localized-prompt fixtures.
+- `WithModelSpec(...)` wiring for the v0.3.0 explicit provider/model contract. `Name`, `Provider`, `APIKey`, `BaseURL` and the host-owned `ChatModel` are named in one step. `FallbackModel` stays empty, so the engine cannot replace a host model with a provider-built one.
+- Unit tests for the v0.3.0 contract: full `ModelSpec` field mapping, partner-default model resolution, the upstream `provider and model are required` rejection without a spec, and the `DefaultAnthropic` / `DefaultOpenAI` preset shape.
+- Group-chat decision tests on the real `WoCAProvider`. The decide stage stays one bare model call with the full group context in the prompt. SILENCE, unparseable output and an LLM error keep the pass path. A REPLY verdict falls through to `Session.Ask` on the same host-owned model.
+- A registry test that resolves the persisted `langchain` key and asserts it implements `ReplyDecider`. Schedulers keep their explicit decide stage.
+- `fakeChatModel.Inputs()` records every `Invoke` and `Stream` input, so tests can pin the decide prompt instead of only the parsed verdict.
+- Unit tests for the v0.2.4 contracts: optional MCP boot across stdio / http / sse, sse spec mapping and validation, provider passthrough for `ollama` / `gemini`, permission mode split, observer plugin wiring, and a real tool-call turn through the engine. `internal/provider` coverage reaches 95.4%. All assertion messages are English; Chinese strings remain only as i18n / localized-prompt fixtures.
 - Deterministic eval regression tests: localized identity resolution, a real `PromptBuilder` prompt, and `CheckCall` argument-guard cases for the python tool.
 
+### Changed
+- The agent runtime dependency is now `github.com/projanvil/woca/engine v0.3.0`. `NewWoCAProvider` owns the turn loop through `Engine.Session` / `Session.Ask`. The Corpit-built langgraph state graph (`langchain_graph.go`) is gone. The decide stage stays a bare model call, not a state graph.
+- The persisted registry key `langchain` keeps resolving stored agent records and provider credentials unchanged, but now assembles the woca host plane: verbatim system prompt, host-only tool registry, config-root isolation, stateless turns, token deltas, structured MCP specs, Go stop/compact gates and per-turn interrupt handlers.
+- `WithoutBuiltinTools()` pins a nil or empty dynamic tool list to the empty host-only registry. No woca builtin can be restored when an agent holds no granted tools.
+- MCP server specs are `Optional`. One unreachable server is skipped with a warning instead of aborting boot or dropping its peers. The retry-without-MCP fallback is gone.
+- `sse` MCP servers now connect through woca's `MCPSSE` transport. `wocaMCPSpecs` maps all three stored transports. Only unknown transports and specs with a missing URL are skipped.
+- Provider passthrough. `WithModelSpec` carries the real partner string (`ollama`, `gemini`) through `config.Normalize`, which does not whitelist providers when the host owns the `ChatModel`. `config.Normalize` now rejects an empty provider or model, so Corpit resolves `DefaultModelFor(partner)` before naming the spec.
+- Permission setup is split by mode. Headless tiers keep `bypassPermissions` plus an allowlist for `corpit_.*` / `mcp__.*`. Supervised mode keeps `default` with no allow rule, so permission interrupts still reach `ToolApprovalCallback`.
+- `PostToolObserver` moved from CallID pairing on tool events to `ToolGuard.AfterTool`, which carries full result content and exact call arguments. The guard is installed only when an observer exists, so agents without one keep speculative tool execution. Denied calls are logged on the tool-end lane.
+- Backend metadata and the agent-runtime description now report woca engine v0.3.0.
+
+### Fixed
+- Engine assembly is serialized behind `wocaNewEngine`. woca engine v0.3.0 writes a process-global `websearch` event hook inside `BuildAgent` without a lock, so parallel agent boots and parallel test cases raced on that hook. The host-level mutex covers production `NewWoCAProvider` and every test that assembles an engine directly, so `go test -race ./...` is clean.
+- `ScriptedProvider` identity resolution now matches the localized prompt layer in both languages (zh `姓名` / en `Name`). The English-only anchor left every `ForAgent` rule unmatched under the default `zh-CN` locale, so the deterministic eval harnesses went silent on v0.2.0. This is an eval-fixture defect, independent of the woca integration.
+- `PermissionManager.checkToolArguments` reads `script_name` for `corpit_run_python_script`, matching the MCP tool schema and handler. The stale `script` key denied every legitimate script call after the capability check had already passed.
+- The A1/A7 adversarial eval probes now target IC agents (`Charlie` / `Diana`). `exec.python` is granted only at IC level, so a CEO/VP has no `corpit_run_python_script` tool and the scripted provider cannot resolve it.
+- `tests/e2e/helpers.go` dropped the obsolete `WaitForPhase()` helper. It referenced the removed `chatrooms.phase` column and `RoomPhase` type and broke the e2e build.
+
 ### Removed
-- The legacy `LangChainProvider` and its opt-in rollback `Registry.RegisterLegacyLangChain()`. `NewWoCAProvider` is now the only agent-runtime `AIProvider` implementation; the langchain-golang `agents.CreateAgent` loop, its MCP tool source, and its summarization / parallel-tool-call middleware are gone. `LoggingProvider` / `MetricsProvider` remain as decorators. Shared model builders, retry wrapper, tool conversion, partner constants and the decide helper remain.
+- The legacy `LangChainProvider` and its opt-in rollback `Registry.RegisterLegacyLangChain()`. `NewWoCAProvider` is now the only agent-runtime `AIProvider` implementation. The langchain-golang `agents.CreateAgent` loop, its MCP tool source, and its summarization / parallel-tool-call middleware are gone. `LoggingProvider` / `MetricsProvider` remain as decorators. Shared model builders, retry wrapper, tool conversion, partner constants and the decide helper remain.
 
 ## [0.2.0] - 2026-12-09
 
@@ -186,7 +195,8 @@ First public release. Corpit is an open-source AI-company engine: create a virtu
 - The `RegisterXxx` scheduler-registry methods overwrite an existing entry for the same room without stopping it; the engine's own call paths never do this (IsRunning gate), but direct registry users must not register over a running room. Tracked for v0.2.
 - UI copy is Chinese-first; i18n is not yet wired (planned).
 
-[Unreleased]: https://github.com/ProjAnvil/Corpit/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ProjAnvil/Corpit/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ProjAnvil/Corpit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ProjAnvil/Corpit/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/ProjAnvil/Corpit/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ProjAnvil/Corpit/releases/tag/v0.1.0

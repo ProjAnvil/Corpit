@@ -62,21 +62,6 @@ func WaitForTaskStatus(t *testing.T, env *E2EEnv, taskID string, status reposito
 	return task
 }
 
-// WaitForPhase waits for a room to reach the given phase.
-func WaitForPhase(t *testing.T, env *E2EEnv, roomID string, phase repository.RoomPhase, timeout time.Duration) {
-	t.Helper()
-	ctx := context.Background()
-	roomRepo := repository.NewRoomRepo(env.DB)
-
-	WaitForCondition(t, timeout, 50*time.Millisecond, func() bool {
-		room, err := roomRepo.GetRoom(ctx, roomID)
-		if err != nil {
-			return false
-		}
-		return room.Phase == phase
-	}, fmtMsg("room %s should reach phase %s", roomID, phase))
-}
-
 // CountAgentMessages counts the number of messages from a specific agent in a room.
 func CountAgentMessages(t *testing.T, env *E2EEnv, roomID string, agentID string) int {
 	t.Helper()

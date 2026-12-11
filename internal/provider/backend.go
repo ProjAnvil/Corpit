@@ -13,7 +13,7 @@ type AgentBackend string
 const (
 	// BackendLangChain is the persisted, user-facing backend ID. It now maps
 	// to registry provider "langchain", whose implementation is the in-process
-	// woca engine v0.2.4 (the agent loop, tools, interrupts and streaming).
+	// woca engine v0.3.0 (the agent loop, tools, interrupts and streaming).
 	// The ID is deliberately unchanged: stored AI settings and agent records
 	// keep resolving credentials without a migration. Partners still select
 	// the upstream chat model (anthropic / openai / ollama / gemini).
@@ -39,7 +39,7 @@ func ListBackends() []BackendInfo {
 		{
 			ID:          BackendLangChain,
 			DisplayName: "LangChain",
-			Description: "Runs agents through the in-process woca engine v0.2.4 against a configurable partner API.",
+			Description: "Runs agents through the in-process woca engine v0.3.0 against a configurable partner API.",
 			RequiresCLI: false,
 			Partners:    []string{PartnerAnthropic, PartnerOpenAI, PartnerOllama, PartnerGemini},
 		},

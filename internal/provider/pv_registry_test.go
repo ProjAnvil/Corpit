@@ -94,3 +94,21 @@ func TestRegistry_Create_Unknown(t *testing.T) {
 	_, err := r.Create("pv-nope", nil, nil)
 	assert.ErrorContains(t, err, "unknown provider")
 }
+
+// TestRegistry_LangChainResolvesToReplyDecider pins the production wiring:
+// the persisted "langchain" key must resolve to a provider that implements
+// ReplyDecider, so group-chat schedulers keep an explicit decide stage now
+// that the woca engine is the only agent runtime.
+func TestRegistry_LangChainResolvesToReplyDecider(t *testing.T) {
+	t.Parallel()
+	r := NewRegistry(nil)
+	p, err := r.Create("langchain", nil, &QueryOptions{
+		Partner:    PartnerOllama,
+		Model:      DefaultModelFor(PartnerOllama),
+		WorkingDir: t.TempDir(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, p.Close()) })
+	_, ok := p.(ReplyDecider)
+	assert.True(t, ok, "the langchain registry key must resolve to a ReplyDecider")
+}

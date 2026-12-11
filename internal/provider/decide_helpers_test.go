@@ -242,3 +242,86 @@ func TestWoCAProvider_DecideReply(t *testing.T) {
 	assert.True(t, dec.Reply)
 	assert.Equal(t, "via woca", dec.Reason)
 }
+
+// --- group-chat decide stage on the woca runtime ----------------------------
+
+// TestWoCAProvider_DecideReply_GroupChatPrompt pins the production group-chat
+// decide path after the woca engine integration. The decide stage must stay
+// one bare model call on the host-owned ChatModel, with the full group
+// context in the prompt, and must not open an engine Session.
+func TestWoCAProvider_DecideReply_GroupChatPrompt(t *testing.T) {
+	t.Parallel()
+	model := &fakeChatModel{responses: []messages.Message{
+		messages.AI(`{"thinking":"I own this topic","action":"REPLY","reason":"architecture question"}`),
+	}}
+	p := &WoCAProvider{chatModel: model, opts: &QueryOptions{}}
+
+	dc := &DecideContext{
+		AgentName:       "Alice",
+		AgentRole:       "architect",
+		Persona:         "系统架构师",
+		TriggerMessage:  "我们应该怎么拆分这个服务？",
+		SenderName:      "Bob",
+		SenderRole:      "engineer",
+		ContextMessages: []string{"[Bob] 我们先看边界", "[Carol] 数据库要不要拆？"},
+		TopicSummary:    "微服务拆分",
+		Memories:        []string{"上次决定先拆分读模型"},
+		GraphScore:      0.62,
+	}
+
+	dec, err := p.DecideReply(context.Background(), dc)
+	require.NoError(t, err)
+	assert.True(t, dec.Reply)
+	assert.Equal(t, "architecture question", dec.Reason)
+
+	inputs := model.Inputs()
+	require.Len(t, inputs, 1, "the decide stage must be exactly one bare model call")
+	require.Len(t, inputs[0], 1, "the decide stage must send one human message")
+	prompt := inputs[0][0].Content
+	assert.Contains(t, prompt, "最近群聊上下文")
+	assert.Contains(t, prompt, "[Bob] 我们先看边界")
+	assert.Contains(t, prompt, "[Carol] 数据库要不要拆？")
+	assert.Contains(t, prompt, "微服务拆分")
+	assert.Contains(t, prompt, "上次决定先拆分读模型")
+	assert.Contains(t, prompt, "Bob")
+	assert.Contains(t, prompt, "我们应该怎么拆分这个服务？")
+	assert.Contains(t, prompt, "Alice")
+	assert.Contains(t, prompt, "系统架构师")
+}
+
+// TestWoCAProvider_DecideReply_GroupChatDegradation covers the group-chat
+// decide fallbacks: SILENCE, unparseable output and an LLM error all keep the
+// scheduler on the pass path instead of failing the pipeline.
+func TestWoCAProvider_DecideReply_GroupChatDegradation(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		responses []messages.Message
+	}{
+		{
+			name: "explicit SILENCE",
+			responses: []messages.Message{
+				messages.AI(`{"thinking":"covered","action":"SILENCE","reason":"no new input"}`),
+			},
+		},
+		{
+			name:      "unparseable output degrades to SILENCE",
+			responses: []messages.Message{messages.AI("not json at all")},
+		},
+		{
+			name:      "LLM error degrades to SILENCE",
+			responses: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			model := &fakeChatModel{responses: tt.responses}
+			p := &WoCAProvider{chatModel: model, opts: &QueryOptions{}}
+			dec, err := p.DecideReply(context.Background(), testDecideContext())
+			require.NoError(t, err)
+			assert.False(t, dec.Reply)
+			require.Len(t, model.Inputs(), 1, "each decide must be one model call")
+		})
+	}
+}

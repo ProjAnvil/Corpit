@@ -34,11 +34,13 @@ type fakeChatModel struct {
 	streamChunks [][]messages.Message // per-response chunks; len should equal len(responses) when set
 	idx          int
 	invocations  int
+	inputs       [][]messages.Message
 }
 
 func (m *fakeChatModel) Invoke(ctx context.Context, input []messages.Message, opts ...runnables.Option) (messages.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.inputs = append(m.inputs, input)
 	m.invocations++
 	if m.idx >= len(m.responses) {
 		return messages.Message{}, errors.New("fakeChatModel: no more responses")
@@ -63,6 +65,7 @@ func (m *fakeChatModel) Batch(ctx context.Context, inputs [][]messages.Message, 
 func (m *fakeChatModel) Stream(ctx context.Context, input []messages.Message, opts ...runnables.Option) (runnables.Stream[messages.Message], error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.inputs = append(m.inputs, input)
 	m.invocations++
 	if m.streamChunks == nil {
 		return nil, errors.New("fakeChatModel: streaming not supported")
@@ -95,6 +98,19 @@ func (m *fakeChatModel) Capabilities() language.ChatModelCapabilities {
 		caps.Streaming = true
 	}
 	return caps
+}
+
+// Inputs returns a snapshot of every message list passed to Invoke or Stream.
+// Group-chat decide tests use it to pin the decide stage to one bare model
+// call and to inspect the prompt that reaches the model.
+func (m *fakeChatModel) Inputs() [][]messages.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([][]messages.Message, len(m.inputs))
+	for i, in := range m.inputs {
+		out[i] = append([]messages.Message(nil), in...)
+	}
+	return out
 }
 
 // Compile-time check that fakeChatModel satisfies language.ChatModel.

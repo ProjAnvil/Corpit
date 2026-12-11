@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/projanvil/langchain-golang/core/language"
 	"github.com/projanvil/langchain-golang/core/messages"
@@ -28,7 +29,20 @@ var (
 	_ ReplyDecider           = (*WoCAProvider)(nil)
 )
 
-// WoCAProvider runs one agent on github.com/projanvil/woca/engine v0.2.4.
+// wocaEngineMu serializes engine assembly. woca engine v0.3.0 writes a
+// process-global websearch event hook inside BuildAgent without locking it,
+// so concurrent assembly from parallel agent boots would race on that hook.
+var wocaEngineMu sync.Mutex
+
+// wocaNewEngine assembles one engine under the host-level lock. Tests call
+// this wrapper too, so parallel test cases share the same serialization.
+func wocaNewEngine(ctx context.Context, opts ...engine.Option) (*engine.Engine, error) {
+	wocaEngineMu.Lock()
+	defer wocaEngineMu.Unlock()
+	return engine.New(ctx, opts...)
+}
+
+// WoCAProvider runs one agent on github.com/projanvil/woca/engine v0.3.0.
 // The Engine is assembled once at boot; every query opens a Session and
 // drains one Ask event stream. Corpit keeps prompt assembly, capability
 // filtering and scheduling above this layer.
@@ -76,7 +90,7 @@ func NewWoCAProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, er
 	// ConnectMCPStructured with a warning while the rest stay connected.
 	// Validate errors are still hard failures; wocaMCPSpecs pre-validates.
 	full := append(append([]engine.Option(nil), base...), wocaMCPOption(specs)...)
-	eng, err := engine.New(context.Background(), full...)
+	eng, err := wocaNewEngine(context.Background(), full...)
 	if err != nil {
 		return nil, fmt.Errorf("woca: assemble engine: %w", err)
 	}
@@ -106,14 +120,20 @@ func wocaEngineOptions(model language.ChatModel, partner string, decls []engine.
 		plugins = append(plugins, wocaToolObserverPlugin{observer: opts.PostToolObserver})
 	}
 	o := []engine.Option{
-		engine.WithChatModel(model),
-		engine.WithModel(modelName),
-		// v0.2.3 #7: Normalize no longer whitelists providers. The host
-		// owns the ChatModel, so the real partner string reaches cfg
-		// verbatim (prompt labels, fallback build) without a hard error.
-		engine.WithProvider(partner),
-		engine.WithAPIKey(opts.APIKey),
-		engine.WithBaseURL(opts.BaseURL),
+		// v0.3.0 breaking change: provider and model are explicit. The
+		// engine no longer infers either, even when the host supplies a
+		// ChatModel. WithModelSpec installs all fields in one step, so the
+		// strings that label prompts and drive fallback travel with the
+		// host-owned instance. It also keeps the escalation guard off: the
+		// engine links a max-token escalator only when ChatModel is nil, so
+		// a host model can never be swapped for a provider-built default.
+		engine.WithModelSpec(engine.ModelSpec{
+			Name:     modelName,
+			Provider: partner,
+			APIKey:   opts.APIKey,
+			BaseURL:  opts.BaseURL,
+			Model:    model,
+		}),
 		engine.WithWorkdir(workdir),
 		// v0.2.3 #3: the marketplace plugin root now follows ConfigRoot,
 		// and WithoutHostImports loads none. Both stay as defence in depth.

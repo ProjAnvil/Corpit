@@ -53,7 +53,7 @@ func TestWoCAProvider_AskSmoke(t *testing.T) {
 	}
 	decls, err := wocaToolDecls(nil)
 	require.NoError(t, err)
-	eng, err := engine.New(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
+	eng, err := wocaNewEngine(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
 	require.NoError(t, err)
 	p := &WoCAProvider{eng: eng, chatModel: fake, opts: opts}
 	defer p.Close()
@@ -75,7 +75,7 @@ func TestWoCAProvider_AskSmoke(t *testing.T) {
 			{messages.AI("sync reply")},
 		},
 	}
-	eng2, err := engine.New(context.Background(), wocaEngineOptions(syncFake, PartnerAnthropic, decls, opts)...)
+	eng2, err := wocaNewEngine(context.Background(), wocaEngineOptions(syncFake, PartnerAnthropic, decls, opts)...)
 	require.NoError(t, err)
 	p2 := &WoCAProvider{eng: eng2, chatModel: syncFake, opts: opts}
 	defer p2.Close()
@@ -167,7 +167,7 @@ func TestWocaEngineOptions_ProviderPassthroughBuilds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, partner := range []string{PartnerOllama, PartnerGemini} {
-		eng, err := engine.New(ctx, wocaEngineOptions(&fakeChatModel{}, partner, nil, &QueryOptions{
+		eng, err := wocaNewEngine(ctx, wocaEngineOptions(&fakeChatModel{}, partner, nil, &QueryOptions{
 			WorkingDir: t.TempDir(),
 		})...)
 		require.NoError(t, err, "partner %s must assemble with a host-owned model", partner)
@@ -254,7 +254,7 @@ func TestWocaOptionalMCPServerDoesNotAbortBoot(t *testing.T) {
 	base := wocaEngineOptions(&fakeChatModel{}, PartnerAnthropic, nil, &QueryOptions{
 		WorkingDir: t.TempDir(),
 	})
-	eng, err := engine.New(ctx, append(base, wocaMCPOption(specs)...)...)
+	eng, err := wocaNewEngine(ctx, append(base, wocaMCPOption(specs)...)...)
 	require.NoError(t, err)
 	require.NoError(t, eng.Close())
 }
@@ -511,7 +511,7 @@ func TestWoCAProvider_PostToolObserverFires(t *testing.T) {
 			observed = append(observed, name+":"+path)
 		},
 	}
-	eng, err := engine.New(context.Background(), wocaEngineOptions(model, PartnerAnthropic, decls, opts)...)
+	eng, err := wocaNewEngine(context.Background(), wocaEngineOptions(model, PartnerAnthropic, decls, opts)...)
 	require.NoError(t, err)
 	p := &WoCAProvider{eng: eng, chatModel: model, opts: opts}
 	defer p.Close()
@@ -540,7 +540,7 @@ func TestWoCAProvider_QueryStream_TextOnly(t *testing.T) {
 		Partner: PartnerAnthropic, Model: "claude-sonnet-4-5",
 		SystemPrompt: "you are a corp agent", WorkingDir: t.TempDir(),
 	}
-	eng, err := engine.New(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
+	eng, err := wocaNewEngine(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
 	require.NoError(t, err)
 	p := &WoCAProvider{eng: eng, chatModel: fake, opts: opts}
 	defer p.Close()
@@ -604,7 +604,7 @@ func TestWoCAProvider_QuerySync_EmptyResponse(t *testing.T) {
 	decls, err := wocaToolDecls(nil)
 	require.NoError(t, err)
 	opts := &QueryOptions{Partner: PartnerAnthropic, Model: "m", WorkingDir: t.TempDir()}
-	eng, err := engine.New(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
+	eng, err := wocaNewEngine(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
 	require.NoError(t, err)
 	p := &WoCAProvider{eng: eng, chatModel: fake, opts: opts}
 	defer p.Close()
@@ -789,7 +789,7 @@ func TestWoCAProvider_DeniedToolEnd(t *testing.T) {
 	o := wocaEngineOptions(model, PartnerAnthropic, decls, opts)
 	// Deny outranks the headless allowlist: Rules.Action checks Deny first.
 	o = append(o, engine.WithPermissionRules(wocaperm.Rules{Deny: []string{"corpit_denied"}}))
-	eng, err := engine.New(context.Background(), o...)
+	eng, err := wocaNewEngine(context.Background(), o...)
 	require.NoError(t, err)
 	p := &WoCAProvider{eng: eng, chatModel: model, opts: opts}
 	defer p.Close()
@@ -811,7 +811,7 @@ func TestWoCAProvider_Ask_SurfacesEngineFailure(t *testing.T) {
 		Partner: PartnerAnthropic, Model: "m", WorkingDir: t.TempDir(), MaxTurns: 2,
 	}
 	fake := &fakeChatModel{} // no responses: every Invoke fails immediately
-	eng, err := engine.New(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
+	eng, err := wocaNewEngine(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
 	require.NoError(t, err)
 	p := &WoCAProvider{eng: eng, chatModel: fake, opts: opts}
 	defer p.Close()
@@ -834,7 +834,7 @@ func TestWoCAProvider_Ask_PerCallApprovalOverride(t *testing.T) {
 	decls, err := wocaToolDecls(nil)
 	require.NoError(t, err)
 	opts := &QueryOptions{Partner: PartnerAnthropic, Model: "m", WorkingDir: t.TempDir()}
-	eng, err := engine.New(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
+	eng, err := wocaNewEngine(context.Background(), wocaEngineOptions(fake, PartnerAnthropic, decls, opts)...)
 	require.NoError(t, err)
 	p := &WoCAProvider{eng: eng, chatModel: fake, opts: opts}
 	defer p.Close()
@@ -847,4 +847,142 @@ func TestWoCAProvider_Ask_PerCallApprovalOverride(t *testing.T) {
 	msgs, err := p.ask(ctx, "hi", perCall, nil)
 	require.NoError(t, err, "a per-call approval callback must not break a text-only turn")
 	assert.NotEmpty(t, msgs)
+}
+
+// --- v0.3.0 explicit provider/model contract -------------------------------
+
+// TestWocaEngineOptions_ModelSpecContract pins the v0.3.0 breaking-change
+// adaptation. The engine no longer infers a provider or a model, even when
+// the host owns the ChatModel, so every field must be named explicitly.
+func TestWocaEngineOptions_ModelSpecContract(t *testing.T) {
+	t.Parallel()
+	model := &fakeChatModel{}
+	opts := &QueryOptions{
+		Partner:      PartnerOpenAI,
+		Model:        "gpt-4o-custom",
+		APIKey:       "sk-test",
+		BaseURL:      "http://gateway.example/v1",
+		SystemPrompt: "you are a corp agent",
+		WorkingDir:   t.TempDir(),
+	}
+	var got engine.Options
+	for _, fn := range wocaEngineOptions(model, PartnerOpenAI, nil, opts) {
+		fn(&got)
+	}
+
+	assert.Equal(t, "gpt-4o-custom", got.Model.Name)
+	assert.Equal(t, PartnerOpenAI, got.Model.Provider)
+	assert.Equal(t, "sk-test", got.Model.APIKey)
+	assert.Equal(t, "http://gateway.example/v1", got.Model.BaseURL)
+	assert.Same(t, model, got.Model.Model,
+		"the host-owned ChatModel instance must reach the engine unchanged")
+	assert.Empty(t, got.Model.FallbackModel,
+		"a host-owned model must not trigger a provider-built fallback")
+}
+
+// TestWocaEngineOptions_ModelSpecUsesPartnerDefaultWhenUnset covers the
+// v0.3.0 consequence of config.Normalize rejecting an empty model name:
+// Corpit must resolve the partner default before naming the spec.
+func TestWocaEngineOptions_ModelSpecUsesPartnerDefaultWhenUnset(t *testing.T) {
+	t.Parallel()
+	var got engine.Options
+	for _, fn := range wocaEngineOptions(&fakeChatModel{}, PartnerGemini, nil, &QueryOptions{}) {
+		fn(&got)
+	}
+	assert.Equal(t, DefaultModelFor(PartnerGemini), got.Model.Name,
+		"an empty Model must resolve to the partner default, not stay empty")
+	assert.Equal(t, PartnerGemini, got.Model.Provider)
+}
+
+// TestWocaEngineOptions_ExplicitModelSpecRequiredByEngine proves why the
+// v0.3.0 adaptation is mandatory: assembly without an explicit provider and
+// model is rejected, while wocaEngineOptions supplies both.
+func TestWocaEngineOptions_ExplicitModelSpecRequiredByEngine(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	_, err := wocaNewEngine(ctx, engine.WithoutBuiltinTools())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "provider and model are required")
+
+	model := &fakeChatModel{}
+	eng, err := wocaNewEngine(ctx, wocaEngineOptions(model, PartnerAnthropic, nil, &QueryOptions{
+		WorkingDir: t.TempDir(),
+	})...)
+	require.NoError(t, err, "wocaEngineOptions must satisfy the v0.3.0 explicit contract")
+	require.NoError(t, eng.Close())
+}
+
+// TestWocaEngineOptions_ModelPresetsAreExplicit pins the upstream v0.3.0
+// preset contract. Corpit names provider and model itself, but the presets
+// document the other supported way to satisfy the explicit contract.
+func TestWocaEngineOptions_ModelPresetsAreExplicit(t *testing.T) {
+	t.Parallel()
+	assert.NotEmpty(t, engine.DefaultAnthropic.Provider)
+	assert.NotEmpty(t, engine.DefaultAnthropic.Name)
+	assert.NotEmpty(t, engine.DefaultOpenAI.Provider)
+	assert.NotEmpty(t, engine.DefaultOpenAI.Name)
+}
+
+// TestWoCAProvider_GroupChatDecideAndAnswerShareHostModel is the end-to-end
+// group-chat decision contract on woca engine v0.3.0. The same host-owned
+// ChatModel serves the bare decide call and the engine's answer turn; a
+// REPLY verdict must fall through to Session.Ask. This proves the
+// WithModelSpec adaptation did not split or replace the host model.
+func TestWoCAProvider_GroupChatDecideAndAnswerShareHostModel(t *testing.T) {
+	t.Parallel()
+	model := &fakeChatModel{
+		responses: []messages.Message{
+			messages.AI(`{"thinking":"relevant","action":"REPLY","reason":"my domain"}`),
+			messages.AI("here is the group-chat answer"),
+		},
+		streamChunks: [][]messages.Message{
+			nil,
+			{messages.AI("here is the group-chat answer")},
+		},
+	}
+	opts := &QueryOptions{
+		Partner:      PartnerAnthropic,
+		Model:        "claude-sonnet-4-5",
+		SystemPrompt: "you are a corp agent",
+		WorkingDir:   t.TempDir(),
+		MaxTurns:     4,
+	}
+	decls, err := wocaToolDecls(nil)
+	require.NoError(t, err)
+
+	base := wocaEngineOptions(model, PartnerAnthropic, decls, opts)
+	var spec engine.Options
+	for _, fn := range base {
+		fn(&spec)
+	}
+	assert.Same(t, model, spec.Model.Model,
+		"the engine must receive the same host-owned model the decide stage uses")
+
+	eng, err := wocaNewEngine(context.Background(), base...)
+	require.NoError(t, err)
+	p := &WoCAProvider{eng: eng, chatModel: model, opts: opts}
+	defer p.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	dec, err := p.DecideReply(ctx, testDecideContext())
+	require.NoError(t, err)
+	require.True(t, dec.Reply, "a REPLY verdict must reach the answer stage")
+
+	msgs, err := p.QuerySync(ctx, "please answer the group", nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, msgs)
+	var text strings.Builder
+	for _, m := range msgs {
+		for _, b := range m.Content {
+			text.WriteString(b.Text)
+		}
+	}
+	assert.Contains(t, text.String(), "here is the group-chat answer",
+		"the answer stage must run on the same model through Session.Ask")
+	assert.GreaterOrEqual(t, len(model.Inputs()), 2,
+		"decide and answer must both invoke the model")
 }

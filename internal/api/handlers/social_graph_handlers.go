@@ -21,6 +21,9 @@ type graphNodeDTO struct {
 	Department string `json:"department"`
 	DeptID     string `json:"dept_id"`
 	Status     string `json:"status"`
+	// ProviderProfile drives the graph node's readiness dot, using the same
+	// rule as the sidebar and the group-chat member panel.
+	ProviderProfile string `json:"provider_profile,omitempty"`
 }
 
 type socialEdgeDTO struct {
@@ -191,6 +194,7 @@ func toGraphNodeDTO(a *repository.Agent, deptNames map[string]string, status str
 	return graphNodeDTO{
 		ID: a.ID, Name: a.Name, Role: a.Role, Level: a.Level,
 		Department: department, DeptID: a.DeptID, Status: status,
+		ProviderProfile: agentProviderProfile(a.Config),
 	}
 }
 

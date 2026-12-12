@@ -29,6 +29,7 @@ func setupArtifactEnv(t *testing.T) (*sql.DB, *engine.Engine) {
 	ctx := context.Background()
 	require.NoError(t, eng.Init(ctx))
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop(); sdb.Close() })
 	return sdb.DB, eng
 }

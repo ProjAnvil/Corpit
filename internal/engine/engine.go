@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -129,6 +130,7 @@ type Engine struct {
 	permPolicyRepo    *repository.PermissionPolicyRepo
 	sandboxRepo       *repository.SandboxPolicyRepo
 	skillRegistryRepo *repository.SkillRegistryRepo
+	roomContextRepo   *repository.RoomContextRepo
 
 	// Scheduler config repo (private)
 	schedulerConfigRepo *repository.SchedulerConfigRepo
@@ -207,6 +209,18 @@ type Engine struct {
 
 	// MetricsCollector aggregates provider and agent performance metrics.
 	MetricsCollector *provider.MetricsCollector
+
+	// bootMu guards the asynchronous agent-assembly state. Agent runtimes are
+	// built after Start returns, so handlers and the boot goroutine share it.
+	bootMu      sync.Mutex
+	bootPending map[string]string // agent ID -> name, still assembling
+	bootTotal   int
+	booted      int
+	bootFailed  int
+	bootRunning bool
+	bootEvents  []BootEvent
+	bootCancel  context.CancelFunc
+	bootDone    chan struct{} // closed when the assembly goroutine returns
 
 	// reindexMu guards reindexJob. The mutex is zero-value-ready.
 	reindexMu  sync.Mutex
@@ -291,6 +305,7 @@ func NewEngine(cfg *config.Config, globalDB, corpDB *sql.DB) *Engine {
 		permPolicyRepo:       permPolicyRepo,
 		sandboxRepo:          sandboxRepo,
 		skillRegistryRepo:    skillRegistryRepo,
+		roomContextRepo:      repository.NewRoomContextRepo(corpDB),
 		SkillRegistry:        NewSkillRegistry(skillRegistryRepo),
 		McpServiceRepo:       repository.NewMcpServiceRepo(corpDB),
 		schedulerConfigRepo:  repository.NewSchedulerConfigRepo(corpDB),
@@ -409,7 +424,7 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	// Initialize ChatRoomManager
 	e.ChatRoomManager = NewChatRoomManager(
 		e.roomRepo, e.messageRepo, e.agentRepo, e.EventBus, e.corpID,
-	)
+	).WithRoomContextRepo(e.roomContextRepo)
 
 	// DSN_46: migrate direct-era rows and agents (openai/gemini/ollama) to
 	// langchain + partner BEFORE the Claude-era heal — the claude heal
@@ -488,6 +503,15 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	// logged but never abort startup — agents just see an empty skill layer.
 	e.syncSkillRegistry(ctx, e.corpID)
 
+	// Boot-time migrations above (PatchAgentDefaults, the skill and MCP syncs)
+	// rewrite agents.config in the database. The slice loaded at line 469 is
+	// now stale: writing it back during model normalization would undo those
+	// repairs. Re-read before any repair that persists an agent row.
+	agents, err = e.OrgManager.ListAgents(ctx)
+	if err != nil {
+		return fmt.Errorf("reload agents after boot migrations: %w", err)
+	}
+
 	// Seed the explicit default-service mark (pre-flag rows created by the
 	// "single enabled service" rule get persisted as the default), then
 	// validate and repair agent models BEFORE any boot: retired aliases are
@@ -496,26 +520,10 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	e.ensureDefaultServiceMarked(ctx)
 	e.normalizeAgentModels(ctx, agents)
 
-	for _, agentRec := range agents {
-		// A fired agent keeps its row but must never re-enter the registry on
-		// restart. ExtractMentions resolves against registry.List(), so booting
-		// an offline agent lets @mentions pull it back into a conversation.
-		if agentRec.Status == string(agent.StatusOffline) {
-			e.logger.Info("skip offline agent at boot", "agent", agentRec.Name, "id", agentRec.ID)
-			continue
-		}
-		if err := e.bootAgent(ctx, agentRec); err != nil {
-			e.logger.Error("failed to boot agent", "name", agentRec.Name, "error", err)
-			continue
-		}
-	}
-
-	// Initialize TopicTracker with a real provider from booted agents
-	var topicProv provider.AIProvider
-	if rts := e.AgentRegistry.List(); len(rts) > 0 {
-		topicProv = rts[0].GetProvider()
-	}
-	e.TopicTracker = NewTopicTracker(5, topicProv, e.topicSnapshotRepo, e.EventBus)
+	// TopicTracker starts without a provider: agent runtimes assemble
+	// asynchronously after Start returns. finishAgentBoot attaches the first
+	// booted runtime's provider through SetProvider.
+	e.TopicTracker = NewTopicTracker(5, nil, e.topicSnapshotRepo, e.EventBus)
 
 	// Initialize the agent onboarder
 	e.Onboarder = NewAgentOnboarder(
@@ -528,7 +536,12 @@ func (e *Engine) StartWithCorpID(ctx context.Context, corpID string) error {
 	)
 
 	e.status.Store(EngineStatusRunning)
-	e.logger.Info("corp engine started", "agents", e.AgentRegistry.Count())
+	e.logger.Info("corp engine started", "agents_booting", len(agents))
+
+	// Agent runtimes assemble off the start path. woca engine v0.4.1 makes
+	// engine.New concurrency-safe, so the assemblies run in parallel and
+	// readiness no longer waits for the slowest MCP dial.
+	e.startAgentBoots(agents)
 
 	// Background task execution. Recover first: this process has no live
 	// work cycles yet, so any run still marked running is an orphan of the
@@ -1125,9 +1138,26 @@ func configProviderProfile(configJSON string) string {
 // is an error — no silent env-var fallback (AC-11). The cfgModel return is
 // the matched config row's optional pinned model id (empty = not pinned);
 // bootAgent applies it only when the agent itself carries no model.
+//
+// When legacy type+partner matching finds no usable enabled row, resolution
+// falls back to the marked default service (or the only enabled service).
+// Without this fallback a stale partner such as "anthropic" leaves opts.APIKey
+// empty while the only configured service is an OpenAI-compatible endpoint.
+// The agent boots, but every LLM call returns 401 and the decide stage
+// degrades to SILENCE. The effective partner is taken from the default row,
+// so buildPartnerChatModel uses the protocol that matches its base_url.
 func (e *Engine) resolveAgentCredentials(ctx context.Context, configJSON, providerName, partner string) (apiKey, baseURL, apiStyle, cfgModel, effectivePartner string, err error) {
 	profile := configProviderProfile(configJSON)
 	if profile == "" {
+		matched, matchErr := e.hasMatchingProviderConfig(ctx, providerName, partner)
+		if matchErr != nil {
+			return "", "", "", "", "", matchErr
+		}
+		if !matched {
+			if pc, data := e.markedDefaultService(ctx); pc != nil {
+				return e.credentialsFromRow(ctx, pc, data)
+			}
+		}
 		apiKey, baseURL, apiStyle, cfgModel, err = e.resolveProviderCredentials(ctx, providerName, partner)
 		return apiKey, baseURL, apiStyle, cfgModel, partner, err
 	}
@@ -1144,28 +1174,67 @@ func (e *Engine) resolveAgentCredentials(ctx context.Context, configJSON, provid
 		if err := json.Unmarshal([]byte(pc.Config), &configData); err != nil {
 			return "", "", "", "", "", fmt.Errorf("provider profile %q has invalid config JSON: %w", profile, err)
 		}
-		eff := configData["partner"]
-		rowModel := strings.TrimSpace(configData["model"])
-		encrypted := configData["api_key_encrypted"]
-		if encrypted == "" {
-			// Keyless profile (e.g. ollama or a base_url-only proxy): the
-			// base_url is still wired up, key resolution stays with env vars.
-			return "", configData["base_url"], configData["api_style"], rowModel, eff, nil
-		}
-		if e.EncryptionKeyRepo == nil {
-			return "", "", "", "", "", fmt.Errorf("provider profile %q carries an api key but encryption is not initialized", profile)
-		}
-		encKey, err := e.EncryptionKeyRepo.Get(ctx)
-		if err != nil {
-			return "", "", "", "", "", err
-		}
-		decrypted, err := crypto.Decrypt(encKey.PrivateKey, encrypted)
-		if err != nil {
-			return "", "", "", "", "", err
-		}
-		return decrypted, configData["base_url"], configData["api_style"], rowModel, eff, nil
+		return e.credentialsFromRow(ctx, pc, configData)
 	}
 	return "", "", "", "", "", fmt.Errorf("provider profile %q not found or disabled", profile)
+}
+
+// hasMatchingProviderConfig reports whether legacy type+partner resolution
+// can find an enabled row that carries credentials or a base_url. A row with
+// neither is skipped by resolveProviderCredentials, so it must not count as a
+// match: counting it would keep the stale partner and skip the default-service
+// fallback.
+func (e *Engine) hasMatchingProviderConfig(ctx context.Context, providerType, partner string) (bool, error) {
+	if e.ProviderRegistry == nil {
+		return false, nil
+	}
+	configs, err := e.ProviderRegistry.ListConfigs(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, pc := range configs {
+		if pc.Type != providerType || !pc.Enabled {
+			continue
+		}
+		var data map[string]string
+		if json.Unmarshal([]byte(pc.Config), &data) != nil {
+			continue
+		}
+		if providerType == "langchain" && data["partner"] != partner {
+			continue
+		}
+		if data["api_key_encrypted"] == "" && data["base_url"] == "" {
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// credentialsFromRow decrypts and returns one provider config row's
+// credentials. The effective partner comes from the row, not from the agent,
+// so the chat model protocol always matches the endpoint that serves the key.
+func (e *Engine) credentialsFromRow(ctx context.Context, pc *repository.ProviderConfig, data map[string]string) (apiKey, baseURL, apiStyle, cfgModel, effectivePartner string, err error) {
+	eff := data["partner"]
+	rowModel := strings.TrimSpace(data["model"])
+	encrypted := data["api_key_encrypted"]
+	if encrypted == "" {
+		// Keyless row (e.g. ollama or a base_url-only proxy): wire the
+		// endpoint and let key resolution fall back to environment variables.
+		return "", data["base_url"], data["api_style"], rowModel, eff, nil
+	}
+	if e.EncryptionKeyRepo == nil {
+		return "", "", "", "", "", fmt.Errorf("provider config %q carries an api key but encryption is not initialized", pc.Name)
+	}
+	encKey, err := e.EncryptionKeyRepo.Get(ctx)
+	if err != nil {
+		return "", "", "", "", "", err
+	}
+	decrypted, err := crypto.Decrypt(encKey.PrivateKey, encrypted)
+	if err != nil {
+		return "", "", "", "", "", err
+	}
+	return decrypted, data["base_url"], data["api_style"], rowModel, eff, nil
 }
 
 // startMemoryDecay launches a background goroutine that periodically
@@ -1217,6 +1286,8 @@ func (e *Engine) Stop() error {
 	// the schedulers and closes providers, and a request admitted during that
 	// window would start a scheduler that StopAll has already forgotten about.
 	e.status.Store(EngineStatusStopped)
+	// Cancel agent assemblies still in flight before tearing down providers.
+	e.cancelAgentBoots()
 	// Stop background task execution first: in-flight attempts record their
 	// interruption while the audit logger and repositories are still live.
 	if e.WorkCycleScheduler != nil {
@@ -1502,6 +1573,38 @@ func (e *Engine) CancelRoom(ctx context.Context, roomID string) {
 	e.restartScheduler(ctx, roomID)
 }
 
+// CancelAgent stops a single agent's in-flight generation in a room.
+//
+// Unlike CancelRoom this does NOT stop or restart the scheduler: the
+// scheduler's turn goroutine receives the cancelled turn context, unwinds,
+// and the room stays interactive for every other agent. The human-facing
+// chat-box button keeps the cancel-all semantics of CancelRoom.
+func (e *Engine) CancelAgent(ctx context.Context, roomID, agentID string) bool {
+	rt, ok := e.AgentRegistry.Get(agentID)
+	if !ok {
+		return false
+	}
+	cancelled := rt.CancelTurn(roomID)
+	rt.SetStatus(agent.StatusIdle)
+	e.EventBus.Publish(Event{
+		Type:    EventAgentStatusChange,
+		RoomID:  roomID,
+		AgentID: agentID,
+		Data:    agent.StatusIdle,
+	})
+	e.EventBus.Publish(Event{
+		Type:    EventAgentCancelled,
+		RoomID:  roomID,
+		AgentID: agentID,
+		Data: map[string]string{
+			"room_id":   roomID,
+			"agent_id":  agentID,
+			"cancelled": strconv.FormatBool(cancelled),
+		},
+	})
+	return cancelled
+}
+
 // DSN_30 §5.6.3: sentinel errors for the manual-retry path.
 var (
 	// ErrAgentBusy is returned by RetryAgent when the target agent is not idle
@@ -1575,7 +1678,7 @@ func (e *Engine) RetryAgent(ctx context.Context, roomID, agentID, triggerMsgID s
 		trigger = msg
 	} else {
 		// Default: last non-self message in the room.
-		msgs, _ := e.ChatRoomManager.GetMessages(ctx, roomID, 50)
+		msgs, _ := e.ChatRoomManager.GetMessagesUnbounded(ctx, roomID, 50)
 		for i := len(msgs) - 1; i >= 0; i-- {
 			if msgs[i].SenderID != agentID && msgs[i].Type == repository.MessageTypeText {
 				trigger = msgs[i]
@@ -1911,7 +2014,7 @@ func (e *Engine) InitManagers() {
 	e.OrgManager.SetCorpID(e.corpID)
 	e.ChatRoomManager = NewChatRoomManager(
 		e.roomRepo, e.messageRepo, e.agentRepo, e.EventBus, e.corpID,
-	)
+	).WithRoomContextRepo(e.roomContextRepo)
 	e.TaskManager = NewTaskManager(e.taskRepo, e.artifactRepo, e.ChatRoomManager, e.EventBus, e.corpID)
 	e.TaskManager.SetAgentRepo(e.agentRepo)
 	// DSN_41: close the previous instance first so re-init cannot leak its

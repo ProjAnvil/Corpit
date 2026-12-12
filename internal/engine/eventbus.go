@@ -57,7 +57,14 @@ const (
 	// either retries are exhausted or the error was non-retryable (DSN_30 §5.1).
 	// Cancelled errors do NOT publish this event (silent cleanup via stream.end).
 	// Data is map[string]any: message_id, category, message, retryable.
-	EventAgentFailed               EventType = "agent.failed"
+	EventAgentFailed EventType = "agent.failed"
+	// EventAgentCancelled is published when one agent's generation is stopped
+	// on its own (per-agent cancel). Data is map[string]string: room_id,
+	// agent_id, cancelled. The room scheduler keeps running.
+	EventAgentCancelled EventType = "agent.cancelled"
+	// EventRoomContextChanged is published after /clear or /compact changes
+	// the room's context boundary. Data is map[string]string: room_id, action.
+	EventRoomContextChanged        EventType = "room.context_changed"
 	EventRoomCancelled             EventType = "room.cancelled"
 	EventToolApprovalNeeded        EventType = "tool.approval_needed"
 	EventToolApprovalResolved      EventType = "tool.approval_resolved"
@@ -75,6 +82,11 @@ const (
 	// (ok/error/permission_denied/rate_limited), including handler
 	// execution latency. Data is observer.ToolCallEnd.
 	EventToolCallCompleted EventType = "tool.call_completed"
+	// EventAgentBootState reports one agent's runtime-assembly transition
+	// while the engine boots agents asynchronously. Data is map[string]any:
+	// agent_id, agent_name, phase (booting/ready/failed/complete), error,
+	// total, pending, booted, failed, running.
+	EventAgentBootState EventType = "agent.boot_state"
 	// EventAgentDecided is published when an agent's explicit decide stage
 	// settles (reply vs silence, with the model's reason). Data is
 	// AgentDecision.

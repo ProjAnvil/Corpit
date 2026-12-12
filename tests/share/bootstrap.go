@@ -191,6 +191,12 @@ func SetupEngineEnv(t TestingT, opts BootstrapOptions) *EngineEnv {
 		env.Cleanup()
 		t.Fatalf("start engine: %v", err)
 	}
+	// Agent runtimes assemble asynchronously. E2E flows assert against a
+	// populated registry, so wait for that phase before handing back the env.
+	if err := eng.WaitForAgentBoots(ctx); err != nil {
+		env.Cleanup()
+		t.Fatalf("wait for agent boots: %v", err)
+	}
 
 	return env
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -61,6 +62,54 @@ type Runtime struct {
 	// toolMsgSent is set to 1 when the agent sends a message via a tool during Chat().
 	// Schedulers should check this to avoid posting a duplicate response.
 	toolMsgSent atomic.Int32
+
+	// turnCancels registers the cancel func of each in-flight Chat /
+	// ChatStream call, keyed by room ID. CancelTurn uses it to stop one
+	// agent's generation without tearing down the room scheduler (which is
+	// what the engine-level CancelRoom does).
+	turnMu      sync.Mutex
+	turnCancels map[string]*turnCancel
+}
+
+// turnCancel is a token so that the deferred cleanup of a finished turn
+// cannot delete the registration of a newer turn in the same room.
+type turnCancel struct {
+	cancel context.CancelFunc
+}
+
+// beginTurn derives a cancellable context and registers it for the given
+// room. The returned release func MUST be deferred by the chat entry point.
+func (r *Runtime) beginTurn(ctx context.Context, roomID string) (context.Context, func()) {
+	turnCtx, cancel := context.WithCancel(ctx)
+	token := &turnCancel{cancel: cancel}
+	r.turnMu.Lock()
+	if r.turnCancels == nil {
+		r.turnCancels = make(map[string]*turnCancel)
+	}
+	r.turnCancels[roomID] = token
+	r.turnMu.Unlock()
+	return turnCtx, func() {
+		r.turnMu.Lock()
+		if r.turnCancels[roomID] == token {
+			delete(r.turnCancels, roomID)
+		}
+		r.turnMu.Unlock()
+		cancel()
+	}
+}
+
+// CancelTurn cancels this agent's in-flight generation in the given room.
+// It returns false when no turn is registered. The scheduler keeps running,
+// so other agents in the room are unaffected.
+func (r *Runtime) CancelTurn(roomID string) bool {
+	r.turnMu.Lock()
+	token := r.turnCancels[roomID]
+	r.turnMu.Unlock()
+	if token == nil {
+		return false
+	}
+	token.cancel()
+	return true
 }
 
 // NewRuntime creates a new agent runtime.
@@ -191,7 +240,12 @@ func (r *Runtime) ChatWithDetails(ctx context.Context, message string, cb Status
 	start := time.Now()
 	r.observeLLMTurnStart(observer.LLMPurposeAnswer)
 
-	msgs, err := r.provider.QuerySync(ctx, message, r.buildQueryOptions())
+	// Register a per-turn cancellation point so the human can stop this
+	// agent's generation without stopping the whole room scheduler.
+	turnCtx, releaseTurn := r.beginTurn(ctx, r.CurrentRoom())
+	defer releaseTurn()
+
+	msgs, err := r.provider.QuerySync(turnCtx, message, r.buildQueryOptions())
 	if err != nil {
 		elapsed := time.Since(start)
 		r.observeLLMTurnEnd(observer.LLMPurposeAnswer, observer.LLMStatusError, err.Error(), elapsed, len(message), 0)
@@ -329,7 +383,13 @@ func (r *Runtime) runStream(ctx context.Context, message string, statusCB Status
 	start := time.Now()
 	r.observeLLMTurnStart(observer.LLMPurposeAnswer)
 
-	msgs, err := query(ctx)
+	// Same per-turn cancellation point as ChatWithDetails. ChatStream's
+	// non-streaming fallback delegates to ChatWithDetails and therefore
+	// registers exactly once.
+	turnCtx, releaseTurn := r.beginTurn(ctx, r.CurrentRoom())
+	defer releaseTurn()
+
+	msgs, err := query(turnCtx)
 	if err != nil {
 		elapsed := time.Since(start)
 		r.observeLLMTurnEnd(observer.LLMPurposeAnswer, observer.LLMStatusError, err.Error(), elapsed, len(message), 0)

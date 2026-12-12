@@ -55,6 +55,9 @@ func setupEnv(t *testing.T) *testEnv {
 	ctx := context.Background()
 	require.NoError(t, eng.Init(ctx))
 	require.NoError(t, eng.Start(ctx))
+	// Agent runtimes assemble asynchronously after Start returns. Handler
+	// tests assert against a populated registry, so wait for that phase.
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	h := handlers.New(eng)
 	app := fiber.New(fiber.Config{})

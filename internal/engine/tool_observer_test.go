@@ -38,7 +38,7 @@ func TestEventBusToolObserverRepublishesAspects(t *testing.T) {
 	obs.OnToolEnd(observer.ToolCallEnd{
 		CorpID: "corp-1", AgentID: "ag-1", AgentName: "Alice",
 		Tool: "corpit_send_message", Status: observer.ToolStatusOK,
-		Result: map[string]any{"content": []map[string]any{{"type": "text", "text": "sent"}}},
+		Result:   map[string]any{"content": []map[string]any{{"type": "text", "text": "sent"}}},
 		Duration: 25 * time.Millisecond,
 	})
 

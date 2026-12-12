@@ -164,7 +164,27 @@ func (e *Engine) PatchAgentDefaults(ctx context.Context) error {
 		}
 
 		if changed {
-			cfgJSON, _ := json.Marshal(cfg)
+			// Patch only the keys this function owns. config.AgentConfig does
+			// not model every key stored in agents.config (partner,
+			// provider_profile, model_params, disabled_builtin_tools, ...), so
+			// marshaling the typed struct back would silently erase the agent's
+			// model-service binding on the next restart. Start from the raw
+			// JSON map to preserve unknown keys.
+			var raw map[string]json.RawMessage
+			if ag.Config == "" || json.Unmarshal([]byte(ag.Config), &raw) != nil || raw == nil {
+				raw = map[string]json.RawMessage{}
+			}
+			putRaw := func(key string, value any) {
+				encoded, marshalErr := json.Marshal(value)
+				if marshalErr == nil {
+					raw[key] = encoded
+				}
+			}
+			putRaw("personality", cfg.Personality)
+			putRaw("capabilities", cfg.Capabilities)
+			putRaw("allowed_tools", cfg.AllowedTools)
+			putRaw("tool_mode", cfg.ToolMode)
+			cfgJSON, _ := json.Marshal(raw)
 			ag.Config = string(cfgJSON)
 			if err := e.OrgManager.UpdateAgent(ctx, ag); err != nil {
 				e.logger.Warn("failed to patch agent defaults", "agent", ag.Name, "error", err)

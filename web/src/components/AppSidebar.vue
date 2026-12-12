@@ -9,6 +9,7 @@ import CreateRoomDialog from '@/components/CreateRoomDialog.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { Plus, UsersRound, Search, Trash2, X, AlertCircle } from 'lucide-vue-next'
 import { agentColor, roleIcon } from '@/utils/agentColor'
+import { agentDotClass, agentDotTitle } from '@/utils/agentReadiness'
 import { roomAttention, attributedRooms, type RoomAttentionContext } from '@/utils/roomAttention'
 
 const route = useRoute()
@@ -44,15 +45,6 @@ const groupedAgents = computed(() => {
   }
   return map
 })
-
-function statusColor(status: string): string {
-  switch (status) {
-    case 'idle': return 'bg-success'
-    case 'thinking': return 'bg-warning animate-pulse'
-    case 'speaking': return 'bg-info animate-pulse'
-    default: return 'bg-base-content/20'
-  }
-}
 
 function agentUnread(agentId: string): number {
   const room = roomsStore.findDirectRoom(agentId)
@@ -268,8 +260,10 @@ async function confirmDeleteRoom() {
                 </div>
               </div>
               <div
+                data-testid="status-dot"
                 class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-base-200"
-                :class="statusColor(agent.status)"
+                :class="agentDotClass(agent)"
+                :title="agentDotTitle(agent)"
               ></div>
             </div>
             <div class="flex-1 min-w-0">
@@ -306,8 +300,10 @@ async function confirmDeleteRoom() {
                 </div>
               </div>
               <div
+                data-testid="status-dot"
                 class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-base-200"
-                :class="statusColor(agent.status)"
+                :class="agentDotClass(agent)"
+                :title="agentDotTitle(agent)"
               ></div>
               <span
                 v-if="agentUnread(agent.id) > 0"

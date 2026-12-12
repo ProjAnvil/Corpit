@@ -45,6 +45,7 @@ func TestEngine_ReloadMemoryEngine_SwapUnderConcurrency(t *testing.T) {
 
 	// Boot the engine's memory manager for this corp.
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	// Pre-seed memories.
 	for i := range 5 {
@@ -111,6 +112,7 @@ func TestEngine_ReloadMemoryEngine_PersistsAndRebuilds(t *testing.T) {
 	corp, err := eng.CorpManager.CreateCorp(ctx, "reload-corp", "reload test")
 	require.NoError(t, err)
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	// Verify initial engine is LadyM and working.
 	_, err = eng.MemoryManager.Store(ctx, "agent", memory.ScopeAgent,

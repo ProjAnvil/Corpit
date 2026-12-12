@@ -3,7 +3,8 @@ import { ref, computed, onBeforeUnmount } from 'vue'
 import type { Message } from '@/types'
 import { useCorpStore } from '@/stores/corp'
 import { agentColor, senderIcon } from '@/utils/agentColor'
-import { parseTaskMeta, parseDecisionMeta, parseArtifactMeta, taskActionLabel, decisionActionLabel } from '@/utils/messageHelpers'
+import { parseTaskMeta, parseDecisionMeta, parseArtifactMeta, parseReviewRequestMeta, taskActionLabel, decisionActionLabel } from '@/utils/messageHelpers'
+import ReviewRequestCard from '@/components/ReviewRequestCard.vue'
 import { calendarDayLabel } from '@/utils/time'
 import {
   Settings, ChevronDown, ChevronRight, BrainCircuit,
@@ -73,6 +74,8 @@ const thinkingContent = computed(() => {
 const taskMeta = computed(() => parseTaskMeta(message))
 const decisionMeta = computed(() => parseDecisionMeta(message))
 const artifactMeta = computed(() => parseArtifactMeta(message))
+/** ReviewWaker posts review requests as system messages; metadata carries the task id. */
+const reviewMeta = computed(() => parseReviewRequestMeta(message))
 
 function formatTime(dateStr: string): string {
   if (!dateStr) return ''
@@ -137,8 +140,13 @@ async function copyRawContent(): Promise<void> {
 </script>
 
 <template>
+  <!-- Review request: action card with buttons at the bottom -->
+  <div v-if="isSystem && reviewMeta" class="flex justify-center py-2">
+    <ReviewRequestCard :content="message.content" :task-id="reviewMeta.task_id" />
+  </div>
+
   <!-- System message -->
-  <div v-if="isSystem" class="flex justify-center py-2">
+  <div v-else-if="isSystem" class="flex justify-center py-2">
     <div class="flex items-center gap-1.5 text-xs text-base-content/30 bg-base-200 rounded-full px-3 py-1">
       <Settings class="w-3 h-3" />
       <span>{{ message.content }}</span>

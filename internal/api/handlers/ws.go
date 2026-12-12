@@ -61,6 +61,13 @@ var sseForwardedEventTypes = []engine.EventType{
 	engine.EventStreamDelta,
 	engine.EventStreamEnd,
 	engine.EventRoomCancelled,
+	// Per-agent cancel and room context commands carry targeted SSE events
+	// so the UI can clean up one agent or show the context change.
+	engine.EventAgentCancelled,
+	engine.EventRoomContextChanged,
+	// Asynchronous agent boot reports per-agent progress so the UI can show
+	// the booting dot and the event feed before the engine is fully staffed.
+	engine.EventAgentBootState,
 	engine.EventToolApprovalNeeded,
 	engine.EventToolApprovalResolved,
 	// DSN_30 §5.1: retry / failed events MUST be forwarded to SSE clients or

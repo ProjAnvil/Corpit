@@ -60,6 +60,7 @@ func TestCcStart_DelegatesToFirstCorp(t *testing.T) {
 	require.NoError(t, repository.NewAgentRepo(db.DB).Create(ctx, ag))
 
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop() })
 	assert.Equal(t, EngineStatusRunning, eng.Status())
 	assert.Equal(t, corp.ID, eng.CorpID())
@@ -111,6 +112,7 @@ func TestCcStartWithCorpID_LogFileOpenFailures(t *testing.T) {
 	}
 
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop() })
 	assert.Nil(t, eng.logFile)
 	assert.Nil(t, eng.agentLogFile)
@@ -221,6 +223,7 @@ func TestCcStartWithCorpID_FullBootWithSandboxAndSkills(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	// Agent booted and registered.
 	rt, ok := eng.AgentRegistry.Get(ag.ID)

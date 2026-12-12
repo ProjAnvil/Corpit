@@ -34,6 +34,26 @@ export function parseArtifactMeta(msg: Message): ArtifactMessageMeta | null {
   return meta as unknown as ArtifactMessageMeta
 }
 
+/** Metadata carried by a human-review request posted into a task room. */
+export interface ReviewRequestMeta {
+  task_id: string
+  action: 'review_requested'
+}
+
+/**
+ * Parse a review-request marker from message metadata.
+ *
+ * ReviewWaker writes these as `type: "system"` messages, so the type-gated
+ * parseTaskMeta helper cannot see them. Detection relies on the metadata's
+ * action + task_id instead of the message type.
+ */
+export function parseReviewRequestMeta(msg: Message): ReviewRequestMeta | null {
+  const meta = parseMessageMeta(msg)
+  if (!meta || meta.action !== 'review_requested') return null
+  if (typeof meta.task_id !== 'string' || !meta.task_id) return null
+  return { task_id: meta.task_id, action: 'review_requested' }
+}
+
 /** Label map for task action translations. */
 const TASK_ACTION_LABELS: Record<string, string> = {
   created: '创建任务',
@@ -41,6 +61,7 @@ const TASK_ACTION_LABELS: Record<string, string> = {
   progress: '进度更新',
   completed: '完成任务',
   status_changed: '状态变更',
+  review_requested: '待审核',
 }
 
 /** Label map for decision action translations. */

@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { Copy, Check } from 'lucide-vue-next'
 import type { DecisionRecord } from '@/types'
+import { copyText } from '@/utils/clipboard'
 
 const props = defineProps<{ record: DecisionRecord; selected?: boolean; agentName: string; roomName: string }>()
 
@@ -18,6 +20,16 @@ const engineBadge = computed(() => {
   if (rec.engine_mode === 'error') return { text: '引擎错误', cls: 'badge-error' }
   return { text: `${rec.engine} ${p}`, cls: 'badge-secondary' }
 })
+
+const copiedKey = ref('')
+async function copyId(key: string, value: string) {
+  if (!value) return
+  await copyText(value)
+  copiedKey.value = key
+  setTimeout(() => {
+    if (copiedKey.value === key) copiedKey.value = ''
+  }, 1500)
+}
 </script>
 
 <template>
@@ -42,5 +54,21 @@ const engineBadge = computed(() => {
     <p class="text-sm text-base-content/70 mt-3 line-clamp-2">
       {{ record.thinking_text || record.reasoning || `${record.final_action || 'SILENCE'} · graph ${record.graph_score.toFixed(2)} / semantic ${record.semantic_score.toFixed(2)} / topic ${record.topic_score.toFixed(2)}` }}
     </p>
+    <div class="mt-2 flex items-center gap-3 text-[11px] text-base-content/40 min-w-0">
+      <div class="flex items-center gap-1 min-w-0">
+        <code class="font-mono truncate" :title="record.id">ID {{ record.id }}</code>
+        <button class="btn btn-ghost btn-xs btn-circle shrink-0" title="复制决策 ID" @click.stop="copyId('id', record.id)">
+          <Check v-if="copiedKey === 'id'" class="w-3 h-3 text-success" />
+          <Copy v-else class="w-3 h-3" />
+        </button>
+      </div>
+      <div v-if="record.event_id" class="flex items-center gap-1 min-w-0">
+        <code class="font-mono truncate" :title="record.event_id">MSG {{ record.event_id }}</code>
+        <button class="btn btn-ghost btn-xs btn-circle shrink-0" title="复制消息 ID" @click.stop="copyId('event_id', record.event_id)">
+          <Check v-if="copiedKey === 'event_id'" class="w-3 h-3 text-success" />
+          <Copy v-else class="w-3 h-3" />
+        </button>
+      </div>
+    </div>
   </article>
 </template>

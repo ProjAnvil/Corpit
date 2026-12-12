@@ -7,6 +7,7 @@ package handlers_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,6 +39,8 @@ func hcSetupEnv(t *testing.T) *testEnv {
 	api.Post("/agents/batch-delete", h.BatchDeleteAgents)
 	api.Post("/rooms/:id/members", h.AddRoomMember)
 	api.Post("/rooms/:id/cancel", h.CancelRoom)
+	api.Post("/rooms/:id/agents/:agent_id/cancel", h.CancelAgent)
+	api.Post("/rooms/:id/context", h.ApplyRoomContext)
 	api.Delete("/rooms/:id", h.ArchiveRoom)
 	api.Post("/rooms/:id/read", h.MarkRoomRead)
 	// NOTE: mounted off a distinct path — /rooms/:id is already registered by
@@ -675,6 +678,26 @@ func TestHCUpdateAgentSettings_PartnerSetAndClear(t *testing.T) {
 	resp2 := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+ag.ID+"/settings", `{"partner":""}`)
 	require.Equal(t, http.StatusOK, resp2.StatusCode)
 	assert.NotContains(t, readBody(t, resp2), "partner")
+}
+
+// TestHCUpdateAgentSettings_DisabledBuiltinToolsRoundTrip guards the field
+// the agent settings form submits on every save. The handler previously did
+// not model it, so the stored denylist was erased on each PUT.
+func TestHCUpdateAgentSettings_DisabledBuiltinToolsRoundTrip(t *testing.T) {
+	env := hcSetupEnv(t)
+	ag := hcNewAgent(t, env, "DenylistRoundTrip")
+
+	resp := doPost(t, env.app, http.MethodPut, "/api/v1/agents/"+ag.ID+"/settings",
+		`{"disabled_builtin_tools":["bash","python"]}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, []any{"bash", "python"}, readBody(t, resp)["disabled_builtin_tools"])
+
+	stored, err := env.eng.OrgManager.GetAgent(context.Background(), ag.ID)
+	require.NoError(t, err)
+	var cfg map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stored.Config), &cfg))
+	assert.Equal(t, []any{"bash", "python"}, cfg["disabled_builtin_tools"],
+		"the denylist must persist in agents.config")
 }
 
 // ---------------------------------------------------------------------------

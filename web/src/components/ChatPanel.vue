@@ -11,6 +11,7 @@ import EmojiPicker from '@/components/EmojiPicker.vue'
 import MentionDropdown from '@/components/MentionDropdown.vue'
 import { useChatScroll } from '@/composables/useChatScroll'
 import { agentColor, senderIcon } from '@/utils/agentColor'
+import { parseContextCommand, type ChatContextCommand } from '@/utils/chatCommands'
 import { SendHorizontal, Smile, StopCircle, ArrowDown, ChevronUp, ShieldAlert } from 'lucide-vue-next'
 import type { ApprovalDecision, ToolApproval } from '@/types'
 
@@ -203,9 +204,48 @@ async function handleCancel() {
   }
 }
 
+/** Cancel a single agent's thinking / reply while the others keep running. */
+async function handleCancelAgent(agentId: string) {
+  try {
+    await roomsStore.cancelAgent(roomId, agentId)
+  } catch (error) {
+    console.error('[ChatPanel] per-agent cancel failed', error)
+  }
+}
+
+const contextBusy = ref(false)
+
+/** Run a context command for every agent in the room. */
+async function runContextCommand(action: ChatContextCommand) {
+  if (contextBusy.value) return
+  contextBusy.value = true
+  try {
+    const res = await roomsStore.applyContextCommand(roomId, action)
+    toastStore.push(
+      action === 'clear'
+        ? t('chat.commands.clearSuccess')
+        : t('chat.commands.compactSuccess', { n: res.messages_compacted }),
+      'success',
+    )
+  } catch {
+    toastStore.push(t('chat.commands.failed'), 'error')
+  } finally {
+    contextBusy.value = false
+  }
+}
+
 async function handleSend() {
   const text = input.value.trim()
-  if (!text || sending.value) return
+  if (!text || sending.value || contextBusy.value) return
+  // /clear and /compact act on the room context, not on the message list.
+  const command = parseContextCommand(text)
+  if (command) {
+    input.value = ''
+    drafts.set(roomId, '')
+    persistDraft(roomId)
+    await runContextCommand(command)
+    return
+  }
   sending.value = true
   input.value = ''
   try {
@@ -577,6 +617,7 @@ async function handleStreamingRetry(agentId: string) {
           :key="'stream-' + msgId"
           :entry="stream"
           @retry="handleStreamingRetry"
+          @cancel="handleCancelAgent"
         />
 
         <!-- Resolved approval feedback only. Pending requests are pinned above
@@ -608,6 +649,16 @@ async function handleStreamingRetry(agentId: string) {
                 <span class="loading loading-dots loading-xs text-base-content/40"></span>
               </div>
             </div>
+            <!-- Per-agent cancel sits to the right of the thinking bubble -->
+            <button
+              data-testid="cancel-agent-thinking"
+              class="btn btn-ghost btn-xs btn-square self-center text-base-content/40 hover:text-error"
+              :title="t('chat.cancelAgentTitle')"
+              :aria-label="t('chat.cancelAgentLabel')"
+              @click="handleCancelAgent(agent.id)"
+            >
+              <StopCircle class="w-3.5 h-3.5" />
+            </button>
           </div>
           <!-- Agents that passed (subtle inline indicator, not a message).
                DSN_44: decision-engine passes carry the reason — low
@@ -699,6 +750,28 @@ async function handleStreamingRetry(agentId: string) {
         <span>{{ newCount }} 条新消息</span>
         <span class="badge badge-sm badge-primary">{{ newCount }}</span>
       </button>
+      <!-- Context tools: /clear and /compact apply to every agent in the room -->
+      <div data-testid="context-tools" class="flex items-center gap-2 mb-2 text-[11px] text-base-content/40">
+        <span class="hidden sm:inline">{{ t('chat.commands.hint') }}</span>
+        <button
+          data-testid="command-clear"
+          class="btn btn-ghost btn-xs"
+          :disabled="contextBusy"
+          :title="t('chat.commands.clearTitle')"
+          @click="runContextCommand('clear')"
+        >
+          {{ t('chat.commands.clearLabel') }}
+        </button>
+        <button
+          data-testid="command-compact"
+          class="btn btn-ghost btn-xs"
+          :disabled="contextBusy"
+          :title="t('chat.commands.compactTitle')"
+          @click="runContextCommand('compact')"
+        >
+          {{ t('chat.commands.compactLabel') }}
+        </button>
+      </div>
       <div class="flex gap-3 items-end relative">
         <div class="relative">
           <button
@@ -736,10 +809,11 @@ async function handleStreamingRetry(agentId: string) {
         </div>
         <button
           v-if="isAgentWorking"
+          data-testid="cancel-all"
           class="btn btn-error btn-sm btn-square"
           :disabled="cancelling"
           @click="handleCancel"
-          title="停止回复"
+          :title="t('chat.cancelAllTitle')"
         >
           <StopCircle class="w-4 h-4" />
         </button>

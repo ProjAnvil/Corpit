@@ -214,6 +214,22 @@ func fmtTime(t time.Time) string {
 	return t.Format(time.RFC3339)
 }
 
+// agentProviderProfile reads the model service binding from an agent's config
+// JSON. An empty result means the agent has no bound service. Every frontend
+// readiness indicator derives its state from this value.
+func agentProviderProfile(configJSON string) string {
+	if configJSON == "" {
+		return ""
+	}
+	var cfg struct {
+		ProviderProfile string `json:"provider_profile"`
+	}
+	if json.Unmarshal([]byte(configJSON), &cfg) != nil {
+		return ""
+	}
+	return cfg.ProviderProfile
+}
+
 func toAgentDTO(a *repository.Agent) agentDTO {
 	dto := agentDTO{
 		ID: a.ID, Name: a.Name, Role: a.Role, Level: a.Level,
@@ -223,14 +239,7 @@ func toAgentDTO(a *repository.Agent) agentDTO {
 	}
 	// Surface the credential profile name so the frontend can group agents
 	// by model service (provider config) without per-agent settings calls.
-	if a.Config != "" {
-		var cfg struct {
-			ProviderProfile string `json:"provider_profile"`
-		}
-		if json.Unmarshal([]byte(a.Config), &cfg) == nil {
-			dto.ProviderProfile = cfg.ProviderProfile
-		}
-	}
+	dto.ProviderProfile = agentProviderProfile(a.Config)
 	return dto
 }
 
@@ -402,6 +411,12 @@ func (h *Handler) ListDepartments(c fiber.Ctx) error {
 // Agents
 // ---------------------------------------------------------------------------
 
+// GetBootStatus reports asynchronous agent boot progress and event history.
+// The frontend reads it once on mount, then follows agent.boot_state SSE.
+func (h *Handler) GetBootStatus(c fiber.Ctx) error {
+	return c.JSON(h.eng.BootStatus())
+}
+
 // ListAgents lists all agents in the corp, with optional cursor pagination.
 func (h *Handler) ListAgents(c fiber.Ctx) error {
 	ctx := c.Context()
@@ -413,9 +428,12 @@ func (h *Handler) ListAgents(c fiber.Ctx) error {
 	dtos := make([]agentDTO, 0, len(agents))
 	for _, a := range agents {
 		dto := toAgentDTO(a)
-		// Enrich with runtime status if available
+		// Enrich with runtime status if available. A runtime still assembling
+		// reports booting instead of the stale idle row from the database.
 		if rt, ok := h.eng.AgentRegistry.Get(a.ID); ok {
 			dto.Status = string(rt.GetStatus())
+		} else if h.eng.AgentBooting(a.ID) {
+			dto.Status = string(agent.StatusBooting)
 		}
 		dtos = append(dtos, dto)
 	}
@@ -445,6 +463,8 @@ func (h *Handler) GetAgent(c fiber.Ctx) error {
 	dto := toAgentDTO(a)
 	if rt, ok := h.eng.AgentRegistry.Get(a.ID); ok {
 		dto.Status = string(rt.GetStatus())
+	} else if h.eng.AgentBooting(a.ID) {
+		dto.Status = string(agent.StatusBooting)
 	}
 	if h.eng.SkillRegistry != nil {
 		if counts, err := h.eng.SkillRegistry.CountGrants(ctx, []string{a.ID}); err == nil {
@@ -792,7 +812,9 @@ func (h *Handler) ListMessages(c fiber.Ctx) error {
 		return c.JSON(PageResponse{Items: dtos, NextCursor: nextCursor, HasMore: hasMore})
 	}
 
-	msgs, err := h.eng.ChatRoomManager.GetMessages(ctx, c.Params("id"), page.Limit+1)
+	// Raw history: a /clear boundary trims agent context, not the human's
+	// chat log. The bounded GetMessages is reserved for context assembly.
+	msgs, err := h.eng.ChatRoomManager.GetMessagesUnbounded(ctx, c.Params("id"), page.Limit+1)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
@@ -1720,6 +1742,51 @@ func (h *Handler) CancelRoom(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true})
 }
 
+// roomContextReq is the body of POST /rooms/:id/context.
+type roomContextReq struct {
+	Action string `json:"action"` // clear | compact
+}
+
+// ApplyRoomContext runs the /clear or /compact command for every agent in a
+// room. Persisted chat messages are never deleted — only the context
+// boundary read by context assembly changes.
+func (h *Handler) ApplyRoomContext(c fiber.Ctx) error {
+	var req roomContextReq
+	if err := c.Bind().JSON(&req); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	if req.Action != "clear" && req.Action != "compact" {
+		return fiber.NewError(fiber.StatusBadRequest, "action must be clear or compact")
+	}
+	if err := h.requireRunning(); err != nil {
+		return err
+	}
+	res, err := h.eng.ApplyRoomContext(c.Context(), c.Params("id"), req.Action)
+	if err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return c.JSON(fiber.Map{
+		"ok":                  true,
+		"action":              res.Action,
+		"boundary_message_id": res.BoundaryMessageID,
+		"messages_compacted":  res.MessagesCompacted,
+		"summary_present":     res.SummaryPresent,
+	})
+}
+
+// CancelAgent stops one agent's thinking / streaming generation. The room
+// scheduler is left running; the chat-box cancel button still uses CancelRoom
+// to stop every agent at once.
+func (h *Handler) CancelAgent(c fiber.Ctx) error {
+	if err := h.requireRunning(); err != nil {
+		return err
+	}
+	roomID := c.Params("id")
+	agentID := c.Params("agent_id")
+	cancelled := h.eng.CancelAgent(c.Context(), roomID, agentID)
+	return c.JSON(fiber.Map{"ok": true, "agent_id": agentID, "cancelled": cancelled})
+}
+
 // retryAgentReq is the optional request body for RetryAgent (DSN_30 §5.6.4).
 // An empty body defaults trigger_message_id to "" so the engine picks the
 // room's last non-self message.
@@ -1944,7 +2011,11 @@ type agentSettingsDTO struct {
 	ProviderProfile string   `json:"provider_profile,omitempty"`
 	ExternalSkills  []string `json:"external_skills"`
 	ToolMode        string   `json:"tool_mode"`
-	PermissionMode  string   `json:"permission_mode"`
+	// DisabledBuiltinTools round-trips the per-agent builtin-tool denylist.
+	// The handler previously dropped it on every save, so the form always
+	// reloaded as empty.
+	DisabledBuiltinTools []string `json:"disabled_builtin_tools"`
+	PermissionMode       string   `json:"permission_mode"`
 	// MCP assembly (DSN_40): allow_all_mcp omitted = true (default).
 	MCPServices []string `json:"mcp_services,omitempty"`
 	AllowAllMCP *bool    `json:"allow_all_mcp,omitempty"`
@@ -1998,6 +2069,7 @@ func (h *Handler) GetAgentSettings(c fiber.Ctx) error {
 		ProviderProfile:      cfg.ProviderProfile,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
+		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
 		PermissionMode:       cfg.PermissionMode,
 		MCPServices:          cfg.MCPServices,
 		AllowAllMCP:          cfg.AllowAllMCP,
@@ -2014,16 +2086,17 @@ type agentConfigJSON struct {
 	} `json:"personality"`
 	// Capabilities must round-trip: UpdateAgentSettings rebuilds the config
 	// from this struct, so an absent field is silently erased on save.
-	Capabilities    []string `json:"capabilities"`
-	AllowedTools    []string `json:"allowed_tools"`
-	MaxTurns        int      `json:"max_turns"`
-	ExternalSkills  []string `json:"external_skills"`
-	ToolMode        string   `json:"tool_mode"`
-	PermissionMode  string   `json:"permission_mode"`
-	MCPServices     []string `json:"mcp_services,omitempty"`
-	AllowAllMCP     *bool    `json:"allow_all_mcp,omitempty"`
-	Partner         string   `json:"partner,omitempty"`
-	ProviderProfile string   `json:"provider_profile,omitempty"`
+	Capabilities         []string `json:"capabilities"`
+	AllowedTools         []string `json:"allowed_tools"`
+	MaxTurns             int      `json:"max_turns"`
+	ExternalSkills       []string `json:"external_skills"`
+	ToolMode             string   `json:"tool_mode"`
+	DisabledBuiltinTools []string `json:"disabled_builtin_tools,omitempty"`
+	PermissionMode       string   `json:"permission_mode"`
+	MCPServices          []string `json:"mcp_services,omitempty"`
+	AllowAllMCP          *bool    `json:"allow_all_mcp,omitempty"`
+	Partner              string   `json:"partner,omitempty"`
+	ProviderProfile      string   `json:"provider_profile,omitempty"`
 	// Round-trip preservation (DSN_47 §3.2 MAJOR-2): these keys already live
 	// in agents.config but were previously absent here, so UpdateAgentSettings
 	// silently dropped them on save.
@@ -2058,12 +2131,13 @@ type updateAgentSettingsReq struct {
 	// boot falls back to legacy type+partner credential resolution; a
 	// non-empty value must reference an existing *enabled* provider config
 	// and is resolved by exact name at boot.
-	ProviderProfile *string   `json:"provider_profile,omitempty"`
-	ExternalSkills  *[]string `json:"external_skills,omitempty"`
-	ToolMode        *string   `json:"tool_mode,omitempty"`
-	PermissionMode  *string   `json:"permission_mode,omitempty"`
-	MCPServices     *[]string `json:"mcp_services,omitempty"`
-	AllowAllMCP     *bool     `json:"allow_all_mcp,omitempty"`
+	ProviderProfile      *string   `json:"provider_profile,omitempty"`
+	ExternalSkills       *[]string `json:"external_skills,omitempty"`
+	ToolMode             *string   `json:"tool_mode,omitempty"`
+	DisabledBuiltinTools *[]string `json:"disabled_builtin_tools,omitempty"`
+	PermissionMode       *string   `json:"permission_mode,omitempty"`
+	MCPServices          *[]string `json:"mcp_services,omitempty"`
+	AllowAllMCP          *bool     `json:"allow_all_mcp,omitempty"`
 	// ModelParams (DSN_47 §3.2): nil = leave unchanged; a non-nil object
 	// replaces the stored overrides (an empty `{}` clears them so boot falls
 	// back to the temperament-derived default).
@@ -2124,6 +2198,9 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 			return fiber.NewError(fiber.StatusBadRequest, "tool_mode must be 'restricted' or 'open'")
 		}
 		cfg.ToolMode = mode
+	}
+	if req.DisabledBuiltinTools != nil {
+		cfg.DisabledBuiltinTools = *req.DisabledBuiltinTools
 	}
 	if req.PermissionMode != nil {
 		mode := *req.PermissionMode
@@ -2235,6 +2312,7 @@ func (h *Handler) UpdateAgentSettings(c fiber.Ctx) error {
 		ProviderProfile:      cfg.ProviderProfile,
 		ExternalSkills:       cfg.ExternalSkills,
 		ToolMode:             cfg.ToolMode,
+		DisabledBuiltinTools: cfg.DisabledBuiltinTools,
 		PermissionMode:       cfg.PermissionMode,
 		MCPServices:          cfg.MCPServices,
 		AllowAllMCP:          cfg.AllowAllMCP,

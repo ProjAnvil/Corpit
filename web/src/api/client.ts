@@ -46,6 +46,7 @@ import type {
   CorpTemplate,
   TaskActivity,
   TaskReviewDecision,
+  BootStatus,
 } from '@/types'
 
 const BASE = '/api/v1'
@@ -60,6 +61,13 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     throw new Error(body?.error?.message ?? `HTTP ${res.status}`)
   }
   return res.json()
+}
+
+// --- Boot ---
+
+/** Read asynchronous agent boot progress and its bounded event history. */
+export function getBootStatus(): Promise<BootStatus> {
+  return request<BootStatus>('/boot/status')
 }
 
 // --- Corp ---
@@ -300,6 +308,29 @@ export function markRoomRead(roomId: string): Promise<{ ok: boolean }> {
 export function cancelRoom(roomId: string): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(`/rooms/${encodeURIComponent(roomId)}/cancel`, {
     method: 'POST',
+  })
+}
+
+/** Stop one agent's generation without stopping the other agents in the room. */
+export function cancelAgent(roomId: string, agentId: string): Promise<{ ok: boolean; agent_id: string; cancelled: boolean }> {
+  return request(`/rooms/${encodeURIComponent(roomId)}/agents/${encodeURIComponent(agentId)}/cancel`, {
+    method: 'POST',
+  })
+}
+
+export interface RoomContextResult {
+  ok: boolean
+  action: 'clear' | 'compact'
+  boundary_message_id: string
+  messages_compacted: number
+  summary_present: boolean
+}
+
+/** Apply the /clear or /compact context command to every agent in a room. */
+export function applyRoomContext(roomId: string, action: 'clear' | 'compact'): Promise<RoomContextResult> {
+  return request(`/rooms/${encodeURIComponent(roomId)}/context`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
   })
 }
 

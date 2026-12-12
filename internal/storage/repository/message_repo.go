@@ -109,6 +109,39 @@ func (r *MessageRepo) ListByRoom(ctx context.Context, roomID string, limit int) 
 	return msgs, nil
 }
 
+// ListByRoomSince returns up to limit messages strictly after the anchor, in
+// ascending (chronological) order. It backs the room context boundary set by
+// /clear and /compact: callers get the newest messages of the post-boundary
+// window rather than an unbounded tail. Ordering uses rowid (insertion order)
+// because created_at has only second granularity in SQLite.
+func (r *MessageRepo) ListByRoomSince(ctx context.Context, roomID, afterID string, limit int) ([]*Message, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var afterRowID int64
+	err := r.db.QueryRowContext(ctx,
+		`SELECT rowid FROM messages WHERE id = ?`, afterID).Scan(&afterRowID)
+	if err != nil {
+		return nil, fmt.Errorf("get since message rowid: %w", err)
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, room_id, sender_id, type, content, metadata, reply_to, created_at
+		 FROM messages WHERE room_id = ? AND rowid > ?
+		 ORDER BY rowid DESC LIMIT ?`, roomID, afterRowID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list messages since: %w", err)
+	}
+	defer rows.Close()
+	msgs, err := scanMessages(rows)
+	if err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+		msgs[i], msgs[j] = msgs[j], msgs[i]
+	}
+	return msgs, nil
+}
+
 // ListByRoomAfter returns messages after a given message ID (for polling).
 func (r *MessageRepo) ListByRoomAfter(ctx context.Context, roomID, afterID string) ([]*Message, error) {
 	var afterRowID int64

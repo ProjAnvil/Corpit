@@ -56,31 +56,55 @@ func (e *Engine) normalizeAgentModels(ctx context.Context, agents []*repository.
 	}
 }
 
+// markedDefaultService returns the provider config that model-less agents
+// resolve against, plus its parsed config data. It prefers the row explicitly
+// marked as the corp default. When no mark exists and exactly one service is
+// enabled, that service is the unambiguous default (the pre-flag rule that
+// ensureDefaultServiceMarked persists at the next boot). With 2+ enabled
+// services and no mark it returns nil: the engine never guesses.
+func (e *Engine) markedDefaultService(ctx context.Context) (*repository.ProviderConfig, map[string]string) {
+	if e.ProviderRegistry == nil {
+		return nil, nil
+	}
+	configs, err := e.ProviderRegistry.ListConfigs(ctx)
+	if err != nil {
+		e.logger.Warn("resolve default service: list provider configs failed", "error", err)
+		return nil, nil
+	}
+	var enabled []*repository.ProviderConfig
+	enabledData := make(map[string]map[string]string)
+	for i := range configs {
+		pc := configs[i]
+		if !pc.Enabled {
+			continue
+		}
+		var data map[string]string
+		if json.Unmarshal([]byte(pc.Config), &data) != nil || data == nil {
+			data = map[string]string{}
+		}
+		if data["default"] == "true" {
+			return pc, data
+		}
+		enabled = append(enabled, pc)
+		enabledData[pc.ID] = data
+	}
+	if len(enabled) == 1 {
+		return enabled[0], enabledData[enabled[0].ID]
+	}
+	return nil, nil
+}
+
 // defaultServiceModel returns the pinned model of the provider config
 // explicitly marked as the corp default ("" when none is marked, the marked
 // one is disabled, or it pins no model — the partner default table applies
 // then). Marking is managed by the provider API; ensureDefaultServiceMarked
 // seeds the mark for rows created before the flag existed.
 func (e *Engine) defaultServiceModel(ctx context.Context) (model, name string) {
-	configs, err := e.ProviderRegistry.ListConfigs(ctx)
-	if err != nil {
-		e.logger.Warn("normalize agent model: list provider configs failed", "error", err)
+	pc, data := e.markedDefaultService(ctx)
+	if pc == nil {
 		return "", ""
 	}
-	for i := range configs {
-		pc := configs[i]
-		if !pc.Enabled {
-			continue
-		}
-		var configData map[string]string
-		if err := json.Unmarshal([]byte(pc.Config), &configData); err != nil {
-			continue
-		}
-		if configData["default"] == "true" {
-			return strings.TrimSpace(configData["model"]), pc.Name
-		}
-	}
-	return "", ""
+	return strings.TrimSpace(data["model"]), pc.Name
 }
 
 // ensureDefaultServiceMarked seeds the explicit default mark once: when no

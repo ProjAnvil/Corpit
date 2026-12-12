@@ -31,6 +31,7 @@ func TestCcStartedEngine_SchedulerWiring(t *testing.T) {
 
 	ag := env.addAgent(t, "Wired", "IC", `{}`, "")
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	require.NotNil(t, eng.schedulerLogger)
 
 	// EventDriven scheduler: corp logger + context assembler branches.
@@ -74,6 +75,7 @@ func TestCcStartWithCorpID_SyncRoleTemplatesWarn(t *testing.T) {
 	require.NoError(t, err)
 	// SyncRoleTemplates failure only warns; startup still succeeds.
 	require.NoError(t, eng.StartWithCorpID(ctx7(), corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx7()))
 	t.Cleanup(func() { eng.Stop() })
 }
 

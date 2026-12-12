@@ -15,6 +15,7 @@ type AgentStatus string
 
 const (
 	StatusIdle      AgentStatus = "idle"
+	StatusBooting   AgentStatus = "booting" // runtime assembling after start
 	StatusThinking  AgentStatus = "thinking"
 	StatusSpeaking  AgentStatus = "speaking"
 	StatusWorking   AgentStatus = "working"   // independently working on a task

@@ -93,7 +93,7 @@ function mountPanel(roomId = 'r1') {
     makeAgent({ id: 'a2', name: 'Bob', role: 'ceo' }),
   ]
   // StreamingBubble uses useI18n(); provide a minimal i18n instance.
-  const i18n = createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': {} } })
+  const i18n = createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': {} }, missingWarn: false })
   return mount(ChatPanel, { props: { roomId }, global: { plugins: [i18n] } })
 }
 
@@ -242,7 +242,7 @@ describe('ChatPanel — agent working state is per-room', () => {
     const wrapper = mountPanel('r1')
     roomsStore.streamingMessages.set(...streamEntry('r1'))
     await nextTick()
-    expect(wrapper.find('button[title="停止回复"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="cancel-all"]').exists()).toBe(true)
   })
 
   it('shows Send (not Stop) when agents stream only in ANOTHER room', async () => {
@@ -250,7 +250,7 @@ describe('ChatPanel — agent working state is per-room', () => {
     const wrapper = mountPanel('r1')
     roomsStore.streamingMessages.set(...streamEntry('r2'))
     await nextTick()
-    expect(wrapper.find('button[title="停止回复"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="cancel-all"]').exists()).toBe(false)
   })
 
   it('shows the thinking indicator for agents thinking in the current room', async () => {

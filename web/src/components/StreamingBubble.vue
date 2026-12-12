@@ -5,7 +5,7 @@ import { useCorpStore } from '@/stores/corp'
 import { agentColor, senderIcon } from '@/utils/agentColor'
 import MarkdownRender from 'markstream-vue'
 import type { StreamingEntry } from '@/types'
-import { BrainCircuit, ChevronDown, ChevronRight, RefreshCw, AlertCircle } from 'lucide-vue-next'
+import { BrainCircuit, ChevronDown, ChevronRight, RefreshCw, AlertCircle, StopCircle } from 'lucide-vue-next'
 
 /**
  * StreamingBubble renders an in-flight agent message with a 4-state lifecycle
@@ -30,7 +30,7 @@ const { entry } = defineProps<{ entry: StreamingEntry }>()
  * the parent (ChatPanel) needs to call the (P1) retry API. P0 wires the UI
  * only — the parent's handler is a no-op until P1.
  */
-const emit = defineEmits<{ retry: [agentId: string] }>()
+const emit = defineEmits<{ retry: [agentId: string]; cancel: [agentId: string] }>()
 
 const { t } = useI18n()
 const corpStore = useCorpStore()
@@ -46,6 +46,14 @@ const errorMessageLabel = computed(() => {
 
 /** True when the manual retry button should be disabled (e.g. max_turns). */
 const retryDisabled = computed(() => !entry.retryable)
+
+/** Cancel only this agent's in-flight generation. */
+function onCancel() {
+  emit('cancel', entry.agentId)
+}
+
+/** True while the agent is thinking or replying, i.e. a turn can be stopped. */
+const isGenerating = computed(() => entry.status === 'streaming' || entry.status === 'retrying')
 
 function onRetry() {
   if (retrying.value || retryDisabled.value) return
@@ -186,5 +194,17 @@ function onRetry() {
         </button>
       </div>
     </div>
+
+    <!-- Per-agent cancel sits to the right of the reply bubble -->
+    <button
+      v-if="isGenerating"
+      data-testid="cancel-agent-stream"
+      class="btn btn-ghost btn-xs btn-square self-center text-base-content/40 hover:text-error"
+      :title="t('chat.cancelAgentTitle')"
+      :aria-label="t('chat.cancelAgentLabel')"
+      @click="onCancel"
+    >
+      <StopCircle class="w-3.5 h-3.5" />
+    </button>
   </div>
 </template>

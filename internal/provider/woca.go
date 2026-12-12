@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/projanvil/langchain-golang/core/language"
 	"github.com/projanvil/langchain-golang/core/messages"
@@ -29,20 +28,14 @@ var (
 	_ ReplyDecider           = (*WoCAProvider)(nil)
 )
 
-// wocaEngineMu serializes engine assembly. woca engine v0.3.0 writes a
-// process-global websearch event hook inside BuildAgent without locking it,
-// so concurrent assembly from parallel agent boots would race on that hook.
-var wocaEngineMu sync.Mutex
-
-// wocaNewEngine assembles one engine under the host-level lock. Tests call
-// this wrapper too, so parallel test cases share the same serialization.
+// wocaNewEngine assembles one engine. woca engine v0.4.1 guards its
+// process-global websearch hook, so concurrent assembly is safe. The wrapper
+// keeps one call site for the provider and the tests.
 func wocaNewEngine(ctx context.Context, opts ...engine.Option) (*engine.Engine, error) {
-	wocaEngineMu.Lock()
-	defer wocaEngineMu.Unlock()
 	return engine.New(ctx, opts...)
 }
 
-// WoCAProvider runs one agent on github.com/projanvil/woca/engine v0.3.0.
+// WoCAProvider runs one agent on github.com/projanvil/woca/engine v0.4.1.
 // The Engine is assembled once at boot; every query opens a Session and
 // drains one Ask event stream. Corpit keeps prompt assembly, capability
 // filtering and scheduling above this layer.

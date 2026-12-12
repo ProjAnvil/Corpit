@@ -47,6 +47,16 @@ func NewTopicTracker(shiftThreshold int, prov provider.AIProvider, snapshotRepo 
 	}
 }
 
+// SetProvider attaches the first booted agent's provider. Agent runtimes
+// assemble asynchronously, so the tracker starts with a nil provider.
+func (t *TopicTracker) SetProvider(prov provider.AIProvider) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.prov == nil {
+		t.prov = prov
+	}
+}
+
 // OnMessage processes a new message and updates the topic state.
 // Returns true if a topic shift was detected.
 func (t *TopicTracker) OnMessage(ctx context.Context, roomID string, msg *repository.Message) (bool, error) {

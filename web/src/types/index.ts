@@ -542,6 +542,25 @@ export interface SSEEvent {
   data?: unknown
 }
 
+/** One agent's runtime-assembly transition. Phases: booting | ready | failed | complete. */
+export interface BootEvent {
+  agent_id: string
+  agent_name: string
+  phase: string
+  error?: string
+  timestamp: string
+}
+
+/** Progress of the asynchronous agent boot, plus bounded event history. */
+export interface BootStatus {
+  running: boolean
+  total: number
+  pending: number
+  booted: number
+  failed: number
+  events: BootEvent[]
+}
+
 // Tool approval types (supervised permission mode + DSN_26 boundary tiers)
 export interface ToolApproval {
   id: string
@@ -600,6 +619,8 @@ export interface GraphNode {
   department: string
   dept_id: string
   status: string
+  /** Model service binding; empty = unassigned. Drives the readiness dot. */
+  provider_profile?: string
 }
 
 export interface SocialEdge {

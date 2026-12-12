@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ForceGraph from 'force-graph'
 import type { GraphNode, SocialEdge } from '@/types'
+import { isServiceBound } from '@/utils/agentReadiness'
 
 const props = defineProps<{
   nodes: GraphNode[]
@@ -61,11 +62,17 @@ function nodeColor(node: GraphNode): string {
   return deptColors[key] ?? '#94a3b8'
 }
 
-function statusColor(status: string): string {
-  const normalized = status?.toLowerCase()
-  if (normalized === 'speaking') return '#22c55e'
+// Readiness gate is shared with the sidebar and the member panel: an
+// unassigned agent is yellow regardless of runtime status. Bound agents use
+// the same status colors as the avatar dots (green / yellow / blue).
+const UNASSIGNED_NODE_COLOR = '#eab308'
+
+function statusDotColor(node: GraphNode): string {
+  if (!isServiceBound(node)) return UNASSIGNED_NODE_COLOR
+  const normalized = node.status?.toLowerCase()
+  if (normalized === 'idle') return '#22c55e'
   if (normalized === 'thinking') return '#eab308'
-  if (normalized === 'working' || normalized === 'reporting') return '#38bdf8'
+  if (normalized === 'speaking' || normalized === 'working' || normalized === 'reporting') return '#38bdf8'
   if (normalized === 'offline') return '#64748b'
   return '#94a3b8'
 }
@@ -103,7 +110,7 @@ function drawNode(node: GraphNodeObject, ctx: CanvasRenderingContext2D, globalSc
 
   ctx.beginPath()
   ctx.arc((node.x ?? 0) + radius * 0.72, (node.y ?? 0) - radius * 0.72, 3.5, 0, 2 * Math.PI)
-  ctx.fillStyle = statusColor(node.status)
+  ctx.fillStyle = statusDotColor(node)
   ctx.fill()
   ctx.strokeStyle = '#ffffff'
   ctx.lineWidth = 1

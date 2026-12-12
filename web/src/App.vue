@@ -5,15 +5,19 @@ import { useCorpStore } from '@/stores/corp'
 import { useRoomsStore } from '@/stores/rooms'
 import { useSettingsStore } from '@/stores/settings'
 import { useThemeStore } from '@/stores/theme'
+import { useBootStore } from '@/stores/boot'
 import NavRail from '@/components/NavRail.vue'
 import AppSidebar from '@/components/AppSidebar.vue'
 import ToastHost from '@/components/ToastHost.vue'
+import BootStatusFeed from '@/components/BootStatusFeed.vue'
 
 const corpStore = useCorpStore()
 const roomsStore = useRoomsStore()
 const settingsStore = useSettingsStore()
+const bootStore = useBootStore()
 useThemeStore() // initialise theme on app startup
 const route = useRoute()
+let removeBootListener: ReturnType<typeof roomsStore.subscribeEvents> | null = null
 
 const isChatRoute = computed(() => {
   return route.path === '/' || route.path.startsWith('/chat')
@@ -28,11 +32,16 @@ const showSidebar = computed(() => isChatRoute.value || isAgentsRoute.value)
 onMounted(async () => {
   await corpStore.loadAll()
   await Promise.all([roomsStore.fetchRooms(), settingsStore.fetchAISettings()])
+  // Read boot history first, then follow agent.boot_state over SSE. Boot may
+  // finish before the stream connects, so load() also reconciles the dots.
+  await bootStore.load()
+  removeBootListener = roomsStore.subscribeEvents(bootStore.ingest)
   roomsStore.startSSE()
 })
 
 onUnmounted(() => {
   roomsStore.stopSSE()
+  removeBootListener?.()
 })
 </script>
 
@@ -56,6 +65,9 @@ onUnmounted(() => {
         </div>
       </div>
     </Transition>
+
+    <!-- Asynchronous agent boot progress and event feed -->
+    <BootStatusFeed />
 
     <!-- Global toast notifications -->
     <ToastHost />

@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.3.1] - 2026-12-12
+
+The agent runtime now runs on `github.com/projanvil/woca/engine v0.4.1`. Agent boot is asynchronous, so startup no longer waits for the slowest MCP dial. This release also ships lifecycle boot checks, healthcheck routes, review approvals, per-agent cancel, chat context tools and a boot event feed.
+
+### Added
+- A `Lifecycle` for boot checks and graceful shutdown. `start` prints `Checking <component> ... ok` before forking; `stop` prints `Stopping <component> ... ok` in reverse order. The first failed check reports `reason` and `fix`.
+- `/livez`, `/readyz` and `/startupz` healthcheck routes. `/readyz` checks engine status and pings both databases; `waitForServerReady` polls `/livez` instead of dialing TCP.
+- Copyable decision, message, trigger-message, agent and room IDs on the thinking detail panel and feed cards.
+- A review-request approval card in the chat stream. `review_requested` system messages now render approve / reject actions at the bottom of the card, with zh-CN and en-US labels.
+- Per-agent cancel. `POST /rooms/:id/agents/:agent_id/cancel` stops one agent's turn context and publishes `agent.cancelled`. Cancel buttons sit to the right of the thinking indicator and the streaming bubble. The chat-box button keeps cancel-all semantics.
+- `/clear` and `/compact` context tools in the chat box. `POST /rooms/:id/context` moves a persisted context boundary; `/compact` folds the previous window into a shared summary. Neither command deletes chat messages.
+- Asynchronous agent boot. `Engine.Start` reports `running` before agent runtimes assemble, then builds up to six runtimes concurrently. `agent.boot_state` SSE events carry `booting` / `ready` / `failed` / `complete` phases with progress counters. `GET /api/v1/boot/status` serves the bounded event history for clients that connect late.
+- A boot event feed in the web client. The sidebar dots show yellow (`booting`) while a runtime assembles and turn green (`idle`) after a `ready` event. The feed shows the phase, timestamp and error for each agent in zh-CN and en-US.
+
+### Changed
+- The agent runtime dependency is now `github.com/projanvil/woca/engine v0.4.1`. The `wocaEngineMu` assembly lock is gone: v0.4.1 guards the process-global `websearch` hook, so `engine.New` calls run concurrently.
+- `TopicTracker` starts with no provider. `SetProvider` attaches the first booted runtime's provider.
+- `agent.boot_state` is forwarded on the SSE allowlist. Test hosts call `WaitForAgentBoots` to reach the old synchronous state.
+- `ChatRoomManager.GetMessages` applies the room context boundary and prepends the stored summary. `GetMessagesUnbounded` serves REST pagination, memory hooks and retry trigger lookup from the raw history.
+- A `room_context_state` table (full-schema V33, corp V28) stores the boundary and summary. `MessageRepo.ListByRoomSince` reads the post-boundary window in insertion order.
+- `agent.cancelled` and `room.context_changed` are forwarded on the SSE allowlist.
+
+### Fixed
+- Default-service credential resolution falls back to the marked default or the single enabled service when a legacy `type` + `partner` pair matches nothing.
+- `PatchAgentDefaults` patches raw JSON keys instead of round-tripping through a typed struct, so `provider_profile` and `partner` survive boot.
+- `UpdateAgentSettings` preserves `disabled_builtin_tools`; the team tab refreshes agent data after save.
+- Agent readiness now comes from `web/src/utils/agentReadiness.ts`. Every avatar surface shows yellow when `provider_profile` is empty.
+- Startup no longer blocks on the slowest MCP dial. Measured `corpit start` dropped from 5.10s to 2.14s; the six agent assemblies finish about 1s after the command returns.
+
 ## [0.3.0] - 2026-12-11
 
 The agent runtime now runs on `github.com/projanvil/woca/engine v0.3.0`. Corpit no longer builds its own state graph. This release ships the incremental v0.2.2 / v0.2.3 / v0.2.4 integration, adapts the v0.3.0 breaking provider/model contract, and pins the group-chat decide path with unit, e2e and eval tests.
@@ -195,7 +226,8 @@ First public release. Corpit is an open-source AI-company engine: create a virtu
 - The `RegisterXxx` scheduler-registry methods overwrite an existing entry for the same room without stopping it; the engine's own call paths never do this (IsRunning gate), but direct registry users must not register over a running room. Tracked for v0.2.
 - UI copy is Chinese-first; i18n is not yet wired (planned).
 
-[Unreleased]: https://github.com/ProjAnvil/Corpit/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ProjAnvil/Corpit/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/ProjAnvil/Corpit/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ProjAnvil/Corpit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ProjAnvil/Corpit/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/ProjAnvil/Corpit/compare/v0.1.0...v0.1.1

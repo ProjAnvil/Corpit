@@ -937,6 +937,7 @@ func TestCcEngine_RemainingBranches(t *testing.T) {
 		require.NoError(t, os.RemoveAll(logsDir))
 		require.NoError(t, os.WriteFile(logsDir, []byte("x"), 0o644))
 		require.NoError(t, eng.StartWithCorpID(ctx, bad.ID))
+		require.NoError(t, eng.WaitForAgentBoots(ctx))
 		t.Cleanup(func() { eng.Stop() })
 		assert.Nil(t, eng.logFile)
 	})
@@ -956,6 +957,7 @@ func TestCcEngine_RemainingBranches(t *testing.T) {
 		require.NoError(t, repository.NewAgentRepo(db.DB).Create(ctx, good))
 
 		require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+		require.NoError(t, eng.WaitForAgentBoots(ctx))
 		t.Cleanup(func() { eng.Stop() })
 		_, ok := eng.AgentRegistry.Get(good.ID)
 		assert.True(t, ok)
@@ -982,6 +984,7 @@ func TestCcEngine_RemainingBranches(t *testing.T) {
 		eng.SandboxManager = NewSandboxManager(repository.NewSandboxPolicyRepo(brokenDB.DB), eng.EventBus)
 
 		require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+		require.NoError(t, eng.WaitForAgentBoots(ctx))
 		t.Cleanup(func() { eng.Stop() })
 		_, ok := eng.AgentRegistry.Get(ag.ID)
 		assert.True(t, ok)
@@ -1227,6 +1230,7 @@ func TestCcSupervisedApprovalCallback(t *testing.T) {
 	_ = env.addAgent(t, "Supervised Two", "IC", `{"permission_mode":"supervised"}`, "")
 	eng.ToolApproval.SetTimeout(2 * time.Second)
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	require.NotNil(t, env.cap.opts)
 	require.NotNil(t, env.cap.opts.ToolApprovalCallback)
 

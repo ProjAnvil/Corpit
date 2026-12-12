@@ -1,40 +1,34 @@
 <script setup lang="ts">
-defineProps<{
+import { computed } from 'vue'
+import { statusBadgeClass, statusBadgeLabel } from '@/utils/agentReadiness'
+
+const props = withDefaults(defineProps<{
   status: string
-}>()
+  /** False when no model service is bound. Defaults to true for callers that
+   *  render a bare runtime status without readiness data. */
+  serviceBound?: boolean
+}>(), { serviceBound: true })
 
-function statusLabel(status: string): string {
-  switch (status) {
-    case 'idle': return '空闲'
-    case 'thinking': return '思考中'
-    case 'speaking': return '发言中'
-    case 'offline': return '离线'
-    default: return status
-  }
-}
-
-function badgeClass(status: string): string {
-  switch (status) {
-    case 'idle': return 'badge-success'
-    case 'thinking': return 'badge-warning'
-    case 'speaking': return 'badge-info'
-    case 'offline': return 'badge-ghost'
-    default: return 'badge-ghost'
-  }
-}
+const badge = computed(() => statusBadgeClass(props.status, props.serviceBound))
+const label = computed(() => statusBadgeLabel(props.status, props.serviceBound))
+const pulses = computed(() =>
+  props.serviceBound && (props.status === 'thinking' || props.status === 'speaking'),
+)
 </script>
 
 <template>
-  <span class="badge badge-sm gap-1" :class="badgeClass(status)">
+  <span class="badge badge-sm gap-1" :class="badge">
     <span
       class="w-1.5 h-1.5 rounded-full"
-      :class="{
-        'bg-success-content': status === 'idle',
-        'bg-warning-content animate-pulse': status === 'thinking',
-        'bg-info-content animate-pulse': status === 'speaking',
-        'bg-base-content/30': status === 'offline' || !['idle','thinking','speaking'].includes(status),
-      }"
+      :class="[
+        status === 'booting' || !serviceBound ? 'bg-warning-content'
+          : status === 'idle' ? 'bg-success-content'
+          : status === 'thinking' ? 'bg-warning-content'
+          : status === 'speaking' ? 'bg-info-content'
+          : 'bg-base-content/30',
+        pulses ? 'animate-pulse' : '',
+      ]"
     ></span>
-    {{ statusLabel(status) }}
+    {{ label }}
   </span>
 </template>

@@ -15,10 +15,19 @@ type ChatRoomManager struct {
 	roomRepo    *repository.RoomRepo
 	messageRepo *repository.MessageRepo
 	agentRepo   *repository.AgentRepo
+	contextRepo *repository.RoomContextRepo
 	eventBus    *EventBus
 	corpID      string
 	mu          sync.RWMutex
 	logger      *slog.Logger
+}
+
+// WithRoomContextRepo wires the /clear and /compact boundary store. It is a
+// setter rather than a constructor argument so existing callers (production
+// boot plus the test fixtures) keep their NewChatRoomManager signature.
+func (m *ChatRoomManager) WithRoomContextRepo(repo *repository.RoomContextRepo) *ChatRoomManager {
+	m.contextRepo = repo
+	return m
 }
 
 // NewChatRoomManager creates a new chat room manager.
@@ -278,7 +287,51 @@ func (m *ChatRoomManager) SendMessage(ctx context.Context, roomID, senderID, con
 }
 
 // GetMessages returns recent messages from a room.
+// GetMessages returns the history visible to agent context assembly.
+//
+// /clear and /compact persist a boundary message ID in room_context_state.
+// When a boundary exists, only messages strictly after it are returned, so
+// every scheduler and the ContextAssembler share the same trimmed window.
+// A stored summary is prepended as a synthetic system message. Neither
+// command deletes persisted messages; use GetMessagesUnbounded for the raw
+// chat history (REST pagination, memory hooks, retry trigger lookup).
 func (m *ChatRoomManager) GetMessages(ctx context.Context, roomID string, limit int) ([]*repository.Message, error) {
+	if m.contextRepo == nil {
+		return m.messageRepo.ListByRoom(ctx, roomID, limit)
+	}
+	st, err := m.contextRepo.Get(ctx, roomID)
+	if err != nil {
+		m.logger.Warn("room context state read failed; using unbounded history",
+			"room_id", roomID, "error", err)
+		return m.messageRepo.ListByRoom(ctx, roomID, limit)
+	}
+	if st == nil || st.BoundaryMessageID == "" {
+		return m.messageRepo.ListByRoom(ctx, roomID, limit)
+	}
+	msgs, err := m.messageRepo.ListByRoomSince(ctx, roomID, st.BoundaryMessageID, limit)
+	if err != nil {
+		m.logger.Warn("room context boundary unreadable; using unbounded history",
+			"room_id", roomID, "error", err)
+		return m.messageRepo.ListByRoom(ctx, roomID, limit)
+	}
+	if st.Summary != "" {
+		prefix := &repository.Message{
+			ID:        "context-summary:" + roomID,
+			RoomID:    roomID,
+			SenderID:  "system",
+			Type:      repository.MessageTypeSystem,
+			Content:   "[Conversation context summary]\n" + st.Summary,
+			CreatedAt: st.UpdatedAt,
+		}
+		msgs = append([]*repository.Message{prefix}, msgs...)
+	}
+	return msgs, nil
+}
+
+// GetMessagesUnbounded returns the raw persisted history, ignoring any
+// context boundary. The REST message list and memory hooks use this path so
+// /clear never hides chat history from the human.
+func (m *ChatRoomManager) GetMessagesUnbounded(ctx context.Context, roomID string, limit int) ([]*repository.Message, error) {
 	return m.messageRepo.ListByRoom(ctx, roomID, limit)
 }
 

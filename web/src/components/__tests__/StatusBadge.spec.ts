@@ -47,4 +47,24 @@ describe('StatusBadge', () => {
     const dot = wrapper.find('.rounded-full')
     expect(dot.classes()).not.toContain('animate-pulse')
   })
+
+  it('shows a warning badge for an agent with no bound model service', () => {
+    const wrapper = mount(StatusBadge, { props: { status: 'idle', serviceBound: false } })
+    expect(wrapper.find('.badge').classes()).toContain('badge-warning')
+    expect(wrapper.find('.badge').classes()).not.toContain('badge-success')
+    expect(wrapper.text()).toContain('未分配服务')
+  })
+
+  it('keeps the unassigned warning badge even when runtime status is active', () => {
+    const wrapper = mount(StatusBadge, { props: { status: 'thinking', serviceBound: false } })
+    expect(wrapper.find('.badge').classes()).toContain('badge-warning')
+    expect(wrapper.text()).toContain('未分配服务')
+    expect(wrapper.find('.rounded-full').classes()).not.toContain('animate-pulse')
+  })
+
+  it('keeps the runtime badge when a model service is bound', () => {
+    const wrapper = mount(StatusBadge, { props: { status: 'idle', serviceBound: true } })
+    expect(wrapper.find('.badge').classes()).toContain('badge-success')
+    expect(wrapper.text()).toContain('空闲')
+  })
 })

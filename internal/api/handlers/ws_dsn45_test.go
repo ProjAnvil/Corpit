@@ -27,6 +27,8 @@ var frontendConsumedEventTypes = []engine.EventType{
 	engine.EventAgentPassed,
 	engine.EventAgentRetry,
 	engine.EventAgentFailed,
+	engine.EventAgentCancelled,
+	engine.EventAgentBootState,
 	engine.EventStreamDelta,
 	engine.EventStreamEnd,
 	engine.EventToolApprovalNeeded,

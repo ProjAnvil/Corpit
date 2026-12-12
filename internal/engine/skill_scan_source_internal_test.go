@@ -21,6 +21,7 @@ func TestStartWithCorpID_LoadsPersistedSkillScanSource(t *testing.T) {
 	require.NoError(t, eng.schedulerConfigRepo.UpdateSkillScanSource(ctx, corp.ID, scanDir))
 
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop() })
 
 	got, ok := eng.ExternalSkillScanner.GetSource(config.SourceClaude)
@@ -36,6 +37,7 @@ func TestStartWithCorpID_EmptyScanSourceKeepsDefault(t *testing.T) {
 	require.NoError(t, eng.schedulerConfigRepo.UpdateSkillScanSource(ctx, corp.ID, ""))
 
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop() })
 
 	got, ok := eng.ExternalSkillScanner.GetSource(config.SourceClaude)

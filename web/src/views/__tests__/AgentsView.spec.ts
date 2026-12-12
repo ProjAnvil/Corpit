@@ -12,6 +12,7 @@ import AgentsView from '../AgentsView.vue'
 import { useCorpStore } from '@/stores/corp'
 import zhCN from '@/i18n/zh-CN'
 import * as api from '@/api/client'
+import type { Agent } from '@/types'
 
 // Mutable route stub so tests can drive ?tab= deep links (DSN_47 T22) and
 // the permission-tier cases (T23).
@@ -424,5 +425,42 @@ describe('AgentsView model tab service selector (P1)', () => {
     const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存模型设置') || b.text() === '未更改')
     expect(saveBtn).toBeDefined()
     expect(saveBtn!.text()).toBe('未更改')
+  })
+})
+
+describe('AgentsView header readiness badge', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    routeMock.params = { id: 'a1' }
+    routeMock.query = {}
+  })
+
+  async function mountWithAgent(overrides: Partial<Agent> = {}) {
+    const corpStore = useCorpStore()
+    // AgentsView refreshes the agent list on mount; keep the seeded agent so
+    // the detail header stays rendered.
+    vi.spyOn(corpStore, 'fetchAgents').mockResolvedValue()
+    corpStore.agents = [makeAgent(overrides) as Agent]
+    corpStore.departments = [{ id: 'd1', name: '工程部', created_at: '' }]
+    const wrapper = mount(AgentsView, { global: { plugins: [i18n] } })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('shows a warning badge when no model service is bound', async () => {
+    const wrapper = await mountWithAgent()
+    const badge = wrapper.find('.badge')
+    expect(badge.exists()).toBe(true)
+    expect(badge.classes()).toContain('badge-warning')
+    expect(badge.classes()).not.toContain('badge-success')
+    expect(badge.text()).toContain('未分配服务')
+  })
+
+  it('shows a success badge for a bound idle agent', async () => {
+    const wrapper = await mountWithAgent({ provider_profile: 'deepseek' })
+    const badge = wrapper.find('.badge')
+    expect(badge.classes()).toContain('badge-success')
+    expect(badge.text()).toContain('空闲')
   })
 })

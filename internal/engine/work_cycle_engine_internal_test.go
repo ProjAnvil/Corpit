@@ -27,6 +27,7 @@ func TestEngineStart_RecoversOrphanedRunsBeforeExecuting(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop() })
 
 	runs, err := eng.TaskManager.ListRuns(ctx, task.ID, 0)
@@ -43,6 +44,7 @@ func TestEngine_AssignedTaskRunsInBackgroundAndStopInterrupts(t *testing.T) {
 	eng, corp, _ := ccReadyEngine(t)
 	ctx := t.Context()
 	require.NoError(t, eng.StartWithCorpID(ctx, corp.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	quick := ccCreateAgent(t, eng.DB, corp.ID, "Quick", "SWE", "IC")
 	ccRegisterRuntime(t, eng, quick, &wcProvider{resp: "engine-level report"})

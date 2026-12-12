@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import { setActivePinia, createPinia } from 'pinia'
 import { createRouter, createMemoryHistory, type Router } from 'vue-router'
 import AppSidebar from '../AppSidebar.vue'
+import MembersPanel from '../MembersPanel.vue'
 import { useCorpStore } from '@/stores/corp'
 import { useRoomsStore } from '@/stores/rooms'
 import { useToastStore } from '@/stores/toast'
@@ -112,6 +113,15 @@ function makeRouter(): Router {
 async function mountSidebar(): Promise<VueWrapper> {
   const router = makeRouter()
   router.push('/')
+  await router.isReady()
+  const wrapper = mount(AppSidebar, { global: { plugins: [router] } })
+  await flushPromises()
+  return wrapper
+}
+
+async function mountSidebarAt(path: string): Promise<VueWrapper> {
+  const router = makeRouter()
+  await router.push(path)
   await router.isReady()
   const wrapper = mount(AppSidebar, { global: { plugins: [router] } })
   await flushPromises()
@@ -402,5 +412,63 @@ describe('AppSidebar — group deletion confirm modal', () => {
     await wrapper.findAll('button').find((b) => b.text() === '取消')!.trigger('click')
     expect(wrapper.find('dialog.modal').exists()).toBe(false)
     expect(mockArchiveRoom).not.toHaveBeenCalled()
+  })
+})
+
+describe('AppSidebar — agent readiness dots', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    const corpStore = useCorpStore()
+    corpStore.agents = [
+      makeAgent('unbound', 'Bob'),
+      { ...makeAgent('bound', 'Alice'), provider_profile: 'deepseek' },
+    ]
+  })
+
+  function dotFor(wrapper: VueWrapper, name: string) {
+    const row = rowButton(wrapper, name)!
+    expect(row).toBeTruthy()
+    return row.find('[data-testid="status-dot"]')
+  }
+
+  it('shows a yellow dot for an unassigned agent on the team (agents) route', async () => {
+    const wrapper = await mountSidebarAt('/agents')
+    const dot = dotFor(wrapper, 'Bob')
+    expect(dot.exists()).toBe(true)
+    expect(dot.classes()).toContain('bg-warning')
+    expect(dot.classes()).not.toContain('bg-success')
+    expect(dot.attributes('title')).toContain('未分配模型服务')
+  })
+
+  it('shows a green dot for a bound idle agent on the team (agents) route', async () => {
+    const wrapper = await mountSidebarAt('/agents')
+    const dot = dotFor(wrapper, 'Alice')
+    expect(dot.classes()).toContain('bg-success')
+    expect(dot.attributes('title')).toContain('deepseek')
+  })
+
+  it('shows a yellow dot for an unassigned agent on the chat route', async () => {
+    const wrapper = await mountSidebarAt('/')
+    const dot = dotFor(wrapper, 'Bob')
+    expect(dot.classes()).toContain('bg-warning')
+    expect(dot.classes()).not.toContain('bg-success')
+  })
+
+  it('keeps the runtime pulse for a bound thinking agent on the chat route', async () => {
+    useCorpStore().agents[1]!.status = 'thinking'
+    const wrapper = await mountSidebarAt('/')
+    expect(dotFor(wrapper, 'Alice').classes()).toContain('animate-pulse')
+  })
+
+  it('renders the same readiness as the group-chat member panel', async () => {
+    useRoomsStore().members = [{ agent_id: 'unbound', joined_at: '' }]
+    const sidebar = await mountSidebarAt('/agents')
+    const panel = mount(MembersPanel)
+    const sidebarDot = dotFor(sidebar, 'Bob')
+    const panelDots = panel.findAll('[data-testid="status-dot"]')
+    expect(panelDots).toHaveLength(1)
+    expect(sidebarDot.classes()).toContain('bg-warning')
+    expect(panelDots[0]!.classes()).toContain('bg-warning')
   })
 })

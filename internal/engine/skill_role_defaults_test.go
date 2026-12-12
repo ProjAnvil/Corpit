@@ -19,6 +19,7 @@ func startSeededEngine(t *testing.T) *engine.Engine {
 	ctx := context.Background()
 	require.NoError(t, eng.Init(ctx))
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop() })
 	return eng
 }
@@ -81,6 +82,7 @@ func TestRoleDefaultSkillsPinnedAfterStart(t *testing.T) {
 	// Pinned defaults survive a restart unchanged (idempotent, never wiped).
 	eng.Stop()
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	dt2 := attachmentByName(t, eng, diana.ID, "divergent-thinking")
 	require.NotNil(t, dt2)
 	assert.True(t, dt2.Pinned)
@@ -111,6 +113,7 @@ func TestApplyRoleDefaultKeepsManualGrantUnpinned(t *testing.T) {
 
 	// Boot: role defaults apply, but the manual grant must NOT be upgraded.
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop() })
 
 	fw := attachmentByName(t, eng, charlie.ID, "five-whys")

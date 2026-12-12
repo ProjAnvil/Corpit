@@ -6,6 +6,7 @@ import {
   Plus, UserPlus, X, Check,
 } from 'lucide-vue-next'
 import { agentColor, roleIcon } from '@/utils/agentColor'
+import { agentDotClass, agentDotTitle } from '@/utils/agentReadiness'
 import type { Agent } from '@/types'
 
 const roomsStore = useRoomsStore()
@@ -25,17 +26,8 @@ const availableAgents = computed(() => {
   return corpStore.agents.filter((a) => !memberIds.has(a.id))
 })
 
-
-
-function statusColor(status: string): string {
-  switch (status) {
-    case 'idle': return 'bg-success'
-    case 'thinking': return 'bg-warning animate-pulse'
-    case 'speaking': return 'bg-info animate-pulse'
-    default: return 'bg-base-content/20'
-  }
-}
-
+// Readiness comes from the shared utility so every agent avatar in the app
+// agrees with the group-chat member panel.
 async function handleAddMember(agentId: string) {
   if (!roomsStore.currentRoom || adding.value) return
   adding.value = true
@@ -93,8 +85,10 @@ async function handleAddMember(agentId: string) {
             </div>
           </div>
           <div
+            data-testid="status-dot"
             class="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border-2 border-base-200"
-            :class="statusColor(agent.status)"
+            :class="agentDotClass(agent)"
+            :title="agentDotTitle(agent)"
           ></div>
         </div>
         <div class="flex-1 min-w-0">

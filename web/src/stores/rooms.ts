@@ -13,6 +13,8 @@ import {
   markRoomRead as apiMarkRoomRead,
   searchMessages as apiSearchMessages,
   cancelRoom as apiCancelRoom,
+  cancelAgent as apiCancelAgent,
+  applyRoomContext as apiApplyRoomContext,
   retryAgent as apiRetryAgent,
   connectSSE,
   resolveToolApproval as apiResolveToolApproval,
@@ -217,8 +219,28 @@ export const useRoomsStore = defineStore('rooms', () => {
     waitingRooms.value.delete(roomId)
     thinkingByRoom.value.delete(roomId)
     passedByRoom.value.delete(roomId)
+    passMetaByRoom.value.delete(roomId)
     for (const [msgId, entry] of streamingMessages.value) {
       if (entry.roomId === roomId) streamingMessages.value.delete(msgId)
+    }
+  }
+
+  /**
+   * Clear only one agent's transient state in a room. Per-agent cancel must
+   * not disturb the other agents' thinking or streaming indicators.
+   */
+  function clearAgentTransient(roomId: string, agentId: string) {
+    const thinking = thinkingByRoom.value.get(roomId)
+    if (thinking) {
+      thinking.delete(agentId)
+      if (thinking.size === 0) thinkingByRoom.value.delete(roomId)
+    }
+    passedByRoom.value.get(roomId)?.delete(agentId)
+    passMetaByRoom.value.get(roomId)?.delete(agentId)
+    for (const [msgId, entry] of streamingMessages.value) {
+      if (entry.roomId === roomId && entry.agentId === agentId) {
+        streamingMessages.value.delete(msgId)
+      }
     }
   }
 
@@ -448,6 +470,17 @@ export const useRoomsStore = defineStore('rooms', () => {
     await apiCancelRoom(roomId)
     // Immediate local cleanup: only clear the target room's transient entries; leave other rooms alone (background rooms may still be running)
     clearRoomTransient(roomId)
+  }
+
+  /** Stop one agent's generation; other agents in the room keep running. */
+  async function cancelAgent(roomId: string, agentId: string) {
+    await apiCancelAgent(roomId, agentId)
+    clearAgentTransient(roomId, agentId)
+  }
+
+  /** Apply the /clear or /compact context command and return the result. */
+  async function applyContextCommand(roomId: string, action: 'clear' | 'compact') {
+    return apiApplyRoomContext(roomId, action)
   }
 
   /**
@@ -770,6 +803,14 @@ export const useRoomsStore = defineStore('rooms', () => {
           const roomId = evt.room_id ?? ''
           if (roomId) clearRoomTransient(roomId)
         }
+        if (evt.type === 'agent.cancelled') {
+          // Targeted cleanup: backend stopped one agent's turn context, so
+          // remove only that agent's thinking / streaming entries.
+          const rec = asRecord(evt.data)
+          const roomId = evt.room_id ?? String(rec?.room_id ?? '')
+          const agentId = evt.agent_id ?? String(rec?.agent_id ?? '')
+          if (roomId && agentId) clearAgentTransient(roomId, agentId)
+        }
         if (evt.type === 'room.created') {
           fetchRooms()
         }
@@ -870,6 +911,9 @@ export const useRoomsStore = defineStore('rooms', () => {
     deleteRoom,
     searchInRoom,
     cancelRoom,
+    cancelAgent,
+    applyContextCommand,
+    clearAgentTransient,
     retryAgent,
     resolveApproval,
     findDirectRoom,

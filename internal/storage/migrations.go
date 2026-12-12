@@ -46,6 +46,7 @@ var migrations = []Migration{
 	{Version: 30, SQL: ddlCorpV24},                   // chatrooms.admin_agent_id (room admin approval)
 	{Version: 31, SQL: ddlCorpV25},                   // decision_records.thinking_text (decide-stage reasoning)
 	{Version: 32, SQL: ddlCorpV26},                   // drop chatrooms.phase + scheduler_configs.default_strategy
+	{Version: 33, SQL: ddlCorpV27},                   // room_context_state: /clear and /compact boundary
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -87,6 +88,7 @@ var corpMigrations = []Migration{
 	{Version: 25, SQL: ddlCorpV24},                   // chatrooms.admin_agent_id (room admin approval)
 	{Version: 26, SQL: ddlCorpV25},                   // decision_records.thinking_text (decide-stage reasoning)
 	{Version: 27, SQL: ddlCorpV26},                   // drop chatrooms.phase + scheduler_configs.default_strategy
+	{Version: 28, SQL: ddlCorpV27},                   // room_context_state: /clear and /compact boundary
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -1081,6 +1083,22 @@ CREATE INDEX IF NOT EXISTS idx_decision_records_created ON decision_records(crea
 const ddlCorpV26 = `
 ALTER TABLE chatrooms DROP COLUMN phase;
 ALTER TABLE scheduler_configs DROP COLUMN default_strategy;
+`
+
+// ddlCorpV27 persists the room context boundary used by /clear and /compact.
+//
+// boundary_message_id is the newest message already accounted for by the
+// context state. Every agent's next assembled context reads only messages
+// strictly after it. summary is the folded history produced by /compact and
+// injected as a synthetic system message at the head of that window.
+// Neither command deletes rows from messages: the chat history stays intact.
+const ddlCorpV27 = `
+CREATE TABLE IF NOT EXISTS room_context_state (
+    room_id              TEXT PRIMARY KEY,
+    boundary_message_id  TEXT NOT NULL DEFAULT '',
+    summary              TEXT NOT NULL DEFAULT '',
+    updated_at           TEXT NOT NULL
+);
 `
 
 // ddlGlobalV8 adds the capability grant set to role templates.

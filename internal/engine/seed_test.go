@@ -362,6 +362,7 @@ func TestRebootAgent(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, eng.Init(ctx))
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop() })
 
 	agentRepo := repository.NewAgentRepo(db.DB)
@@ -389,6 +390,7 @@ func TestFireAndShutdown(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, eng.Init(ctx))
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	t.Cleanup(func() { eng.Stop() })
 
 	agentRepo := repository.NewAgentRepo(db.DB)

@@ -33,6 +33,7 @@ func TestSwitchCorp_ReplacesTheRunningTeam(t *testing.T) {
 	require.NoError(t, eng.SeedCorpFromTemplate(ctx, "it-studio", "Alpha", "a", nil))
 	alphaID := eng.CorpID()
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	require.Equal(t, 4, eng.AgentRegistry.Count())
 	assert.Contains(t, runtimeNames(eng), "Alice Chen")
 
@@ -45,6 +46,7 @@ func TestSwitchCorp_ReplacesTheRunningTeam(t *testing.T) {
 	eng.SetCorpID(alphaID)
 
 	require.NoError(t, eng.SwitchCorp(ctx, betaID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	assert.Equal(t, betaID, eng.CorpID())
 	names := runtimeNames(eng)
@@ -72,9 +74,11 @@ func TestSwitchCorp_SameCorpIsANoOp(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, eng.SeedCorpFromTemplate(ctx, "it-studio", "Alpha", "a", nil))
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	id := eng.CorpID()
 	require.NoError(t, eng.SwitchCorp(ctx, id))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	assert.Equal(t, id, eng.CorpID())
 	assert.Equal(t, 4, eng.AgentRegistry.Count(),
@@ -90,6 +94,7 @@ func TestSwitchCorp_ToAnEmptyCorp(t *testing.T) {
 
 	require.NoError(t, eng.SeedCorpFromTemplate(ctx, "it-studio", "Alpha", "a", nil))
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	require.Equal(t, 4, eng.AgentRegistry.Count())
 
 	// A corp created the way POST /corps does: a record, no organization.
@@ -97,6 +102,7 @@ func TestSwitchCorp_ToAnEmptyCorp(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, eng.SwitchCorp(ctx, empty.ID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	assert.Equal(t, empty.ID, eng.CorpID())
 	assert.Empty(t, runtimeNames(eng), "a corp with no team must register no agents")
@@ -114,11 +120,14 @@ func TestSwitchCorp_TwiceInARow(t *testing.T) {
 	betaID := eng.CorpID()
 	eng.SetCorpID(alphaID)
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	require.NoError(t, eng.SwitchCorp(ctx, betaID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	assert.Len(t, runtimeNames(eng), 5)
 
 	require.NoError(t, eng.SwitchCorp(ctx, alphaID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	names := runtimeNames(eng)
 	assert.Len(t, names, 4, "switching back must restore the first corp's team exactly")
 	assert.Contains(t, names, "Alice Chen")
@@ -138,11 +147,14 @@ func TestSwitchCorp_ThenResumeStaysOnTheSameCorp(t *testing.T) {
 	betaID := eng.CorpID()
 	eng.SetCorpID(alphaID)
 	require.NoError(t, eng.Start(ctx))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 	require.NoError(t, eng.SwitchCorp(ctx, betaID))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	// What ResumeCorp now does: restart the corp the engine was running.
 	require.NoError(t, eng.Stop())
 	require.NoError(t, eng.StartWithCorpID(ctx, eng.CorpID()))
+	require.NoError(t, eng.WaitForAgentBoots(ctx))
 
 	assert.Equal(t, betaID, eng.CorpID(), "resume must not fall back to the first corp row")
 	assert.Len(t, runtimeNames(eng), 5)

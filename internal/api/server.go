@@ -89,6 +89,7 @@ func (s *Server) setupRoutes() {
 	api.Post("/departments", h.CreateDepartment)
 
 	// Agents
+	api.Get("/boot/status", h.GetBootStatus)
 	api.Get("/agents", h.ListAgents)
 	api.Get("/agents/:id", h.GetAgent)
 	api.Get("/agents/:id/status", h.GetAgentStatus)
@@ -130,7 +131,9 @@ func (s *Server) setupRoutes() {
 	api.Post("/rooms/:id/messages", h.SendMessage)
 	api.Post("/rooms/:id/read", h.MarkRoomRead)
 	api.Post("/rooms/:id/cancel", h.CancelRoom)
+	api.Post("/rooms/:id/agents/:agent_id/cancel", h.CancelAgent)
 	api.Post("/rooms/:id/agents/:agent_id/retry", h.RetryAgent)
+	api.Post("/rooms/:id/context", h.ApplyRoomContext)
 	api.Put("/rooms/:id/admin", h.UpdateRoomAdmin)
 	api.Delete("/rooms/:id", h.ArchiveRoom)
 

@@ -1,10 +1,35 @@
 <script setup lang="ts">
-import { X } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { X, Copy, Check } from 'lucide-vue-next'
 import type { DecisionRecordDetail } from '@/types'
+import { copyText } from '@/utils/clipboard'
 import ThinkingRadarChart from '@/components/thinking/ThinkingRadarChart.vue'
 
-defineProps<{ record: DecisionRecordDetail | null; loading: boolean; agentName: (id: string) => string; roomName: (id: string) => string }>()
+const props = defineProps<{ record: DecisionRecordDetail | null; loading: boolean; agentName: (id: string) => string; roomName: (id: string) => string }>()
 const emit = defineEmits<{ close: [] }>()
+
+const copiedKey = ref('')
+
+async function copyId(key: string, value: string) {
+  if (!value) return
+  await copyText(value)
+  copiedKey.value = key
+  setTimeout(() => {
+    if (copiedKey.value === key) copiedKey.value = ''
+  }, 1500)
+}
+
+const idRows = computed(() => {
+  const rec = props.record
+  if (!rec) return []
+  return [
+    { key: 'id', label: '决策 ID', value: rec.id },
+    { key: 'event_id', label: '消息 ID', value: rec.event_id },
+    { key: 'trigger_id', label: '触发消息 ID', value: rec.trigger_message?.id ?? '' },
+    { key: 'agent_id', label: 'Agent ID', value: rec.agent_id },
+    { key: 'room_id', label: '房间 ID', value: rec.room_id },
+  ]
+})
 </script>
 
 <template>
@@ -28,6 +53,25 @@ const emit = defineEmits<{ close: [] }>()
         <span class="badge badge-primary">{{ record.decision }}</span>
         <span class="text-xs text-base-content/45">{{ new Date(record.created_at).toLocaleString() }}</span>
       </div>
+
+      <section class="rounded-md bg-base-200 p-3">
+        <h3 class="text-xs font-semibold text-base-content/50 mb-2">标识（点击复制）</h3>
+        <div class="flex flex-col gap-1.5">
+          <div v-for="row in idRows" :key="row.key" class="flex items-center gap-2 min-w-0">
+            <span class="text-[11px] text-base-content/40 w-20 shrink-0">{{ row.label }}</span>
+            <code class="text-xs font-mono truncate flex-1" :title="row.value">{{ row.value || '—' }}</code>
+            <button
+              v-if="row.value"
+              class="btn btn-ghost btn-xs btn-circle shrink-0"
+              :title="`复制 ${row.label}`"
+              @click="copyId(row.key, row.value)"
+            >
+              <Check v-if="copiedKey === row.key" class="w-3 h-3 text-success" />
+              <Copy v-else class="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      </section>
 
       <ThinkingRadarChart
         :graph="record.graph_score"

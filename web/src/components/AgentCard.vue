@@ -2,6 +2,7 @@
 import type { Agent } from '@/types'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { agentColor, roleIcon } from '@/utils/agentColor'
+import { isServiceBound } from '@/utils/agentReadiness'
 
 defineProps<{
   agent: Agent
@@ -20,7 +21,7 @@ defineProps<{
         <div class="font-semibold text-sm">{{ agent.name }}</div>
         <div class="text-xs text-base-content/50 mt-0.5">{{ agent.role }}</div>
       </div>
-      <StatusBadge :status="agent.status" />
+      <StatusBadge :status="agent.status" :service-bound="isServiceBound(agent)" />
     </div>
   </div>
 </template>

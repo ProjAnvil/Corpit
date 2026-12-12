@@ -295,6 +295,23 @@ func (c *summaryBufferCompactor) summarize(ctx context.Context, oldMsgs []*repos
 	return extractProviderText(resp), nil
 }
 
+// SummarizeMessages folds a message window into one summary using the same
+// DSN Appendix B prompt as the per-turn compactor. Exported so the manual
+// /compact command can produce a room-level summary that every agent shares.
+func SummarizeMessages(ctx context.Context, prov provider.AIProvider, msgs []*repository.Message) (string, error) {
+	if prov == nil {
+		return "", fmt.Errorf("no provider available for summarization")
+	}
+	if len(msgs) == 0 {
+		return "", nil
+	}
+	resp, err := prov.QuerySync(ctx, buildCompactionPrompt(msgs), nil)
+	if err != nil {
+		return "", fmt.Errorf("summarization llm call: %w", err)
+	}
+	return strings.TrimSpace(extractProviderText(resp)), nil
+}
+
 // extractProviderText concatenates all text content blocks from a
 // provider response. Mirrors the pattern in
 // internal/memory/distill.go:68-75.

@@ -17,6 +17,7 @@ import AgentMcpReadonly from '@/components/mcp/AgentMcpReadonly.vue'
 import { agentColor, roleIcon } from '@/utils/agentColor'
 import { PARTNER_MODEL_CANDIDATES, PARTNER_MODEL_HINTS, RETIRED_MODEL_ALIASES } from '@/constants/models'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { isServiceBound } from '@/utils/agentReadiness'
 import {
   Users, Brain, Wrench, Bot, Thermometer, Save, Check,
   Puzzle, Lock, Plus, Trash2, X, ShieldCheck, ShieldOff, User, ShieldAlert,
@@ -461,6 +462,9 @@ async function handleSave() {
       permission_mode: permissionTier.value,
     })
     settings.value = updated
+    // The team overview groups agents by provider_profile from the store.
+    // Refresh it so a saved service binding is visible immediately.
+    await corpStore.fetchAgents()
     success.value = '保存成功'
     setTimeout(() => (success.value = ''), 2000)
   } catch (e) {
@@ -834,7 +838,9 @@ const overviewServices = computed(() =>
 const overviewGroups = computed(() => {
   const byProfile = new Map<string, typeof corpStore.agents>()
   for (const a of corpStore.agents) {
-    const key = a.provider === 'langchain' ? (a.provider_profile ?? '') : ''
+    // Use the shared readiness rule so the unassigned group matches the
+    // yellow avatar dots in the sidebar and the group-chat member panel.
+    const key = isServiceBound(a) ? a.provider_profile!.trim() : ''
     if (!byProfile.has(key)) byProfile.set(key, [])
     byProfile.get(key)!.push(a)
   }
@@ -1003,7 +1009,7 @@ async function confirmBatchRebind() {
           <span>{{ levelLabel(agent.level) }}</span>
         </div>
       </div>
-      <StatusBadge :status="agent.status" />
+      <StatusBadge :status="agent.status" :service-bound="isServiceBound(agent)" />
       <button class="btn btn-ghost btn-sm" @click="openCreateModalFresh" title="新增成员">
         <Plus class="w-4 h-4" />
       </button>

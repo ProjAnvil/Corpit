@@ -22,7 +22,7 @@ func recordEpisodicReply(ctx context.Context, memMgr *memory.Manager, chatMgr *C
 	if memMgr == nil || chatMgr == nil {
 		return
 	}
-	msgs, err := chatMgr.GetMessages(ctx, roomID, 1)
+	msgs, err := chatMgr.GetMessagesUnbounded(ctx, roomID, 1)
 	if err != nil || len(msgs) == 0 {
 		return
 	}

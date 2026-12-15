@@ -76,6 +76,11 @@ func (s *Server) setupRoutes() {
 
 	api := s.app.Group("/api/v1")
 
+	// A2A Agent Card: read-only discovery (DSN_55 §4.4), no delegation.
+	agentCard := handlers.NewAgentCardHandler(s.engine, s.mcpServer)
+	s.app.Get("/.well-known/agent-card.json", agentCard)
+	api.Get("/agent-card", agentCard)
+
 	// Corp
 	api.Get("/corp", h.GetCorp)
 	api.Get("/corps", h.ListCorps)

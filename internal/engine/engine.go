@@ -810,6 +810,7 @@ func (e *Engine) bootAgent(ctx context.Context, agentRec *repository.Agent) erro
 	}
 
 	opts := &provider.QueryOptions{
+		AgentID:      agentRec.ID,
 		SystemPrompt: systemPrompt,
 		Model:        agentModel,
 		MaxTurns:     maxTurns,

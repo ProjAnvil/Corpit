@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	wocaengine "github.com/projanvil/woca/engine"
 
 	"github.com/ProjAnvil/Corpit/internal/provider"
 )
@@ -94,6 +96,31 @@ var (
 // DefaultApprovalTimeout is the default time to wait for a human decision.
 const DefaultApprovalTimeout = 5 * time.Minute
 
+// CheckpointResumeProvider is the capability surface of a provider that
+// parks deferred interrupts in a durable checkpoint. It is deliberately NOT
+// part of provider.AIProvider: the engine reaches it with a probe (same
+// pattern as ReplyDecider/Unwrap), so alternative providers stay untouched.
+type CheckpointResumeProvider interface {
+	PendingInterrupts() []wocaengine.Interrupt
+	ResumeFromCheckpoint(ctx context.Context, answers ...wocaengine.CardAnswer) error
+}
+
+// checkpointHealth is an optional capability a provider exposes when its
+// durable saver could not be attached (e.g. a read-only CORPIT_HOME).
+type checkpointHealth interface{ CheckpointDegraded() bool }
+
+// checkpointPause is one rehydrated pause ask registered as an ordinary
+// approval card. CardKey is the woca NS used to address the resume answer;
+// callID is the single ask this card decides (woca answers the other asks of
+// the same round with deny when they are absent from the decisions map).
+type checkpointPause struct {
+	approval PendingApproval
+	cardKey  string
+	callID   string
+	kind     string
+	provider CheckpointResumeProvider
+}
+
 // ToolApprovalManager handles human-in-the-loop tool authorization.
 // When an agent operates in "supervised" permission mode, every tool-use
 // request from the Claude CLI is routed through this manager.
@@ -104,16 +131,227 @@ type ToolApprovalManager struct {
 	eventBus     *EventBus
 	timeout      time.Duration
 	logger       *slog.Logger
+
+	// checkpointPauses is the durable view: pauses rehydrated from the
+	// provider's saver after a process restart. The legacy pending map stays
+	// the fast in-process lane; ListPending merges both.
+	checkpointPauses map[string]*checkpointPause
+	degradedAgents   map[string]bool
 }
 
 // NewToolApprovalManager creates a new manager with the given event bus.
 func NewToolApprovalManager(eventBus *EventBus) *ToolApprovalManager {
 	return &ToolApprovalManager{
-		pending:  make(map[string]*PendingApproval),
-		eventBus: eventBus,
-		timeout:  DefaultApprovalTimeout,
-		logger:   slog.With("component", "tool_approval"),
+		pending:          make(map[string]*PendingApproval),
+		checkpointPauses: make(map[string]*checkpointPause),
+		degradedAgents:   make(map[string]bool),
+		eventBus:         eventBus,
+		timeout:          DefaultApprovalTimeout,
+		logger:           slog.With("component", "tool_approval"),
 	}
+}
+
+// CheckpointDegraded reports whether any registered provider could not
+// attach the durable saver. Callers can then distinguish "no approvals"
+// from "checkpoint persistence unavailable".
+func (m *ToolApprovalManager) CheckpointDegraded() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, degraded := range m.degradedAgents {
+		if degraded {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckpointResumeProviderFor walks the provider middleware chain (the
+// LoggingProvider/MetricsProvider wrappers expose Unwrap) and returns the
+// checkpoint capability when the inner provider has it.
+func CheckpointResumeProviderFor(p provider.AIProvider) (CheckpointResumeProvider, bool) {
+	for range 8 {
+		if cp, ok := p.(CheckpointResumeProvider); ok {
+			return cp, true
+		}
+		u, ok := p.(interface{ Unwrap() provider.AIProvider })
+		if !ok {
+			return nil, false
+		}
+		p = u.Unwrap()
+	}
+	return nil, false
+}
+
+// checkpointAsksFor returns one approval card per ask of a woca pause view.
+// An "approvals" card bundles every ask of a round (one CallID each); the
+// other kinds are a single call-ID-less ask answered by "y"/"n". Keeping one
+// card per ask means the displayed tool/args match exactly what the human's
+// decision will answer.
+func checkpointAsksFor(i wocaengine.Interrupt) []checkpointAsk {
+	switch i.Kind {
+	case "approvals":
+		if i.Approvals == nil {
+			return nil
+		}
+		out := make([]checkpointAsk, 0, len(i.Approvals.Asks))
+		for _, a := range i.Approvals.Asks {
+			out = append(out, checkpointAsk{
+				callID: a.CallID, toolName: a.ToolName, input: a.ToolArgs,
+			})
+		}
+		return out
+	case "permission", "subagent_permission":
+		name, args := "", map[string]any(nil)
+		if i.Permission != nil {
+			name, args = i.Permission.ToolName, i.Permission.ToolArgs
+		}
+		return []checkpointAsk{{toolName: name, input: args}}
+	}
+	return nil
+}
+
+type checkpointAsk struct {
+	callID   string
+	toolName string
+	input    map[string]any
+}
+
+// checkpointAnswerFor maps one Corpit approval decision onto the woca
+// CardAnswer for a parked card: CardAnswer{Key: NS, Value: ApprovalAnswer{
+// Decisions[callID] = AskDecisionView{Outcome, Grant}}}. Grant "session"
+// mirrors the "always_allow" decision; deny never grants.
+func checkpointAnswerFor(p *checkpointPause, resp ApprovalResponse) wocaengine.CardAnswer {
+	if p.kind == "permission" || p.kind == "subagent_permission" {
+		value := "n"
+		if resp.Decision == DecisionAllow || resp.Decision == DecisionAlwaysAllow {
+			value = "y"
+		}
+		return wocaengine.CardAnswer{Key: p.cardKey, Value: value}
+	}
+	view := wocaengine.AskDecisionView{Outcome: "deny"}
+	switch resp.Decision {
+	case DecisionAllow, DecisionAlwaysAllow:
+		view.Outcome = "allow"
+		if resp.Decision == DecisionAlwaysAllow {
+			view.Grant = "session"
+		}
+	}
+	return wocaengine.CardAnswer{
+		Key: p.cardKey,
+		Value: wocaengine.ApprovalAnswer{Decisions: map[string]wocaengine.AskDecisionView{
+			p.callID: view,
+		}},
+	}
+}
+
+// RegisterCheckpointProvider attaches one booted agent's provider and
+// reconciles its rehydrated pauses against the manager's durable view. Ids
+// derive from agent id + card key + call id, so repeated boot registrations
+// are idempotent: only NEW ids are published on the SSE approval channel,
+// and pauses the provider no longer reports are dropped (with a resolved
+// event so the frontend removes the stale card).
+func (m *ToolApprovalManager) RegisterCheckpointProvider(agentID, agentName string, p CheckpointResumeProvider) []PendingApproval {
+	if p == nil {
+		return nil
+	}
+	if health, ok := p.(checkpointHealth); ok {
+		m.mu.Lock()
+		m.degradedAgents[agentID] = health.CheckpointDegraded()
+		m.mu.Unlock()
+		if health.CheckpointDegraded() {
+			m.logger.Warn("checkpoint persistence degraded",
+				"degraded", true, "agent_id", agentID,
+				"impact", "an empty approval list may mean the saver is unavailable")
+		}
+	}
+
+	interrupts := p.PendingInterrupts()
+	type card struct {
+		approval PendingApproval
+		ask      checkpointAsk
+		view     wocaengine.Interrupt
+	}
+	cards := make([]card, 0, len(interrupts))
+	live := make(map[string]bool, len(interrupts))
+	for _, i := range interrupts {
+		for _, ask := range checkpointAsksFor(i) {
+			seed := agentID + "|" + i.NS + "|" + ask.callID
+			id := uuid.NewSHA1(uuid.Nil, []byte(seed)).String()
+			live[id] = true
+			cards = append(cards, card{
+				approval: PendingApproval{
+					ID:        id,
+					AgentID:   agentID,
+					AgentName: agentName,
+					ToolName:  ask.toolName,
+					Input:     sanitizeInput(ask.input),
+					CreatedAt: time.Now(),
+				},
+				ask:  ask,
+				view: i,
+			})
+		}
+	}
+
+	m.mu.Lock()
+	var stale []*checkpointPause
+	for id, cp := range m.checkpointPauses {
+		if cp.approval.AgentID == agentID && !live[id] {
+			stale = append(stale, cp)
+			delete(m.checkpointPauses, id)
+		}
+	}
+	var added []card
+	for _, c := range cards {
+		if _, exists := m.checkpointPauses[c.approval.ID]; exists {
+			continue
+		}
+		m.checkpointPauses[c.approval.ID] = &checkpointPause{
+			approval: c.approval, cardKey: c.view.NS, callID: c.ask.callID,
+			kind: c.view.Kind, provider: p,
+		}
+		added = append(added, c)
+	}
+	m.mu.Unlock()
+
+	for _, cp := range stale {
+		m.eventBus.Publish(Event{
+			Type:    EventToolApprovalResolved,
+			AgentID: agentID,
+			Data: map[string]any{
+				"approval_id": cp.approval.ID,
+				"tool_name":   cp.approval.ToolName,
+				"decision":    string(DecisionDeny),
+				"message":     "checkpoint pause no longer pending",
+				// Not a human decision: the frontend drops the card without
+				// showing a "user chose deny" indicator.
+				"timed_out": true,
+			},
+		})
+	}
+	for _, c := range added {
+		m.eventBus.Publish(Event{
+			Type:    EventToolApprovalNeeded,
+			AgentID: agentID,
+			Data: map[string]any{
+				"approval_id": c.approval.ID,
+				"agent_id":    agentID,
+				"agent_name":  agentName,
+				"tool_name":   c.approval.ToolName,
+				"input":       c.approval.Input,
+				"created_at":  c.approval.CreatedAt.Format(time.RFC3339),
+				"checkpoint":  true,
+				"card_key":    c.view.NS,
+				"call_id":     c.ask.callID,
+			},
+		})
+	}
+
+	registered := make([]PendingApproval, 0, len(cards))
+	for _, c := range cards {
+		registered = append(registered, c.approval)
+	}
+	return registered
 }
 
 // SetTimeout overrides the default approval timeout. Used for testing.
@@ -236,10 +474,17 @@ func (m *ToolApprovalManager) Resolve(approvalID string, resp ApprovalResponse) 
 	if ok {
 		delete(m.pending, approvalID)
 	}
+	pause := m.checkpointPauses[approvalID]
+	if pause != nil {
+		delete(m.checkpointPauses, approvalID)
+	}
 	m.mu.Unlock()
 
-	if !ok {
+	if !ok && pause == nil {
 		return ErrApprovalNotFound
+	}
+	if pause != nil {
+		return m.resolveCheckpointPause(approvalID, pause, resp)
 	}
 
 	// If this is an "always" decision, record a session rule. The rule carries
@@ -271,11 +516,73 @@ func (m *ToolApprovalManager) Resolve(approvalID string, resp ApprovalResponse) 
 	return nil
 }
 
-// ListPending returns all currently pending approval requests.
+// resolveCheckpointPause delivers a human decision to a paused run that
+// survived a process restart. The card stays registered when the
+// continuation fails, so the operator can retry instead of losing it.
+func (m *ToolApprovalManager) resolveCheckpointPause(approvalID string, pause *checkpointPause, resp ApprovalResponse) error {
+	if err := pause.provider.ResumeFromCheckpoint(context.Background(), checkpointAnswerFor(pause, resp)); err != nil {
+		m.mu.Lock()
+		m.checkpointPauses[approvalID] = pause
+		m.mu.Unlock()
+		return fmt.Errorf("resume checkpoint approval: %w", err)
+	}
+
+	card := pause.approval
+	// One resume answers the whole woca round: unanswered asks of the same
+	// card are denied upstream, so their cards must not stay actionable.
+	m.dropSiblingCheckpointPauses(pause)
+	if resp.Decision == DecisionAlwaysAllow || resp.Decision == DecisionAlwaysDeny {
+		m.addSessionRuleBoundary(card.AgentID, card.ToolName, card.BoundaryKey, resp.Decision)
+	}
+	m.eventBus.Publish(Event{
+		Type:    EventToolApprovalResolved,
+		RoomID:  card.RoomID,
+		AgentID: card.AgentID,
+		Data: map[string]any{
+			"approval_id": approvalID,
+			"tool_name":   card.ToolName,
+			"decision":    string(resp.Decision),
+			"message":     resp.Message,
+		},
+	})
+	m.logger.Info("checkpoint approval resolved",
+		"approval_id", approvalID, "decision", resp.Decision, "card_key", pause.cardKey)
+	return nil
+}
+
+// dropSiblingCheckpointPauses removes cards addressing other asks of the
+// same woca pause round and closes them on the SSE channel.
+func (m *ToolApprovalManager) dropSiblingCheckpointPauses(pause *checkpointPause) {
+	m.mu.Lock()
+	var siblings []*checkpointPause
+	for id, cp := range m.checkpointPauses {
+		if cp.cardKey == pause.cardKey && cp.approval.AgentID == pause.approval.AgentID {
+			siblings = append(siblings, cp)
+			delete(m.checkpointPauses, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, cp := range siblings {
+		m.eventBus.Publish(Event{
+			Type:    EventToolApprovalResolved,
+			AgentID: cp.approval.AgentID,
+			Data: map[string]any{
+				"approval_id": cp.approval.ID,
+				"tool_name":   cp.approval.ToolName,
+				"decision":    string(DecisionDeny),
+				"message":     "superseded by the resumed pause round",
+				"timed_out":   true,
+			},
+		})
+	}
+}
+
+// ListPending returns all currently pending approval requests, merging the
+// in-process lane with pauses rehydrated from durable checkpoints.
 func (m *ToolApprovalManager) ListPending() []PendingApproval {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	result := make([]PendingApproval, 0, len(m.pending))
+	result := make([]PendingApproval, 0, len(m.pending)+len(m.checkpointPauses))
 	for _, p := range m.pending {
 		result = append(result, PendingApproval{
 			ID:          p.ID,
@@ -287,6 +594,9 @@ func (m *ToolApprovalManager) ListPending() []PendingApproval {
 			RoomID:      p.RoomID,
 			BoundaryKey: p.BoundaryKey,
 		})
+	}
+	for _, cp := range m.checkpointPauses {
+		result = append(result, cp.approval)
 	}
 	return result
 }

@@ -20,6 +20,10 @@ const (
 	ToolStatusError            = "error"
 	ToolStatusPermissionDenied = "permission_denied"
 	ToolStatusRateLimited      = "rate_limited"
+	// ToolStatusIdempotentReplay marks a call served from the idempotency
+	// result cache. No tool executes, so it is not an error and carries no
+	// execution latency.
+	ToolStatusIdempotentReplay = "idempotent_replay"
 )
 
 // ToolCallStart is broadcast before a tool invocation is attempted. It fires

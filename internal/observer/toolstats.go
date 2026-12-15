@@ -19,6 +19,7 @@ type ToolStatsSnapshot struct {
 	Tool    string
 	Calls   int64
 	Errors  int64 // status != ok (handler errors + rejections)
+	Replays int64 // settled from the idempotency cache, no handler execution
 	Total   time.Duration
 	Max     time.Duration
 	Mean    time.Duration
@@ -32,13 +33,14 @@ type ToolStatsSnapshot struct {
 //
 // The zero value is NOT ready; construct with NewToolStats.
 type ToolStats struct {
-	mu     sync.Mutex
+	mu      sync.Mutex
 	perTool map[string]*toolStatsAccumulator
 }
 
 type toolStatsAccumulator struct {
 	calls    int64
 	errors   int64
+	replays  int64
 	total    time.Duration
 	max      time.Duration
 	started  int64
@@ -71,6 +73,10 @@ func (t *ToolStats) OnToolEnd(end ToolCallEnd) {
 	defer t.mu.Unlock()
 	acc := t.acc(end.Tool)
 	acc.calls++
+	if end.Status == ToolStatusIdempotentReplay {
+		acc.replays++
+		return // cached result: no execution, no error, no latency
+	}
 	if end.Status != ToolStatusOK {
 		acc.errors++
 		return // rejections carry no execution latency
@@ -109,12 +115,14 @@ func (t *ToolStats) Snapshot() []ToolStatsSnapshot {
 			Tool:    tool,
 			Calls:   acc.calls,
 			Errors:  acc.errors,
+			Replays: acc.replays,
 			Total:   acc.total,
 			Max:     acc.max,
 			Started: acc.started,
 		}
-		if acc.calls > 0 && acc.calls > acc.errors {
-			snap.Mean = acc.total / time.Duration(acc.calls-acc.errors)
+		executed := acc.calls - acc.errors - acc.replays
+		if executed > 0 {
+			snap.Mean = acc.total / time.Duration(executed)
 		}
 		snap.P95 = percentile(acc.samples, 0.95)
 		out = append(out, snap)

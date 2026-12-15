@@ -101,6 +101,13 @@ func (e *Engine) startAgentBoots(agents []*repository.Agent) {
 			rec := rec
 			g.Go(func() error {
 				err := e.bootAgent(ctx, rec)
+				if err == nil {
+					// DSN_55 §4.2: a successful boot attaches the agent's
+					// durable checkpoint thread. Register any pause the
+					// previous process left behind as an approval card;
+					// RecoverInterruptedRuns still owns task_runs cleanup.
+					e.recoverAgentCheckpoints(rec)
+				}
 				e.finishAgentBoot(rec, err)
 				return nil
 			})
@@ -145,6 +152,32 @@ func (e *Engine) finishAgentBoot(rec *repository.Agent, err error) {
 		}
 	}
 	e.publishBootState(rec.ID, rec.Name, phase, reason)
+}
+
+// recoverAgentCheckpoints rehydrates cross-process deferred interrupts for
+// one booted agent and publishes them on the existing approval-card SSE
+// channel (EventToolApprovalNeeded, forwarded alongside task.review_requested
+// in the SSE whitelist). This does not replace RecoverInterruptedRuns, which
+// still sweeps interrupted task_runs; here we only make paused runs
+// approvable again. Providers without the checkpoint capability are ignored.
+func (e *Engine) recoverAgentCheckpoints(rec *repository.Agent) []PendingApproval {
+	if e.ToolApproval == nil || e.AgentRegistry == nil || rec == nil {
+		return nil
+	}
+	rt, ok := e.AgentRegistry.Get(rec.ID)
+	if !ok || rt == nil || rt.GetProvider() == nil {
+		return nil
+	}
+	cp, ok := CheckpointResumeProviderFor(rt.GetProvider())
+	if !ok {
+		return nil
+	}
+	cards := e.ToolApproval.RegisterCheckpointProvider(rec.ID, rec.Name, cp)
+	if len(cards) > 0 {
+		e.logger.Info("recovered checkpoint pauses as approval cards",
+			"agent", rec.Name, "agent_id", rec.ID, "count", len(cards))
+	}
+	return cards
 }
 
 // publishBootState appends the event to the bounded history and emits it on

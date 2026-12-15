@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,50 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestMain isolates the whole provider suite from the developer's real
+// CORPIT_HOME: wocaCheckpointDir falls back to config.HomeDir(), so tests
+// that build engine options with an empty QueryOptions would otherwise
+// create ~/.corpit/checkpoints/checkpoints.db. Leftover saver handles are
+// closed before the temp home is removed.
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "corpit-provider-tests-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "provider TestMain: create temp CORPIT_HOME:", err)
+		os.Exit(1)
+	}
+	prev, had := os.LookupEnv("CORPIT_HOME")
+	if err := os.Setenv("CORPIT_HOME", home); err != nil {
+		fmt.Fprintln(os.Stderr, "provider TestMain: set CORPIT_HOME:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	closeAllWocaCheckpointSavers()
+	if had {
+		_ = os.Setenv("CORPIT_HOME", prev)
+	} else {
+		_ = os.Unsetenv("CORPIT_HOME")
+	}
+	_ = os.RemoveAll(home)
+	os.Exit(code)
+}
+
+// TestProviderSuite_UsesIsolatedCorpHome guards the TestMain isolation:
+// option-mapping tests with an empty QueryOptions must create the durable
+// saver under the suite's temp CORPIT_HOME, never under the real home.
+func TestProviderSuite_UsesIsolatedCorpHome(t *testing.T) {
+	home := os.Getenv("CORPIT_HOME")
+	require.NotEmpty(t, home, "TestMain must set an isolated CORPIT_HOME")
+	assert.Equal(t, filepath.Join(home, "checkpoints"), wocaCheckpointDir(&QueryOptions{}))
+
+	var got engine.Options
+	for _, fn := range wocaCheckpointOptions(&QueryOptions{}) {
+		fn(&got)
+	}
+	require.NotNil(t, got.Storage.Saver)
+	_, err := os.Stat(filepath.Join(home, "checkpoints", "checkpoints.db"))
+	require.NoError(t, err, "the checkpoint db must live under the isolated home")
+}
 
 func TestNewWoCAProvider_AllPartners(t *testing.T) {
 	for _, partner := range []string{PartnerAnthropic, PartnerOpenAI, PartnerOllama, PartnerGemini} {
@@ -95,6 +140,7 @@ func TestWocaEngineOptions_MapsHostPlane(t *testing.T) {
 	require.NoError(t, err)
 
 	opts := &QueryOptions{
+		AgentID:        "agent-approval-test",
 		SystemPrompt:   "you are a corp agent",
 		Model:          "claude-sonnet-4-5",
 		MaxTurns:       12,
@@ -143,7 +189,10 @@ func TestWocaEngineOptions_MapsHostPlane(t *testing.T) {
 	assert.Equal(t, "scope constraint", injector.CompactContext(context.Background()))
 	_, isGuard := got.Plugins[0].(engine.ToolGuard)
 	assert.False(t, isGuard, "no observer means speculative tool execution stays on")
-	require.NotNil(t, got.Interrupts.Handler)
+	require.True(t, got.Interrupts.Deferred, "checkpoint pauses must be parked, not auto-answered")
+	assert.Nil(t, got.Interrupts.Handler, "deferred interrupts are mutually exclusive with a sync handler")
+	require.NotNil(t, got.Storage.Saver, "the durable saver must be injected through the woca seam")
+	assert.Equal(t, "agent-approval-test", got.ThreadID, "thread identity must equal the agent id")
 }
 
 func TestWocaEngineOptions_ProviderPassthroughAndNoBuiltins(t *testing.T) {

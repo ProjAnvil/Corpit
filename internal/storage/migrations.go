@@ -47,6 +47,7 @@ var migrations = []Migration{
 	{Version: 31, SQL: ddlCorpV25},                   // decision_records.thinking_text (decide-stage reasoning)
 	{Version: 32, SQL: ddlCorpV26},                   // drop chatrooms.phase + scheduler_configs.default_strategy
 	{Version: 33, SQL: ddlCorpV27},                   // room_context_state: /clear and /compact boundary
+	{Version: 34, SQL: ddlCorpV28},                   // idempotency_records: MCP bridge result cache (DSN_55 §4.3)
 }
 
 // globalMigrations holds DDL for the global database (shared across all corps).
@@ -89,6 +90,7 @@ var corpMigrations = []Migration{
 	{Version: 26, SQL: ddlCorpV25},                   // decision_records.thinking_text (decide-stage reasoning)
 	{Version: 27, SQL: ddlCorpV26},                   // drop chatrooms.phase + scheduler_configs.default_strategy
 	{Version: 28, SQL: ddlCorpV27},                   // room_context_state: /clear and /compact boundary
+	{Version: 29, SQL: ddlCorpV28},                   // ddlCorpV28: idempotency_records (DSN_55 §4.3); V28 was taken by ddlCorpV27
 }
 
 // Migrate applies all pending migrations (full schema — single DB mode, used by tests).
@@ -1099,6 +1101,28 @@ CREATE TABLE IF NOT EXISTS room_context_state (
     summary              TEXT NOT NULL DEFAULT '',
     updated_at           TEXT NOT NULL
 );
+`
+
+// ddlCorpV28 adds idempotency_records — the result cache for MCP tool side
+// effects (DSN_55 §4.3). The key is agent_id + tool + sha256(canonical_args)
+// + turn_id, so a retried call replays the recorded result instead of running
+// the tool a second time. Status is a claim lifecycle: in_flight is written
+// before execution, then finished as done (with result JSON) or failed (with
+// the error text). DeleteExpired implements the TTL cleanup; there is no
+// automatic expiry policy in this round.
+//
+// Registered as corp V29 and full-schema V34 (the corp V28 slot was already
+// taken by ddlCorpV27); the global DB has no need for corp-side records.
+const ddlCorpV28 = `
+CREATE TABLE IF NOT EXISTS idempotency_records (
+    idempotency_key TEXT PRIMARY KEY,
+    status          TEXT NOT NULL CHECK(status IN ('in_flight','done','failed')),
+    result          TEXT NOT NULL DEFAULT '',
+    error           TEXT NOT NULL DEFAULT '',
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at     DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_idempotency_created ON idempotency_records(created_at);
 `
 
 // ddlGlobalV8 adds the capability grant set to role templates.

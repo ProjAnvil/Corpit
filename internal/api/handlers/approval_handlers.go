@@ -20,6 +20,9 @@ func (h *Handler) ListPendingApprovals(c fiber.Ctx) error {
 }
 
 // ResolveToolApproval delivers the human's decision for a pending approval.
+// The request body is unchanged; manager.Resolve routes in-memory cards to
+// their waiting goroutine and checkpoint-rehydrated cards to the provider's
+// ResumeFromCheckpoint seam (DSN_55 §4.2).
 func (h *Handler) ResolveToolApproval(c fiber.Ctx) error {
 	if h.eng.ToolApproval == nil {
 		return fiber.NewError(fiber.StatusNotFound, "tool approval manager not available")

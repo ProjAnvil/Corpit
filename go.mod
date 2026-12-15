@@ -10,8 +10,9 @@ require (
 	github.com/philippgille/chromem-go v0.7.0
 	github.com/pkoukk/tiktoken-go v0.1.8
 	github.com/projanvil/langchain-golang v0.16.2
+	github.com/projanvil/langchain-golang/langgraph/checkpoint/sqlite v0.3.9
 	github.com/projanvil/vectra v0.14.4
-	github.com/projanvil/woca/engine v0.4.1
+	github.com/projanvil/woca/engine v0.4.2
 	github.com/rs/zerolog v1.35.1
 	github.com/samber/slog-zerolog/v2 v2.9.2
 	github.com/spf13/cobra v1.10.2
@@ -60,7 +61,7 @@ require (
 	github.com/molecule-man/go-brrr v1.3.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
-	github.com/odvcencio/gotreesitter v0.55.1 // indirect
+	github.com/odvcencio/gotreesitter v0.52.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/pgvector/pgvector-go v0.4.1 // indirect
 	github.com/pgvector/pgvector-go/pgx v0.4.1 // indirect

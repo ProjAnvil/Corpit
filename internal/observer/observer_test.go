@@ -49,6 +49,29 @@ func TestCompositeFansOutInRegistrationOrder(t *testing.T) {
 	}
 }
 
+func TestToolStatsIdempotentReplayIsNotAnError(t *testing.T) {
+	stats := NewToolStats()
+	stats.OnToolStart(ToolCallStart{Tool: "corpit_create_task"})
+	stats.OnToolEnd(ToolCallEnd{Tool: "corpit_create_task", Status: ToolStatusOK, Duration: 100 * time.Millisecond})
+	// A replay serves a cached result. It settles a call but executes no tool,
+	// so it must not inflate the error counter or the latency aggregates.
+	stats.OnToolStart(ToolCallStart{Tool: "corpit_create_task"})
+	stats.OnToolEnd(ToolCallEnd{Tool: "corpit_create_task", Status: ToolStatusIdempotentReplay, Duration: 0})
+
+	snap := stats.Snapshot()
+	if len(snap) != 1 {
+		t.Fatalf("snapshot tools = %d, want 1: %+v", len(snap), snap)
+	}
+	got := snap[0]
+	if got.Calls != 2 || got.Errors != 0 || got.Replays != 1 || got.Started != 2 {
+		t.Fatalf("calls/errors/replays/started = %d/%d/%d/%d, want 2/0/1/2",
+			got.Calls, got.Errors, got.Replays, got.Started)
+	}
+	if got.Total != 100*time.Millisecond || got.Max != 100*time.Millisecond || got.Mean != 100*time.Millisecond {
+		t.Fatalf("total/max/mean = %v/%v/%v, want 100ms/100ms/100ms (replay carries no latency)", got.Total, got.Max, got.Mean)
+	}
+}
+
 func TestToolStatsAggregatesLatencyAndErrors(t *testing.T) {
 	stats := NewToolStats()
 	stats.OnToolStart(ToolCallStart{Tool: "corpit_send_message"})
@@ -115,7 +138,8 @@ func TestLLMCompositeNilAbsorbsAndFansOut(t *testing.T) {
 	}
 }
 
-func TestToolStatsReservoirCapsSamples(t *testing.T) {	stats := NewToolStats()
+func TestToolStatsReservoirCapsSamples(t *testing.T) {
+	stats := NewToolStats()
 	total := maxStatsSamples + 100
 	for i := 0; i < total; i++ {
 		stats.OnToolEnd(ToolCallEnd{Tool: "t", Status: ToolStatusOK, Duration: time.Duration(i)})

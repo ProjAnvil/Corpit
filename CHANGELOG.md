@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- MCP 2026-07-28 stateless endpoint `POST /mcp`: `server/discover`, per-request `_meta` protocolVersion/clientCapabilities, `resultType`, and `_meta` trace context propagation. The legacy `/mcp/v1/message` + `/sse` pair stays as a transition until WoCA#5 lands.
+- Durable checkpoint seam on the WoCA engine: a sqlite saver built with `cpserde.NewSerializer()`, injected via `WithCheckpointSaver` alongside `WithThreadID(agent_id)` and `WithDeferredInterrupts()`. Pending approvals now rehydrate across process restarts and reach the existing `/tool-approvals` and SSE approval cards.
+- Idempotent MCP tool calls: `agent_id + tool + canonical args hash + turn/run id` keys, result replay for both the in-process bridge and the HTTP path, with governance checks outside the wrapper.
+- Read-only A2A Agent Card at `/.well-known/agent-card.json` and `/api/v1/agent-card`; skills derive from capabilities and the live MCP tool registry. No `message/send` or task delegation.
+
+### Changed
+- Agent runtime dependency is now `github.com/projanvil/woca/engine v0.4.2`; `langgraph/checkpoint/sqlite v0.3.9` becomes a direct require. LadyM stays at v0.6.0.
+- `QueryOptions` carries optional `AgentID` / `ConfigRoot`; `bootAgent` sets `AgentID` so the checkpoint thread is pinned to the agent identity.
+- `POST /mcp` authenticates with the same 128-bit random `X-MCP-Session` token as the legacy endpoint. Agent IDs are not credentials. Missing or unknown tokens return HTTP 401.
+- Tool-call observation reports `idempotent_replay` for cache hits. `ToolStats` tracks replays separately, so replayed calls count as neither errors nor handler latency.
+
+### Known limitations
+- `WithThreadID(agent_id)` pins one checkpoint thread per agent, but `ask()` opens a new session per turn. Concurrent schedulers for the same agent can write to the same thread without in-process serialization. Serializing at the host boundary would leave the resume path (a background drain goroutine) uncoordinated; holding a lock across the approval callback can block other schedulers for up to the resume timeout. A full fix needs upstream per-thread serialization or a host-level per-agent turn queue with resume coordination.
+- CORS keeps `AllowOrigins: "*"`. Fiber v3 reflects `Access-Control-Request-Headers`, which already covers `X-MCP-Session`, `Mcp-Method`, `Mcp-Name` and the `_meta` trace headers. Tightening origins needs a config-level allowlist and a deployment decision, so it is deferred.
+
 ## [0.3.1] - 2026-12-12
 
 The agent runtime now runs on `github.com/projanvil/woca/engine v0.4.1`. Agent boot is asynchronous, so startup no longer waits for the slowest MCP dial. This release also ships lifecycle boot checks, healthcheck routes, review approvals, per-agent cancel, chat context tools and a boot event feed.

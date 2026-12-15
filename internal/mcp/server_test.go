@@ -210,8 +210,8 @@ func TestDispatch_Initialize(t *testing.T) {
 	if !ok {
 		t.Fatal("expected map result")
 	}
-	if result["protocolVersion"] != protocolVersion {
-		t.Errorf("protocol version = %v, want %v", result["protocolVersion"], protocolVersion)
+	if result["protocolVersion"] != legacyProtocolVersion {
+		t.Errorf("protocol version = %v, want %v", result["protocolVersion"], legacyProtocolVersion)
 	}
 }
 

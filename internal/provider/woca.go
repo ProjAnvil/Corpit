@@ -9,13 +9,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/projanvil/langchain-golang/core/language"
 	"github.com/projanvil/langchain-golang/core/messages"
+	lgcheckpoint "github.com/projanvil/langchain-golang/langgraph/checkpoint"
+	lgcpsqlite "github.com/projanvil/langchain-golang/langgraph/checkpoint/sqlite"
 	"github.com/projanvil/woca/engine"
 	wocabuild "github.com/projanvil/woca/engine/agentbuild"
+	"github.com/projanvil/woca/engine/cpserde"
 	wocaperm "github.com/projanvil/woca/engine/permissions"
 	wocatools "github.com/projanvil/woca/engine/tools"
+
+	"github.com/ProjAnvil/Corpit/internal/config"
 )
 
 // Compile-time interface assertions. WoCAProvider is the agent runtime: it
@@ -35,7 +42,18 @@ func wocaNewEngine(ctx context.Context, opts ...engine.Option) (*engine.Engine, 
 	return engine.New(ctx, opts...)
 }
 
-// WoCAProvider runs one agent on github.com/projanvil/woca/engine v0.4.1.
+// wocaCheckpointSession is the woca session subset the checkpoint seam and
+// the Ask loop use. *engine.Session satisfies it; the interface keeps the
+// forwarding paths unit-testable without assembling a real engine.
+type wocaCheckpointSession interface {
+	Ask(ctx context.Context, prompt string, opts ...engine.TurnOption) (<-chan engine.Event, error)
+	PendingInterrupts() []engine.Interrupt
+	Resume(ctx context.Context, answers ...engine.CardAnswer) error
+	ResumeFromCheckpoint(ctx context.Context, answers ...engine.CardAnswer) (<-chan engine.Event, error)
+	Close() error
+}
+
+// WoCAProvider runs one agent on github.com/projanvil/woca/engine v0.4.2.
 // The Engine is assembled once at boot; every query opens a Session and
 // drains one Ask event stream. Corpit keeps prompt assembly, capability
 // filtering and scheduling above this layer.
@@ -43,6 +61,16 @@ type WoCAProvider struct {
 	eng       *engine.Engine
 	chatModel language.ChatModel
 	opts      *QueryOptions
+
+	// resumeTimeout bounds a cross-process continuation; zero uses
+	// wocaResumeTimeout. repauseObserver is an optional audit hook for a
+	// continuation that pauses again (the engine cannot publish SSE events
+	// from the provider package without an import cycle).
+	openSession      func(context.Context) (wocaCheckpointSession, error)
+	checkpointDir    string
+	checkpointFailed bool
+	resumeTimeout    time.Duration
+	repauseObserver  func(engine.Interrupt)
 }
 
 // NewWoCAProvider assembles a woca engine for one agent. The registry keeps
@@ -74,7 +102,7 @@ func NewWoCAProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, er
 		return nil, err
 	}
 
-	base := wocaEngineOptions(chatModel, partner, decls, opts)
+	base := wocaEngineOptions(chatModel, partner, decls, opts, tools...)
 	specs, skipped := wocaMCPSpecs(opts.MCPServers)
 	if skipped > 0 {
 		slog.Default().Warn("woca: skipped malformed external MCP servers", "skipped", skipped)
@@ -85,16 +113,36 @@ func NewWoCAProvider(tools []ToolDefinition, opts *QueryOptions) (AIProvider, er
 	full := append(append([]engine.Option(nil), base...), wocaMCPOption(specs)...)
 	eng, err := wocaNewEngine(context.Background(), full...)
 	if err != nil {
+		releaseWocaCheckpointSaver(wocaCheckpointDir(opts))
 		return nil, fmt.Errorf("woca: assemble engine: %w", err)
 	}
-	return &WoCAProvider{eng: eng, chatModel: chatModel, opts: opts}, nil
+	// Inspect the assembled options once so the provider can report a
+	// degraded checkpoint seam instead of silently showing "no approvals".
+	var spec engine.Options
+	for _, fn := range full {
+		fn(&spec)
+	}
+	return &WoCAProvider{
+		eng:              eng,
+		chatModel:        chatModel,
+		opts:             opts,
+		checkpointDir:    wocaCheckpointDir(opts),
+		checkpointFailed: spec.Storage.Saver == nil,
+	}, nil
 }
+
+// CheckpointDegraded reports that no durable saver could be attached. The
+// engine's ToolApprovalManager probes this capability so a read-only home
+// is distinguishable from a genuinely empty approval queue.
+func (p *WoCAProvider) CheckpointDegraded() bool { return p.checkpointFailed }
 
 // wocaEngineOptions maps Corpit's per-agent QueryOptions onto the woca
 // host plane. Every host-level path is isolated, every tool is host-owned,
 // and each turn is stateless because ContextAssembler already builds the
-// full prompt including history.
-func wocaEngineOptions(model language.ChatModel, partner string, decls []engine.ToolDecl, opts *QueryOptions) []engine.Option {
+// full prompt including history. The variadic hostToolDefs carry only the
+// ApprovalRequired flags for the supervised ask rules; keeping them
+// variadic leaves the option-mapping call sites untouched.
+func wocaEngineOptions(model language.ChatModel, partner string, decls []engine.ToolDecl, opts *QueryOptions, hostToolDefs ...ToolDefinition) []engine.Option {
 	modelName := opts.Model
 	if modelName == "" {
 		modelName = DefaultModelFor(partner)
@@ -140,10 +188,10 @@ func wocaEngineOptions(model language.ChatModel, partner string, decls []engine.
 		engine.WithStreamDeltas(),
 		engine.WithoutMemory(),
 		engine.WithSystemPromptFrom(engine.StaticPrompt(opts.SystemPrompt)),
-		engine.WithInterruptHandler(wocaInterruptHandler(opts.ToolApprovalCallback)),
 		engine.WithPlugins(plugins...),
 	}
-	o = append(o, wocaPermissionOptions(opts)...)
+	o = append(o, wocaCheckpointOptions(opts)...)
+	o = append(o, wocaPermissionOptions(opts, hostToolDefs...)...)
 	if opts.MaxTurns > 0 {
 		o = append(o, engine.WithMaxTurns(opts.MaxTurns))
 	}
@@ -162,6 +210,135 @@ func wocaConfigRoot(opts *QueryOptions) string {
 	return filepath.Join(os.TempDir(), "corpit-woca-"+hex.EncodeToString(sum[:8]))
 }
 
+// wocaCheckpointDir resolves the durable checkpoint root. ConfigRoot (a
+// per-corp root) wins; otherwise CORPIT_HOME (via config.HomeDir) carries
+// one shared checkpoints directory for every agent engine in the process.
+func wocaCheckpointDir(opts *QueryOptions) string {
+	if opts != nil && opts.ConfigRoot != "" {
+		return filepath.Join(opts.ConfigRoot, "checkpoints")
+	}
+	return filepath.Join(config.HomeDir(), "checkpoints")
+}
+
+// wocaThreadID pins every session of one agent onto the same checkpoint
+// thread: DSN_55 §4.2 requires the stable key to be the agent id itself.
+// Callers outside agent boot (tests, one-shot probes) have no agent id; they
+// fall back to the same seed as the isolated ConfigRoot so they still get a
+// stable thread rather than a freshly minted one per session.
+func wocaThreadID(opts *QueryOptions) string {
+	if opts != nil && opts.AgentID != "" {
+		return opts.AgentID
+	}
+	seed := ""
+	if opts != nil {
+		seed = opts.SystemPrompt + "|" + opts.Model + "|" + opts.WorkingDir
+	}
+	sum := sha256.Sum256([]byte("thread|" + seed))
+	return "corpit-agent-" + hex.EncodeToString(sum[:8])
+}
+
+// wocaCheckpointSavers holds the process-level checkpoint savers: one
+// checkpoints.db per directory, shared by every agent engine. Refcounts let
+// provider Close release the saver only after its last user goes away.
+var wocaCheckpointSavers = struct {
+	sync.Mutex
+	savers map[string]*wocaCheckpointSaver
+}{savers: make(map[string]*wocaCheckpointSaver)}
+
+type wocaCheckpointSaver struct {
+	saver lgcheckpoint.Saver
+	refs  int
+}
+
+// acquireWocaCheckpointSaver builds (or reuses) the durable saver. woca's
+// cpserde supplies the typed serializer that can round-trip pause cards;
+// langgraph's sqlite companion is the durable backend. This is the exact
+// construction woca/partners/sqlite.Saver wraps, done in the host so Corpit
+// does not inherit that partner module's LadyM v0.11.0 requirement.
+func acquireWocaCheckpointSaver(dir string) (lgcheckpoint.Saver, error) {
+	wocaCheckpointSavers.Lock()
+	defer wocaCheckpointSavers.Unlock()
+	if entry := wocaCheckpointSavers.savers[dir]; entry != nil {
+		entry.refs++
+		return entry.saver, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	saver, err := lgcpsqlite.New(filepath.Join(dir, "checkpoints.db"), cpserde.NewSerializer())
+	if err != nil {
+		return nil, err
+	}
+	wocaCheckpointSavers.savers[dir] = &wocaCheckpointSaver{saver: saver, refs: 1}
+	return saver, nil
+}
+
+// releaseWocaCheckpointSaver drops one reference and closes the underlying
+// sqlite database when the process has no users left.
+func releaseWocaCheckpointSaver(dir string) {
+	if dir == "" {
+		return
+	}
+	wocaCheckpointSavers.Lock()
+	entry := wocaCheckpointSavers.savers[dir]
+	if entry == nil {
+		wocaCheckpointSavers.Unlock()
+		return
+	}
+	entry.refs--
+	if entry.refs > 0 {
+		wocaCheckpointSavers.Unlock()
+		return
+	}
+	delete(wocaCheckpointSavers.savers, dir)
+	wocaCheckpointSavers.Unlock()
+	if closer, ok := entry.saver.(interface{ Close() error }); ok {
+		if err := closer.Close(); err != nil {
+			slog.Default().Warn("woca: close checkpoint saver failed", "dir", dir, "error", err)
+		}
+	}
+}
+
+// closeAllWocaCheckpointSavers closes every saver still held by the process.
+// Test hosts call it after their run so no sqlite handle or temp database
+// outlives the suite.
+func closeAllWocaCheckpointSavers() {
+	wocaCheckpointSavers.Lock()
+	entries := wocaCheckpointSavers.savers
+	wocaCheckpointSavers.savers = make(map[string]*wocaCheckpointSaver)
+	wocaCheckpointSavers.Unlock()
+	for _, entry := range entries {
+		if closer, ok := entry.saver.(interface{ Close() error }); ok {
+			if err := closer.Close(); err != nil {
+				slog.Default().Warn("woca: close checkpoint saver failed", "error", err)
+			}
+		}
+	}
+}
+
+// wocaCheckpointOptions wires the durable checkpoint seam onto the host
+// plane (DSN_55 §4.2): a process-shared saver, a thread pinned to the agent
+// id, and deferred interrupts. WithDeferredInterrupts is mutually exclusive
+// with the old WithInterruptHandler, so the Ask loop answers EventInterrupt
+// through Session.Resume using the same approval callback. The saver is
+// optional on construction failure: boot must not die on a read-only home.
+func wocaCheckpointOptions(opts *QueryOptions) []engine.Option {
+	dir := wocaCheckpointDir(opts)
+	out := []engine.Option{
+		engine.WithCheckpointDir(dir),
+		engine.WithThreadID(wocaThreadID(opts)),
+		engine.WithDeferredInterrupts(),
+	}
+	saver, err := acquireWocaCheckpointSaver(dir)
+	if err != nil {
+		slog.Default().Warn("woca: checkpoint persistence DEGRADED; falling back to in-process saver",
+			"degraded", true, "dir", dir, "error", err,
+			"impact", "deferred interrupts cannot survive a process restart")
+		return out
+	}
+	return append(out, engine.WithCheckpointSaver(saver))
+}
+
 // wocaPermissionMode maps Corpit's tiers. Corpit's MCP tool bridge enforces
 // the capability grant set inside every tool handler, so the woca permission
 // gate must not headless-deny a legitimate Corpit tool call. Supervised mode
@@ -178,13 +355,35 @@ func wocaPermissionMode(opts *QueryOptions) string {
 // with a blanket allow would suppress the permission interrupt that
 // ToolApprovalCallback consumes. Only the headless bypass tier gets the
 // explicit host and MCP namespace allowlist, as defence in depth.
-func wocaPermissionOptions(opts *QueryOptions) []engine.Option {
+//
+// Supervised mode installs an ask rule for each sensitive tool instead.
+// Corpit declares every host tool as CatRead, so the default mode's readOnly
+// arm would otherwise allow them all and leave the deferred-interrupt
+// checkpoint seam empty. ApprovalRequired is derived from the MCP tool
+// permission map's non-read actions, so read tools (and tools with their own
+// approval flow) are never gated twice. wocaperm.Rules.Action anchors the
+// rule as ^(?:name)$, so tool names are used verbatim.
+func wocaPermissionOptions(opts *QueryOptions, tds ...ToolDefinition) []engine.Option {
 	mode := wocaPermissionMode(opts)
 	out := []engine.Option{engine.WithPermissionMode(mode)}
-	if mode == "bypassPermissions" {
+	switch mode {
+	case "bypassPermissions":
 		out = append(out, engine.WithPermissionRules(wocaperm.Rules{
 			Allow: []string{"corpit_.*", "mcp__.*"},
 		}))
+	case "default":
+		seen := make(map[string]bool, len(tds))
+		var ask []string
+		for _, td := range tds {
+			if !td.ApprovalRequired || td.Name == "" || seen[td.Name] {
+				continue
+			}
+			seen[td.Name] = true
+			ask = append(ask, td.Name)
+		}
+		if len(ask) > 0 {
+			out = append(out, engine.WithPermissionRules(wocaperm.Rules{Ask: ask}))
+		}
 	}
 	return out
 }
@@ -301,7 +500,94 @@ func (p wocaToolObserverPlugin) AfterTool(ctx context.Context, _ engine.ToolCall
 
 func (p *WoCAProvider) Name() string        { return "woca" }
 func (p *WoCAProvider) SupportsTools() bool { return true }
-func (p *WoCAProvider) Close() error        { return p.eng.Close() }
+func (p *WoCAProvider) Close() error {
+	err := error(nil)
+	if p.eng != nil {
+		err = p.eng.Close()
+	}
+	releaseWocaCheckpointSaver(p.checkpointDir)
+	return err
+}
+
+// newSession opens a session on the assembled engine. The engine pins the
+// session's thread to the agent id, so a fresh session can read the paused
+// checkpoints the previous process left behind.
+func (p *WoCAProvider) newSession(ctx context.Context) (wocaCheckpointSession, error) {
+	if p.openSession != nil {
+		return p.openSession(ctx)
+	}
+	return p.eng.Session(ctx)
+}
+
+// PendingInterrupts exposes checkpoint-rehydrated pause cards without
+// widening the AIProvider interface: the engine layer reaches it with a
+// capability probe, exactly like the Unwrap/ReplyDecider pattern.
+func (p *WoCAProvider) PendingInterrupts() []engine.Interrupt {
+	s, err := p.newSession(context.Background())
+	if err != nil {
+		slog.Default().Warn("woca: checkpoint read DEGRADED; showing no approvals",
+			"degraded", true, "error", err)
+		return nil
+	}
+	defer s.Close()
+	return s.PendingInterrupts()
+}
+
+// wocaResumeTimeout bounds a cross-process continuation so a stalled run
+// cannot keep its session and drain goroutine alive forever.
+const wocaResumeTimeout = 5 * time.Minute
+
+// ResumeFromCheckpoint continues one paused run after a process restart.
+// The continuation must outlive the caller's context (an HTTP resolve
+// returns immediately), so the run keeps values but drops cancellation and
+// gets a bounded timeout. A re-pause is observable (structured audit log and
+// optional hook) rather than swallowed: the drain goroutine exits and closes
+// the session, and boot recovery re-registers the new pause later.
+func (p *WoCAProvider) ResumeFromCheckpoint(ctx context.Context, answers ...engine.CardAnswer) error {
+	timeout := p.resumeTimeout
+	if timeout <= 0 {
+		timeout = wocaResumeTimeout
+	}
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	s, err := p.newSession(runCtx)
+	if err != nil {
+		cancel()
+		return fmt.Errorf("woca: open checkpoint session: %w", err)
+	}
+	evs, err := s.ResumeFromCheckpoint(runCtx, answers...)
+	if err != nil {
+		cancel()
+		_ = s.Close()
+		return fmt.Errorf("woca: resume from checkpoint: %w", err)
+	}
+	go func() {
+		defer cancel()
+		defer s.Close()
+		for {
+			select {
+			case ev, ok := <-evs:
+				if !ok {
+					return
+				}
+				if ev.Type != engine.EventInterrupt || ev.Interrupt == nil {
+					continue
+				}
+				view := *ev.Interrupt
+				slog.Default().Warn("woca: checkpoint continuation re-paused; approval required after recovery",
+					"degraded", true, "card_key", view.NS, "kind", view.Kind)
+				if p.repauseObserver != nil {
+					p.repauseObserver(view)
+				}
+				return
+			case <-runCtx.Done():
+				slog.Default().Warn("woca: checkpoint continuation timed out; session closed",
+					"degraded", true, "timeout", timeout)
+				return
+			}
+		}
+	}()
+	return nil
+}
 
 func (p *WoCAProvider) Ping(ctx context.Context) error {
 	out, err := p.chatModel.Invoke(ctx, []messages.Message{messages.Human("ping")})
@@ -363,13 +649,13 @@ func (p *WoCAProvider) ask(ctx context.Context, prompt string, perCall *QueryOpt
 		approval = perCall.ToolApprovalCallback
 	}
 
-	s, err := p.eng.Session(ctx)
+	s, err := p.newSession(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("woca: open session: %w", err)
 	}
 	defer s.Close()
 
-	evs, err := s.Ask(ctx, prompt, engine.WithTurnInterruptHandler(wocaInterruptHandler(approval)))
+	evs, err := s.Ask(ctx, prompt)
 	if err != nil {
 		return nil, fmt.Errorf("woca: ask: %w", err)
 	}
@@ -410,6 +696,16 @@ func (p *WoCAProvider) ask(ctx context.Context, prompt string, perCall *QueryOpt
 			// visible on the progress lane instead of dropping it silently.
 			if ev.Tool != nil && ev.Tool.Denied {
 				slog.Default().Warn("woca: tool call denied by permission gate", "tool", ev.Tool.Name)
+			}
+		case engine.EventInterrupt:
+			// Deferred interrupts park the turn on the Ask channel. Answer
+			// the card with the same blocking approval callback the old
+			// sync handler used, then keep draining until EventResult.
+			if ev.Interrupt == nil {
+				continue
+			}
+			if err := s.Resume(ctx, wocaCardAnswers(*ev.Interrupt, approval)...); err != nil {
+				return nil, fmt.Errorf("woca: resume deferred interrupt: %w", err)
 			}
 		case engine.EventResult:
 			final = ev.Result
@@ -512,7 +808,9 @@ func (p *WoCAProvider) emptyResponseError() string {
 
 // wocaInterruptHandler adapts a Corpit approval callback to woca's
 // per-turn resume-value contract. A nil callback denies every pause, which
-// matches woca's headless non-interactive posture.
+// matches woca's headless non-interactive posture. The host plane no longer
+// installs it (deferred interrupts are mutually exclusive with a handler);
+// wocaCardAnswers feeds the same answers to Session.Resume instead.
 func wocaInterruptHandler(cb ToolApprovalCallback) engine.InterruptHandler {
 	return func(_ context.Context, i engine.Interrupt) (any, error) {
 		return wocaAnswerInterrupt(i, cb), nil
@@ -554,6 +852,17 @@ func wocaAnswerInterrupt(i engine.Interrupt, cb ToolApprovalCallback) any {
 	default:
 		return "n"
 	}
+}
+
+// wocaCardAnswers converts one parked pause view into the CardAnswers that
+// Session.Resume expects. A single card addresses its own NS; a multi-card
+// pause answers every sub-card with its NS key.
+func wocaCardAnswers(i engine.Interrupt, cb ToolApprovalCallback) []engine.CardAnswer {
+	value := wocaAnswerInterrupt(i, cb)
+	if list, ok := value.(engine.ListAnswer); ok {
+		return []engine.CardAnswer(list)
+	}
+	return []engine.CardAnswer{{Key: i.NS, Value: value}}
 }
 
 func wocaApprove(cb ToolApprovalCallback, name string, args map[string]any) bool {

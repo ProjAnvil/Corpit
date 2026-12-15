@@ -55,9 +55,17 @@ type ProviderMessage struct {
 
 // QueryOptions holds common options for querying an AI provider.
 type QueryOptions struct {
-	SystemPrompt            string
-	Model                   string
-	MaxTurns                int
+	SystemPrompt string
+	Model        string
+	MaxTurns     int
+	// AgentID is the stable identity of the agent this provider serves. The
+	// woca host plane pins its checkpoint thread to it (WithThreadID), so a
+	// pause can be rehydrated after a process restart. Empty only for
+	// callers outside agent boot (tests, one-shot probes).
+	AgentID string
+	// ConfigRoot overrides the durable checkpoint root. Empty keeps the
+	// CORPIT_HOME-derived default. Other providers ignore both fields.
+	ConfigRoot              string
 	Tools                   []ToolDefinition
 	WorkingDir              string
 	AllowedTools            []string
@@ -145,6 +153,11 @@ type ToolDefinition struct {
 	Description string
 	InputSchema map[string]any
 	Handler     ToolHandler
+	// ApprovalRequired marks a sensitive tool (a non-read action in the MCP
+	// tool permission map). The woca host plane installs a permission ask
+	// rule for these names in supervised mode so the tool call parks at an
+	// approval card instead of being auto-allowed. Other providers ignore it.
+	ApprovalRequired bool
 }
 
 // ToolHandler is the function signature for tool implementations.

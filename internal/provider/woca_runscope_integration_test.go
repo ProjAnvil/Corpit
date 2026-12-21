@@ -46,7 +46,7 @@ func (p *runScopeProbe) snapshot() (int, bool, string, string, []string) {
 // TestWocaTurnContextCarriesRunScopeToHostToolHandler proves with a real
 // woca engine turn that the ctx reaching Corpit's provider tool handler
 // carries the tracing.WithRun scope set in engine.Session.turn (woca
-// v0.4.2 engine.go:343). No fake session or fake engine option is used:
+// v0.4.6 engine.go:344). No fake session or fake engine option is used:
 // the fake chat model emits one tool call, the engine assembles its graph,
 // and the handler inspects the live ctx.
 func TestWocaTurnContextCarriesRunScopeToHostToolHandler(t *testing.T) {

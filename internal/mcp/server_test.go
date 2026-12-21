@@ -190,7 +190,7 @@ func TestRateLimiter_DifferentAgents(t *testing.T) {
 
 // ─── JSON-RPC dispatch tests ───────────────────────────────────────
 
-func TestDispatch_Initialize(t *testing.T) {
+func TestDispatch_InitializeRejected(t *testing.T) {
 	s := &Server{
 		sessions: NewSessionManager(),
 		tools:    NewToolRegistry(),
@@ -203,6 +203,23 @@ func TestDispatch_Initialize(t *testing.T) {
 		Method:  "initialize",
 	}
 	resp := s.dispatch(context.Background(), "", req)
+	if resp.Error == nil {
+		t.Fatal("initialize is not a method under the stateless 2026-07-28 revision")
+	}
+	if resp.Error.Code != -32601 {
+		t.Errorf("error code = %d, want -32601", resp.Error.Code)
+	}
+}
+
+func TestDispatch_ServerDiscover(t *testing.T) {
+	s := &Server{
+		sessions: NewSessionManager(),
+		tools:    NewToolRegistry(),
+		limiter:  NewRateLimiter(),
+	}
+
+	req := &jsonrpcRequest{JSONRPC: "2.0", ID: float64(1), Method: "server/discover"}
+	resp := s.dispatch(context.Background(), "", req)
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %v", resp.Error)
 	}
@@ -210,8 +227,8 @@ func TestDispatch_Initialize(t *testing.T) {
 	if !ok {
 		t.Fatal("expected map result")
 	}
-	if result["protocolVersion"] != legacyProtocolVersion {
-		t.Errorf("protocol version = %v, want %v", result["protocolVersion"], legacyProtocolVersion)
+	if result["protocolVersion"] != protocolVersion {
+		t.Errorf("protocol version = %v, want %v", result["protocolVersion"], protocolVersion)
 	}
 }
 

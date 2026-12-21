@@ -84,7 +84,7 @@ func TestAgentCardStructure(t *testing.T) {
 	assert.Equal(t, "Corpit IT", card.Name, "name must identify the active corp")
 	assert.NotEmpty(t, card.Description, "description must not be empty")
 	assert.Equal(t, "http://localhost", card.URL, "url must be the request's base URL")
-	assert.Equal(t, "0.3.1", card.Version, "version must be the released app version, not the MCP component version")
+	assert.Equal(t, "0.3.2", card.Version, "version must be the released app version, not the MCP component version")
 	assert.Equal(t, "1.0", card.ProtocolVersion, "protocolVersion must be 1.0")
 
 	require.Len(t, card.Capabilities, 3, "all three capability flags must be declared")

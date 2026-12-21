@@ -238,8 +238,8 @@ func TestSvMCPRoutesMounted(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Stop() })
 
 	// Malformed JSON-RPC body must produce a 400 JSON-RPC parse error,
-	// proving /mcp/v1/message is live on the API server's app.
-	resp := svDoRequest(t, srv.App(), http.MethodPost, "/mcp/v1/message", "not-json")
+	// proving POST /mcp is live on the API server's app.
+	resp := svDoRequest(t, srv.App(), http.MethodPost, "/mcp", "not-json")
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	body := svReadJSON(t, resp)
 	assert.Equal(t, "2.0", body["jsonrpc"])

@@ -1,14 +1,13 @@
 package mcp
 
 // Coverage-oriented tests for server.go: construction/registration, logging
-// lifecycle, HTTP routing (JSON-RPC message endpoint + SSE), permission /
-// rate-limit / audit paths of tools/call, and the provider bridge.
+// lifecycle, stateless HTTP routing, permission / rate-limit / audit
+// paths of tools/call, and the provider bridge.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -21,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ProjAnvil/Corpit/internal/config"
-	"github.com/ProjAnvil/Corpit/internal/engine"
 	"github.com/ProjAnvil/Corpit/internal/storage/repository"
 )
 
@@ -106,27 +104,33 @@ func TestMcInitLogging(t *testing.T) {
 
 		logPath := filepath.Join(config.CorpLogDir(env.corp.Name), "mcp.log")
 
-		// Drive a real HTTP request so handleMessage's logRequest runs with
-		// the file logger attached; one success (session resolved) and one
-		// error response (unknown session) so both log branches execute.
+		// Drive real HTTP requests so handleStateless's logRequest runs with
+		// the file logger attached; one success and one protocol error so
+		// both log branches execute.
 		app := fiber.New()
 		s.RegisterRoutes(app)
-		req := httptest.NewRequest(fiber.MethodPost, "/mcp/v1/message",
-			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+		sess := env.mcSession("CEO")
+
+		req := httptest.NewRequest(fiber.MethodPost, "/mcp",
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"server/discover",`+
+				`"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}`))
+		req.Header.Set("X-MCP-Session", sess.SessionID)
 		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
 		require.NoError(t, err)
 		require.Equal(t, 200, resp.StatusCode)
 
-		sess := env.mcSession("CEO")
-		toolHTTP := httptest.NewRequest(fiber.MethodPost, "/mcp/v1/message",
-			strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"corpit_whoami"}}`))
+		toolHTTP := httptest.NewRequest(fiber.MethodPost, "/mcp",
+			strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call",`+
+				`"params":{"name":"corpit_whoami"},`+
+				`"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}`))
 		toolHTTP.Header.Set("X-MCP-Session", sess.SessionID)
 		resp, err = app.Test(toolHTTP, fiber.TestConfig{Timeout: 5 * time.Second})
 		require.NoError(t, err)
 		require.Equal(t, 200, resp.StatusCode)
 
-		badHTTP := httptest.NewRequest(fiber.MethodPost, "/mcp/v1/message?session_id=bogus",
+		badHTTP := httptest.NewRequest(fiber.MethodPost, "/mcp",
 			strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`))
+		badHTTP.Header.Set("X-MCP-Session", sess.SessionID)
 		_, err = app.Test(badHTTP, fiber.TestConfig{Timeout: 5 * time.Second})
 		require.NoError(t, err)
 
@@ -138,78 +142,50 @@ func TestMcInitLogging(t *testing.T) {
 		require.NoError(t, err)
 		rendered := string(data)
 		assert.Contains(t, rendered, "mcp_request", "request log line missing")
-		assert.Contains(t, rendered, `"method":"initialize"`)
+		assert.Contains(t, rendered, `"method":"server/discover"`)
 		assert.Contains(t, rendered, "mcp_tool_call", "tool event log line missing")
 		assert.Contains(t, rendered, `"tool":"corpit_whoami"`)
 		assert.Contains(t, rendered, `"status":"ok"`)
 	})
 }
 
-// ─── RegisterRoutes + handleMessage (JSON-RPC over HTTP) ────────────
+// ─── RegisterRoutes ─────────────────────────────────────────────────
 
-func TestMcRegisterRoutes_MessageEndpoint(t *testing.T) {
+func TestMcRegisterRoutes_LegacyEndpointsRemoved(t *testing.T) {
 	env := mcNewEnv(t)
 	app := fiber.New()
 	env.server.RegisterRoutes(app)
 
-	t.Run("malformed JSON is a 400 parse error", func(t *testing.T) {
-		req := httptest.NewRequest(fiber.MethodPost, "/mcp/v1/message", strings.NewReader(`{nope`))
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
-		require.NoError(t, err)
-		assert.Equal(t, 400, resp.StatusCode)
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{fiber.MethodPost, "/mcp/v1/message"},
+		{fiber.MethodGet, "/mcp/v1/sse"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			resp, err := app.Test(httptest.NewRequest(tc.method, tc.path, nil),
+				fiber.TestConfig{Timeout: 5 * time.Second})
+			require.NoError(t, err)
+			assert.Equal(t, 404, resp.StatusCode)
+		})
+	}
+}
 
-		var body jsonrpcResponse
-		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
-		require.NotNil(t, body.Error)
-		assert.Equal(t, -32700, body.Error.Code)
-	})
+func TestMcRegisterRoutes_MalformedJSONIsParseError(t *testing.T) {
+	env := mcNewEnv(t)
+	app := fiber.New()
+	env.server.RegisterRoutes(app)
 
-	t.Run("initialize works without a session", func(t *testing.T) {
-		req := httptest.NewRequest(fiber.MethodPost, "/mcp/v1/message",
-			strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"initialize"}`))
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
-		require.NoError(t, err)
-		assert.Equal(t, 200, resp.StatusCode)
+	req := httptest.NewRequest(fiber.MethodPost, "/mcp", strings.NewReader(`{nope`))
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	require.NoError(t, err)
+	assert.Equal(t, 400, resp.StatusCode)
 
-		var body jsonrpcResponse
-		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
-		assert.Nil(t, body.Error)
-		assert.Equal(t, float64(7), body.ID)
-	})
-
-	t.Run("session via query param", func(t *testing.T) {
-		sess := env.mcSession("CEO")
-		req := httptest.NewRequest(fiber.MethodPost,
-			"/mcp/v1/message?session_id="+sess.SessionID,
-			strings.NewReader(`{"jsonrpc":"2.0","id":8,"method":"tools/list"}`))
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
-		require.NoError(t, err)
-		assert.Equal(t, 200, resp.StatusCode)
-	})
-
-	t.Run("session via header beats absent query", func(t *testing.T) {
-		sess := env.mcSession("CEO")
-		req := httptest.NewRequest(fiber.MethodPost, "/mcp/v1/message",
-			strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`))
-		req.Header.Set("X-MCP-Session", sess.SessionID)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
-		require.NoError(t, err)
-		assert.Equal(t, 200, resp.StatusCode)
-	})
-
-	t.Run("unknown session rejected", func(t *testing.T) {
-		req := httptest.NewRequest(fiber.MethodPost, "/mcp/v1/message?session_id=bogus",
-			strings.NewReader(`{"jsonrpc":"2.0","id":10,"method":"tools/list"}`))
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
-		require.NoError(t, err)
-		assert.Equal(t, 200, resp.StatusCode)
-
-		var body jsonrpcResponse
-		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
-		require.NotNil(t, body.Error)
-		assert.Equal(t, -32000, body.Error.Code)
-		assert.Contains(t, body.Error.Message, "invalid session")
-	})
+	var body jsonrpcResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.NotNil(t, body.Error)
+	assert.Equal(t, -32700, body.Error.Code)
 }
 
 func TestMcDispatch_InitializedNotification(t *testing.T) {
@@ -321,120 +297,6 @@ func mcMustJSON(t *testing.T, v any) json.RawMessage {
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
 	return b
-}
-
-// ─── SSE endpoint ───────────────────────────────────────────────────
-
-func TestMcHandleSSE_InvalidSession(t *testing.T) {
-	env := mcNewEnv(t)
-	app := fiber.New()
-	env.server.RegisterRoutes(app)
-
-	req := httptest.NewRequest(fiber.MethodGet, "/mcp/v1/sse?session_id=bogus", nil)
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
-	require.NoError(t, err)
-	assert.Equal(t, 401, resp.StatusCode)
-}
-
-func TestMcHandleSSE_StreamConnectsAndForwardsEvents(t *testing.T) {
-	env := mcNewEnv(t)
-	app := fiber.New()
-	env.server.RegisterRoutes(app)
-
-	ctx := context.Background()
-	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "sse-room", "", env.agents["CEO"].ID)
-	require.NoError(t, err)
-
-	sess := env.mcSession("CEO")
-
-	// Publish a relevant room message shortly after the stream is up.
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		env.eng.EventBus.Publish(engine.Event{
-			Type:    engine.EventRoomMessage,
-			RoomID:  room.ID,
-			AgentID: env.agents["CEO"].ID,
-			Data:    map[string]any{"content": "hello sse"},
-		})
-	}()
-
-	req := httptest.NewRequest(fiber.MethodGet, "/mcp/v1/sse?session_id="+sess.SessionID, nil)
-	resp, err := app.Test(req, fiber.TestConfig{
-		Timeout:       1200 * time.Millisecond,
-		FailOnTimeout: false, // the stream never ends by design
-	})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, 200, resp.StatusCode)
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Logf("partial SSE body read: %v", err)
-	}
-	rendered := string(body)
-	assert.Contains(t, rendered, ": connected session="+sess.SessionID)
-	assert.Contains(t, rendered, `"type":"`+string(engine.EventRoomMessage)+`"`)
-	assert.Contains(t, rendered, room.ID)
-}
-
-// TestMcHandleSSE_Keepalive lets the 15s keepalive ticker fire once so the
-// ticker branch of the stream loop is exercised. Slow by necessity: the tick
-// interval is a hardcoded constant.
-func TestMcHandleSSE_Keepalive(t *testing.T) {
-	env := mcNewEnv(t)
-	app := fiber.New()
-	env.server.RegisterRoutes(app)
-
-	sess := env.mcSession("VP")
-	req := httptest.NewRequest(fiber.MethodGet, "/mcp/v1/sse?session_id="+sess.SessionID, nil)
-	resp, err := app.Test(req, fiber.TestConfig{
-		Timeout:       16200 * time.Millisecond, // > one 15s tick
-		FailOnTimeout: false,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Logf("partial SSE body read: %v", err)
-	}
-	assert.Contains(t, string(body), ": keepalive")
-}
-
-// ─── isEventRelevant ────────────────────────────────────────────────
-
-func TestMcIsEventRelevant(t *testing.T) {
-	env := mcNewEnv(t)
-	ctx := context.Background()
-	ceo := env.agents["CEO"]
-
-	room, err := env.eng.ChatRoomManager.CreateRoom(ctx, "rel-room", "", ceo.ID)
-	require.NoError(t, err)
-	require.NoError(t, env.eng.ChatRoomManager.JoinRoom(ctx, room.ID, ceo.ID))
-
-	t.Run("own agent id matches", func(t *testing.T) {
-		assert.True(t, env.server.isEventRelevant(
-			engine.Event{AgentID: ceo.ID}, ceo.ID))
-		assert.False(t, env.server.isEventRelevant(
-			engine.Event{AgentID: "someone-else"}, ceo.ID),
-			"event without room must only match the agent itself")
-	})
-
-	t.Run("membership in event room matches", func(t *testing.T) {
-		assert.True(t, env.server.isEventRelevant(
-			engine.Event{RoomID: room.ID, AgentID: "someone-else"}, ceo.ID))
-	})
-
-	t.Run("non-member room is irrelevant", func(t *testing.T) {
-		assert.False(t, env.server.isEventRelevant(
-			engine.Event{RoomID: "ghost-room", AgentID: "someone-else"}, ceo.ID))
-	})
-
-	t.Run("no room manager falls back to false", func(t *testing.T) {
-		s := mcBareServer()
-		assert.False(t, s.isEventRelevant(
-			engine.Event{RoomID: "r", AgentID: "someone-else"}, "agent"))
-	})
 }
 
 // ─── auditToolCall ──────────────────────────────────────────────────

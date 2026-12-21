@@ -1,12 +1,14 @@
 package mcp
 
 // Regression tests for the independent review findings: transport-level
-// authentication on the stateless endpoint, dual-track protocol versions,
+// authentication on the stateless endpoint, protocol version reporting,
 // per-request turn identity on the HTTP path, and replay observability.
 
 import (
 	"context"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
@@ -104,18 +106,18 @@ func TestHTTPPathUsesRequestIdentityNotTimeWindow(t *testing.T) {
 	}
 }
 
-func TestDualTrack_LegacyInitializeReportsLegacyVersion(t *testing.T) {
+func TestServerDiscoverReportsProtocolVersion(t *testing.T) {
 	env := mcNewEnv(t)
 	app := fiber.New()
 	env.server.RegisterRoutes(app)
 
 	resp := mcBareServer().dispatch(context.Background(), "",
-		&jsonrpcRequest{Method: "initialize"})
+		&jsonrpcRequest{Method: "server/discover"})
 	require.Nil(t, resp.Error)
 	result, ok := resp.Result.(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, legacyProtocolVersion, result["protocolVersion"],
-		"legacy initialize must keep answering 2024-11-05 for the WoCA client")
+	assert.Equal(t, protocolVersion, result["protocolVersion"],
+		"server/discover must answer 2026-07-28")
 
 	stateless := mcStatelessRequest(t, app, env.mcSession("CEO").SessionID,
 		`{"jsonrpc":"2.0","id":3,"method":"server/discover",`+
@@ -127,21 +129,23 @@ func TestDualTrack_LegacyInitializeReportsLegacyVersion(t *testing.T) {
 		"the stateless discover result must advertise 2026-07-28")
 }
 
-func TestDualTrack_ServerDiscoverStatelessOnly(t *testing.T) {
+func TestLegacyRoutesRemoved(t *testing.T) {
 	env := mcNewEnv(t)
 	app := fiber.New()
 	env.server.RegisterRoutes(app)
-	env.mcSession("CEO")
 
-	legacy := env.server.dispatch(context.Background(), "",
-		&jsonrpcRequest{Method: "server/discover"})
-	require.NotNil(t, legacy.Error, "server/discover must not be served on the legacy route")
-	assert.Equal(t, -32601, legacy.Error.Code)
-
-	stateless := mcStatelessRequest(t, app, env.mcSession("CEO").SessionID,
-		`{"jsonrpc":"2.0","id":4,"method":"server/discover",`+
-			`"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}`)
-	require.Nil(t, stateless.Error, "server/discover must be served on POST /mcp")
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{fiber.MethodPost, "/mcp/v1/message"},
+		{fiber.MethodGet, "/mcp/v1/sse"},
+	} {
+		resp, err := app.Test(httptest.NewRequest(tc.method, tc.path, nil),
+			fiber.TestConfig{Timeout: 5 * time.Second})
+		require.NoError(t, err)
+		assert.Equal(t, 404, resp.StatusCode, "%s %s must be gone", tc.method, tc.path)
+	}
 }
 
 func TestReplayIsObservedAsIdempotentReplay(t *testing.T) {

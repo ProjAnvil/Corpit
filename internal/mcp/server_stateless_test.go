@@ -1,8 +1,7 @@
 package mcp
 
-// Tests for the stateless POST /mcp endpoint (MCP 2026-07-28 dual-track
-// upgrade). The legacy /mcp/v1/message + /sse routes are covered by
-// mc_server_test.go and must keep working unchanged.
+// Tests for the stateless POST /mcp endpoint (MCP 2026-07-28). The retired
+// legacy routes and their 404 behaviour are covered in mc_server_test.go.
 
 import (
 	"context"
@@ -114,7 +113,7 @@ func TestStatelessServerDiscover(t *testing.T) {
 	assert.Contains(t, result, "capabilities", "discover must expose capabilities")
 }
 
-func TestInitializeOnlyServedOnLegacyRoute(t *testing.T) {
+func TestInitializeNotServed(t *testing.T) {
 	env := mcNewEnv(t)
 	app := fiber.New()
 	env.server.RegisterRoutes(app)
@@ -130,9 +129,7 @@ func TestInitializeOnlyServedOnLegacyRoute(t *testing.T) {
 		strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"initialize"}`))
 	legacyResp, err := app.Test(legacy, fiber.TestConfig{Timeout: 5 * time.Second})
 	require.NoError(t, err)
-	var body jsonrpcResponse
-	require.NoError(t, json.NewDecoder(legacyResp.Body).Decode(&body))
-	assert.Nil(t, body.Error, "legacy initialize must keep working")
+	assert.Equal(t, 404, legacyResp.StatusCode, "the legacy message route must be gone")
 }
 
 func TestStatelessTraceMetaPassedIntoContext(t *testing.T) {

@@ -21,7 +21,7 @@ import (
 )
 
 // rehydrateInputModel is INPUT-DRIVEN and stateless, following woca
-// v0.4.2's hostplane_rehydrate_test.go: it answers from the shape of the
+// v0.4.6's hostplane_rehydrate_test.go: it answers from the shape of the
 // conversation (pending tool call until its tool result appears, terminal
 // text afterwards), never from a script position. A script-positioned fake
 // re-issues the same tool call on the fresh model of the restarted

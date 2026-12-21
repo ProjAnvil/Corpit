@@ -5,19 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.2] - 2026-12-22
 
 ### Added
-- MCP 2026-07-28 stateless endpoint `POST /mcp`: `server/discover`, per-request `_meta` protocolVersion/clientCapabilities, `resultType`, and `_meta` trace context propagation. The legacy `/mcp/v1/message` + `/sse` pair stays as a transition until WoCA#5 lands.
+- MCP 2026-07-28 stateless endpoint `POST /mcp`: `server/discover`, per-request `_meta` protocolVersion/clientCapabilities, `resultType`, and `_meta` trace context propagation.
 - Durable checkpoint seam on the WoCA engine: a sqlite saver built with `cpserde.NewSerializer()`, injected via `WithCheckpointSaver` alongside `WithThreadID(agent_id)` and `WithDeferredInterrupts()`. Pending approvals now rehydrate across process restarts and reach the existing `/tool-approvals` and SSE approval cards.
 - Idempotent MCP tool calls: `agent_id + tool + canonical args hash + turn/run id` keys, result replay for both the in-process bridge and the HTTP path, with governance checks outside the wrapper.
 - Read-only A2A Agent Card at `/.well-known/agent-card.json` and `/api/v1/agent-card`; skills derive from capabilities and the live MCP tool registry. No `message/send` or task delegation.
 
 ### Changed
-- Agent runtime dependency is now `github.com/projanvil/woca/engine v0.4.2`; `langgraph/checkpoint/sqlite v0.3.9` becomes a direct require. LadyM stays at v0.6.0.
+- Agent runtime dependency is now `github.com/projanvil/woca/engine v0.4.6`, with `langchain-golang v0.19.0` and `langgraph/checkpoint/sqlite v0.3.10`. LadyM stays at v0.6.0.
 - `QueryOptions` carries optional `AgentID` / `ConfigRoot`; `bootAgent` sets `AgentID` so the checkpoint thread is pinned to the agent identity.
-- `POST /mcp` authenticates with the same 128-bit random `X-MCP-Session` token as the legacy endpoint. Agent IDs are not credentials. Missing or unknown tokens return HTTP 401.
+- `POST /mcp` authenticates with a 128-bit random `X-MCP-Session` token. Agent IDs are not credentials. Missing or unknown tokens return HTTP 401.
 - Tool-call observation reports `idempotent_replay` for cache hits. `ToolStats` tracks replays separately, so replayed calls count as neither errors nor handler latency.
+- The Agent Card version reports 0.3.2.
+
+### Removed
+- The 2024-11-05 HTTP+SSE MCP pair `/mcp/v1/message` + `/mcp/v1/sse`, its `initialize` handshake, `Mcp-Session-Id`, query-param session fallback, and the SSE event stream (`handleSSE` / `isEventRelevant`). WoCA#5 landed in woca engine v0.4.6: its MCP client is dual-era, probing `server/discover` for 2026-07-28 and falling back to 2024-11-05 only against older servers. `POST /mcp` is now the only MCP endpoint.
 
 ### Known limitations
 - `WithThreadID(agent_id)` pins one checkpoint thread per agent, but `ask()` opens a new session per turn. Concurrent schedulers for the same agent can write to the same thread without in-process serialization. Serializing at the host boundary would leave the resume path (a background drain goroutine) uncoordinated; holding a lock across the approval callback can block other schedulers for up to the resume timeout. A full fix needs upstream per-thread serialization or a host-level per-agent turn queue with resume coordination.

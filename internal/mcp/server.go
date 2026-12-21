@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,11 +25,8 @@ import (
 
 const (
 	protocolVersion = "2026-07-28"
-	// legacyProtocolVersion is what the deprecated HTTP+SSE endpoint must
-	// answer to the WoCA client, which still negotiates 2024-11-05.
-	legacyProtocolVersion = "2024-11-05"
-	serverName            = "corpit-mcp"
-	serverVersion         = "0.4.0"
+	serverName      = "corpit-mcp"
+	serverVersion   = "0.4.0"
 
 	// toolStatusIdempotentReplay labels a settled call served from the
 	// idempotency cache rather than a fresh tool execution. Keep it tied to
@@ -53,7 +49,7 @@ type lastRoomEntry struct {
 	createdAt time.Time
 }
 
-// Server implements the Model Context Protocol over HTTP+SSE.
+// Server implements the Model Context Protocol over stateless Streamable HTTP.
 type Server struct {
 	engine   *engine.Engine
 	sessions *SessionManager
@@ -91,7 +87,7 @@ func WithToolObserver(o observer.ToolObserver) ServerOption {
 
 // AddToolObserver registers a tool-call trace aspect after construction.
 // Nil observers are ignored; aspects fire on both the in-process bridge and
-// the HTTP/SSE JSON-RPC path.
+// the HTTP JSON-RPC path.
 func (s *Server) AddToolObserver(o observer.ToolObserver) {
 	s.toolObs.Add(o)
 }
@@ -186,19 +182,12 @@ func (s *Server) CreateInternalSession(agentID, agentName, corpID string) *Sessi
 	return s.sessions.CreateSession(agentID, agentName, corpID)
 }
 
-// RegisterRoutes mounts the MCP endpoints onto a Fiber app.
+// RegisterRoutes mounts the MCP endpoint onto a Fiber app.
 func (s *Server) RegisterRoutes(app *fiber.App) {
 	// POST /mcp is the stateless Streamable HTTP endpoint for 2026-07-28.
+	// The 2024-11-05 HTTP+SSE pair (/mcp/v1/message, /mcp/v1/sse) is gone:
+	// the WoCA MCP client became dual-era in engine v0.4.6 (WoCA#5).
 	app.Post("/mcp", s.handleStateless)
-
-	// Deprecated: /mcp/v1/message and /mcp/v1/sse are the 2024-11-05 HTTP+SSE
-	// transport kept only for the WoCA MCP client, which still handshakes with
-	// Mcp-Session-Id. Remove this group once ProjAnvil/WoCA#5 (upgrade the
-	// client to 2026-07-28) lands; until then POST /mcp and the legacy group
-	// run side by side.
-	g := app.Group("/mcp/v1")
-	g.Post("/message", s.handleMessage)
-	g.Get("/sse", s.handleSSE)
 }
 
 // ─── JSON-RPC types ────────────────────────────────────────────────
@@ -232,41 +221,13 @@ type toolCallParams struct {
 
 // ─── HTTP handlers ─────────────────────────────────────────────────
 
-// handleMessage serves the deprecated legacy JSON-RPC endpoint.
-//
-// Deprecated: kept for the WoCA 2024-11-05 client until ProjAnvil/WoCA#5 is
-// resolved; new clients use the stateless POST /mcp endpoint.
-func (s *Server) handleMessage(c fiber.Ctx) error {
-	sessionID := c.Get("X-MCP-Session")
-	if sessionID == "" {
-		sessionID = c.Query("session_id")
-	}
-
-	var req jsonrpcRequest
-	if err := json.Unmarshal(c.Body(), &req); err != nil {
-		return c.Status(400).JSON(jsonrpcResponse{
-			JSONRPC: "2.0",
-			ID:      nil,
-			Error:   &jsonrpcError{Code: -32700, Message: "parse error"},
-		})
-	}
-
-	start := time.Now()
-	resp := s.dispatch(c.Context(), sessionID, &req)
-	elapsed := time.Since(start)
-
-	s.logRequest(sessionID, &req, resp, elapsed)
-
-	return c.JSON(resp)
-}
-
 // handleStateless serves POST /mcp (Streamable HTTP, stateless). Stateless
 // refers to the protocol layer: there is no initialize/Mcp-Session-Id
-// handshake. The transport still authenticates with the same 128-bit random
-// X-MCP-Session token used by the legacy endpoint, resolved through
-// SessionManager as an identity cache. Enumerable agent IDs are deliberately
-// NOT accepted as credentials — that would allow impersonating a privileged
-// agent (e.g. one holding exec.shell) to call corpit_run_shell.
+// handshake. The transport authenticates with a 128-bit random X-MCP-Session
+// token, resolved through SessionManager as an identity cache. Enumerable
+// agent IDs are deliberately NOT accepted as credentials — that would allow
+// impersonating a privileged agent (e.g. one holding exec.shell) to call
+// corpit_run_shell.
 func (s *Server) handleStateless(c fiber.Ctx) error {
 	var req jsonrpcRequest
 	if err := json.Unmarshal(c.Body(), &req); err != nil {
@@ -298,15 +259,62 @@ func (s *Server) handleStateless(c fiber.Ctx) error {
 	return c.JSON(resp)
 }
 
-// dispatch is the legacy /mcp/v1/message dispatcher.
+// dispatch routes one JSON-RPC request under the stateless 2026-07-28
+// semantics. The HTTP boundary adds the _meta version check, trace context
+// and resultType stamp; see dispatchStateless.
 func (s *Server) dispatch(ctx context.Context, sessionID string, req *jsonrpcRequest) jsonrpcResponse {
-	return s.dispatchRequest(ctx, sessionID, req, false)
+	// HTTP paths have no woca run scope; inject the per-request identity
+	// unless a caller already supplied an explicit turn id.
+	if contextString(ctx, turnIDContextKey) == "" {
+		ctx = WithTurnID(ctx, requestTurnID(sessionID, req))
+	}
+
+	switch req.Method {
+	case "initialize":
+		// 2026-07-28 has no handshake; the version rides every request's
+		// _meta and server/discover reports the server identity.
+		return jsonrpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &jsonrpcError{Code: -32601, Message: "method not found: initialize"},
+		}
+	case "initialized":
+		return jsonrpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+	case "server/discover":
+		return s.handleServerDiscover(req)
+	case "tools/list":
+		return s.handleToolsList(sessionID, req)
+	case "tools/call":
+		return s.handleToolsCall(ctx, sessionID, req)
+	case "ping":
+		return jsonrpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+	default:
+		return jsonrpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &jsonrpcError{Code: -32601, Message: fmt.Sprintf("method not found: %s", req.Method)},
+		}
+	}
 }
 
-// dispatchStateless dispatches a POST /mcp request and stamps resultType on
-// every successful result.
+// dispatchStateless is the POST /mcp boundary: negotiate the version in
+// _meta, propagate the trace context, then stamp resultType on every
+// successful result.
 func (s *Server) dispatchStateless(ctx context.Context, sessionID string, req *jsonrpcRequest) jsonrpcResponse {
-	resp := s.dispatchRequest(ctx, sessionID, req, true)
+	meta := requestMeta(req)
+	// 2026-07-28 negotiates the version per request in _meta rather than
+	// through an initialize handshake; a missing or different version is
+	// an explicit protocol error.
+	if v := metaString(meta, metaProtocolVersionKey); v != protocolVersion {
+		return jsonrpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error: &jsonrpcError{Code: -32000, Message: fmt.Sprintf(
+				"UnsupportedProtocolVersionError: client requested %q, server supports %q", v, protocolVersion)},
+		}
+	}
+	ctx = traceContextFromMeta(ctx, meta)
+	resp := s.dispatch(ctx, sessionID, req)
 	if resp.Error == nil {
 		resp.Result = withResultType(resp.Result)
 	}
@@ -394,90 +402,11 @@ func requestTurnID(sessionID string, req *jsonrpcRequest) string {
 	return "http:" + sessionID + ":" + id
 }
 
-func (s *Server) dispatchRequest(ctx context.Context, sessionID string, req *jsonrpcRequest, stateless bool) jsonrpcResponse {
-	// HTTP paths have no woca run scope; inject the per-request identity
-	// unless a caller already supplied an explicit turn id.
-	if contextString(ctx, turnIDContextKey) == "" {
-		ctx = WithTurnID(ctx, requestTurnID(sessionID, req))
-	}
-	if stateless {
-		meta := requestMeta(req)
-		// 2026-07-28 negotiates the version per request in _meta rather than
-		// through an initialize handshake; a missing or different version is
-		// an explicit protocol error.
-		if v := metaString(meta, metaProtocolVersionKey); v != protocolVersion {
-			return jsonrpcResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error: &jsonrpcError{Code: -32000, Message: fmt.Sprintf(
-					"UnsupportedProtocolVersionError: client requested %q, server supports %q", v, protocolVersion)},
-			}
-		}
-		ctx = traceContextFromMeta(ctx, meta)
-	}
-
-	switch req.Method {
-	case "initialize":
-		if !stateless {
-			return s.handleInitialize(req)
-		}
-		// initialize belongs to the legacy handshake only; stateless requests
-		// negotiate the version per request via _meta.
-		return jsonrpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Error:   &jsonrpcError{Code: -32601, Message: "method not found: initialize"},
-		}
-	case "initialized":
-		// The legacy notification has no result; the stateless route stamps
-		// resultType on its empty result below.
-		if !stateless {
-			return jsonrpcResponse{JSONRPC: "2.0", ID: req.ID}
-		}
-		return jsonrpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
-	case "server/discover":
-		if !stateless {
-			return jsonrpcResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error:   &jsonrpcError{Code: -32601, Message: "method not found: server/discover"},
-			}
-		}
-		return s.handleServerDiscover(req)
-	case "tools/list":
-		return s.handleToolsList(sessionID, req)
-	case "tools/call":
-		return s.handleToolsCall(ctx, sessionID, req)
-	case "ping":
-		return jsonrpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
-	default:
-		return jsonrpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Error:   &jsonrpcError{Code: -32601, Message: fmt.Sprintf("method not found: %s", req.Method)},
-		}
-	}
-}
-
-// handleInitialize is the legacy handshake only; the stateless endpoint
-// negotiates the version per request via _meta and never calls this.
-//
-// Deprecated: remove together with the legacy group once ProjAnvil/WoCA#5
-// upgrades the WoCA MCP client to 2026-07-28.
-func (s *Server) handleInitialize(req *jsonrpcRequest) jsonrpcResponse {
-	return jsonrpcResponse{
-		JSONRPC: "2.0",
-		ID:      req.ID,
-		Result:  serverDescription(legacyProtocolVersion),
-	}
-}
-
-// serverDescription is the identity/capability view shared by the legacy
-// initialize handshake and the stateless server/discover method, with the
-// protocol version supplied by the caller so the two tracks never drift.
-func serverDescription(version string) map[string]any {
+// serverDescription is the identity/capability view returned by
+// server/discover.
+func serverDescription() map[string]any {
 	return map[string]any{
-		"protocolVersion": version,
+		"protocolVersion": protocolVersion,
 		"serverInfo": map[string]any{
 			"name":    serverName,
 			"version": serverVersion,
@@ -494,7 +423,7 @@ func (s *Server) handleServerDiscover(req *jsonrpcRequest) jsonrpcResponse {
 	return jsonrpcResponse{
 		JSONRPC: "2.0",
 		ID:      req.ID,
-		Result:  serverDescription(protocolVersion),
+		Result:  serverDescription(),
 	}
 }
 
@@ -599,108 +528,6 @@ func (s *Server) handleToolsCall(ctx context.Context, sessionID string, req *jso
 		ID:      req.ID,
 		Result:  map[string]any{"content": []map[string]any{{"type": "text", "text": toJSON(result)}}},
 	}
-}
-
-// ─── SSE handler ───────────────────────────────────────────────────
-
-// handleSSE serves the deprecated legacy event stream.
-//
-// Deprecated: remove together with /mcp/v1/message once ProjAnvil/WoCA#5 is
-// resolved; the stateless endpoint does not use an SSE handshake.
-func (s *Server) handleSSE(c fiber.Ctx) error {
-	sessionID := c.Query("session_id")
-	session := s.sessions.Get(sessionID)
-	if session == nil {
-		return fiber.NewError(fiber.StatusUnauthorized, "invalid session")
-	}
-
-	c.Set("Content-Type", "text/event-stream")
-	c.Set("Cache-Control", "no-cache")
-	c.Set("Connection", "keep-alive")
-	c.Set("X-Accel-Buffering", "no")
-
-	return c.SendStreamWriter(func(w *bufio.Writer) {
-		agentID := session.AgentID
-		events := make(chan engine.Event, 64)
-
-		relevantTypes := []engine.EventType{
-			engine.EventRoomMessage,
-			engine.EventAgentJoinedRoom,
-			engine.EventAgentLeftRoom,
-			engine.EventTaskCreated,
-			engine.EventTaskUpdated,
-			engine.EventTaskCompleted,
-			engine.EventTaskAssigned,
-		}
-
-		var subs []engine.Subscription
-		for _, et := range relevantTypes {
-			sub := s.engine.EventBus.Subscribe(et, func(evt engine.Event) {
-				if s.isEventRelevant(evt, agentID) {
-					select {
-					case events <- evt:
-					default:
-					}
-				}
-			})
-			subs = append(subs, sub)
-		}
-		defer func() {
-			for _, sub := range subs {
-				s.engine.EventBus.Unsubscribe(sub)
-			}
-		}()
-
-		fmt.Fprintf(w, ": connected session=%s agent=%s\n\n", sessionID, agentID)
-		w.Flush()
-
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case evt := <-events:
-				data, _ := json.Marshal(map[string]any{
-					"type":      string(evt.Type),
-					"timestamp": time.Now().Format(time.RFC3339),
-					"room_id":   evt.RoomID,
-					"agent_id":  evt.AgentID,
-					"data":      evt.Data,
-				})
-				if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-					return
-				}
-				if err := w.Flush(); err != nil {
-					return
-				}
-
-			case <-ticker.C:
-				if _, err := fmt.Fprintf(w, ": keepalive %s\n\n", time.Now().Format(time.RFC3339)); err != nil {
-					return
-				}
-				if err := w.Flush(); err != nil {
-					return
-				}
-			}
-		}
-	})
-}
-
-func (s *Server) isEventRelevant(evt engine.Event, agentID string) bool {
-	if evt.AgentID == agentID {
-		return true
-	}
-	if evt.RoomID != "" && s.engine.ChatRoomManager != nil {
-		members, err := s.engine.ChatRoomManager.ListMembers(context.Background(), evt.RoomID)
-		if err == nil {
-			for _, m := range members {
-				if m.AgentID == agentID {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // ─── Logging helpers ───────────────────────────────────────────────

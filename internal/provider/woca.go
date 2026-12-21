@@ -53,7 +53,7 @@ type wocaCheckpointSession interface {
 	Close() error
 }
 
-// WoCAProvider runs one agent on github.com/projanvil/woca/engine v0.4.2.
+// WoCAProvider runs one agent on github.com/projanvil/woca/engine v0.4.6.
 // The Engine is assembled once at boot; every query opens a Session and
 // drains one Ask event stream. Corpit keeps prompt assembly, capability
 // filtering and scheduling above this layer.

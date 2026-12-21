@@ -3,6 +3,7 @@
 **日期**：2026-12-15
 **基线**：v0.3.1（`fe377a9`），`github.com/projanvil/woca/engine v0.4.1`
 **关联**：[20261214 竞品差距调研](../research/20261214-opc-competitive-gap-analysis.md)、[WoCA issue #5](https://github.com/ProjAnvil/WoCA/issues/5)
+**状态更新（2026-12-22, v0.3.2）**：WoCA#5 已随 `woca/engine v0.4.6` 落地，其 MCP client 升级为 2026-07-28 双 era。本文 §2/§3/§4 中「保留 legacy 端点直到上游升级」的过渡条件已达成，`/mcp/v1/message` + `/mcp/v1/sse` 与 `initialize` 握手已移除，仅保留 `POST /mcp`。
 
 ## 1. 目标
 

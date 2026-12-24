@@ -9,10 +9,10 @@ require (
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/philippgille/chromem-go v0.7.0
 	github.com/pkoukk/tiktoken-go v0.1.8
-	github.com/projanvil/langchain-golang v0.19.0
+	github.com/projanvil/langchain-golang v0.19.2
 	github.com/projanvil/langchain-golang/langgraph/checkpoint/sqlite v0.3.10
 	github.com/projanvil/vectra v0.14.4
-	github.com/projanvil/woca/engine v0.4.6
+	github.com/projanvil/woca/engine v0.4.8
 	github.com/rs/zerolog v1.35.1
 	github.com/samber/slog-zerolog/v2 v2.9.2
 	github.com/spf13/cobra v1.10.2

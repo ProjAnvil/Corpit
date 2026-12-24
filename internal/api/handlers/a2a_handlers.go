@@ -12,11 +12,11 @@ import (
 const (
 	// agentCardProtocolVersion is fixed by DSN_55 §4.4 (A2A discovery only).
 	agentCardProtocolVersion = "1.0"
-	// agentCardVersion is the released Corpit app version (CHANGELOG [0.3.2]).
+	// agentCardVersion is the released Corpit app version (CHANGELOG [0.3.3]).
 	// It is not the MCP component version in internal/mcp/server.go: those two
 	// describe different things and intentionally differ. The repo exposes no
 	// build-time version, so this constant is pinned by TestAgentCardStructure.
-	agentCardVersion             = "0.3.2"
+	agentCardVersion             = "0.3.3"
 	agentCardFallbackName        = "Corpit"
 	agentCardFallbackDescription = "Corpit AI company runtime (read-only A2A Agent Card)"
 )

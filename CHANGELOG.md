@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-24
+
+Dependency-only patch: the agent runtime moves to `github.com/projanvil/woca/engine v0.4.8`. No Corpit-facing API, schema or behavior change.
+
+### Changed
+- The agent runtime dependency is now `github.com/projanvil/woca/engine v0.4.8`, with `langchain-golang v0.19.2`. `langgraph/checkpoint/sqlite` stays at v0.3.10 and LadyM stays at v0.6.0.
+- woca v0.4.7 narrows the engine-built provider domain to `anthropic` and `openai` (vendor gateways ride a standard provider plus base URL) and re-exports `Providers()` / `ValidProvider()` at the engine root. Corpit is unaffected: every agent injects a host-owned `ChatModel` through `WithModelSpec`, where the provider string stays informational, so partner labels such as `ollama` and `gemini` remain legal.
+- woca v0.4.8 renames the subagent graph node prefix from `subagent:` to `subagent-`, following langgraph's new rejection of `/` and `:` in node names. langchain-golang v0.19.2 renames the reserved Sends channel to `__pregel_tasks`; the sqlite saver renames the legacy `__tasks__` spelling on load, so existing checkpoints keep resuming their pending Sends.
+- langchain-golang v0.19.1/v0.19.2 harden the scripted-model contracts Corpit's test suite builds on: fake replies carry a per-run uuid instead of a constant id, `FakeChatModel.Stream` derives chunks through the shared invoke cursor, bound copies share the responses cursor, and chat-model callback events honor a manager attached via `callbacks.ContextWithManager`.
+- The Agent Card version reports 0.3.3.
+
+### Known limitations
+- Checkpoints written by Corpit ≤ 0.3.2 that still hold in-flight planned subagent node names (the `subagent:` spelling) will not resume under v0.4.8. Finish or clear pending approvals before upgrading (`~/.corpit/checkpoints`).
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

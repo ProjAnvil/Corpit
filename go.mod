@@ -12,7 +12,7 @@ require (
 	github.com/projanvil/langchain-golang v0.21.0
 	github.com/projanvil/langchain-golang/langgraph/checkpoint/sqlite v0.3.10
 	github.com/projanvil/vectra v0.14.4
-	github.com/projanvil/woca/engine v0.5.5
+	github.com/projanvil/woca/engine v0.5.7
 	github.com/rs/zerolog v1.35.1
 	github.com/samber/slog-zerolog/v2 v2.9.2
 	github.com/spf13/cobra v1.10.2

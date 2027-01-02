@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6] - 2027-01-02
+
+Dependency-only patch release: the WoCA agent runtime upgrades to `v0.5.7`. `langchain-golang` stays at `v0.21.0`. No Corpit-facing API, database schema, or runtime behavior changes.
+
+### Highlights
+
+- **Agent runtime upgraded to `github.com/projanvil/woca/engine v0.5.7`** (from `v0.5.5`). `v0.5.6` adds the workflows authoring skill, its assembly gate and the `WorkflowRun` shell class. `v0.5.7` adds `agentbuild.App.Rebuild` for dependent assemblies and fixes static extras being dropped on a tool refresh.
+- **Zero Corpit-facing impact**: every agent injects a host-owned `ChatModel` through `WithModelSpec`. The new `WorkflowRun` tool and workflows skill gate on `workflows.enabled`, which defaults to off; no engine API used by Corpit changed signature. No host-side adaptation was required.
+- The A2A Agent Card version reports `0.3.6`.
+
+### Changed
+
+- `github.com/projanvil/woca/engine`: `v0.5.5` -> `v0.5.7`.
+- `internal/provider/woca.go`: name the pinned engine version in the provider comment.
+- `internal/api/handlers/a2a_handlers.go` and its test: pin the Agent Card version to `0.3.6`.
+- `github.com/projanvil/langchain-golang` stays at `v0.21.0`; `github.com/projanvil/langchain-golang/langgraph/checkpoint/sqlite` stays at `v0.3.10`; `github.com/ProjAnvil/LadyM` stays at `v0.6.0`.
+
+### Upgrade Notes
+
+- No migration step, configuration change, or checkpoint invalidation is required. Existing checkpoints and pending tool approvals continue to resume unchanged.
+
+### Verification
+
+- `go mod tidy -diff`, `go build ./...`, `go vet ./...` and `go test ./... -count=1` pass with the remote modules (no local `replace` directives).
+
 ## [0.3.5] - 2027-01-01
 
 Dependency-only patch release: the WoCA agent runtime upgrades to `v0.5.5`, together with `langchain-golang v0.21.0` via MVS. No Corpit-facing API, database schema, or runtime behavior changes.
@@ -313,7 +338,8 @@ First public release. Corpit is an open-source AI-company engine: create a virtu
 - The `RegisterXxx` scheduler-registry methods overwrite an existing entry for the same room without stopping it; the engine's own call paths never do this (IsRunning gate), but direct registry users must not register over a running room. Tracked for v0.2.
 - UI copy is Chinese-first; i18n is not yet wired (planned).
 
-[Unreleased]: https://github.com/ProjAnvil/Corpit/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/ProjAnvil/Corpit/compare/v0.3.6...HEAD
+[0.3.6]: https://github.com/ProjAnvil/Corpit/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/ProjAnvil/Corpit/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/ProjAnvil/Corpit/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/ProjAnvil/Corpit/compare/v0.3.2...v0.3.3
